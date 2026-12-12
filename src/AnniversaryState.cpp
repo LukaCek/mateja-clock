@@ -243,12 +243,16 @@ bool AnniversaryState::save() {
 }
 
 bool AnniversaryState::refreshBaselineFromCommittedState() {
-  baselineCount_ = 0;
+  uint16_t count = 0;
+  bool present[immichsync::kMaxAssets] = {};
   File file = SD.open(PhotoService::committedStatePath(), FILE_READ);
   Lines lines(file);
   char line[256];
   if (!file) return false;
   if (!lines.next(line, sizeof(line))) { file.close(); return false; }
+  StaticJsonDocument<256> header;
+  if (deserializeJson(header, line) || !header["records"].is<uint16_t>()) return false;
+  const uint16_t expected = header["records"];
   while (lines.next(line, sizeof(line))) {
     StaticJsonDocument<256> item;
     if (deserializeJson(item, line) || !item["id"].is<const char*>()) {
@@ -256,11 +260,28 @@ bool AnniversaryState::refreshBaselineFromCommittedState() {
     }
     const char* id = item["id"];
     if (!id[0] || std::strlen(id) >= immichsync::kMaxAssetIdBytes ||
-        baselineCount_ >= immichsync::kMaxAssets) { file.close(); return false; }
-    ++baselineCount_;
+        count >= immichsync::kMaxAssets) { file.close(); return false; }
+    for (uint16_t i = 0; i < revealCount_; ++i) {
+      if (!std::strcmp(id, revealIds_[i])) present[i] = true;
+    }
+    ++count;
   }
   file.close();
-  return baselineCount_ >= 2;
+  if (count < 2 || count != expected) return false;
+  baselineCount_ = count;
+  uint16_t kept = 0;
+  for (uint16_t i = 0; i < revealCount_; ++i) {
+    if (!present[i]) continue;
+    if (i != kept) std::memmove(revealIds_[kept], revealIds_[i], sizeof(revealIds_[i]));
+    ++kept;
+  }
+  revealCount_ = kept;
+  return true;
+}
+
+bool AnniversaryState::prepareGallery() {
+  SdArbiter::Guard sd(kSdWaitMs);
+  return sd && invitationReady() && refreshBaselineFromCommittedState();
 }
 
 bool AnniversaryState::ensureMonth(int key) {
@@ -291,12 +312,14 @@ bool AnniversaryState::completeSync(int key, const char* const* newIds,
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
   if (key != monthKey_ || newCount > immichsync::kMaxAssets) return false;
+  if (!refreshBaselineFromCommittedState()) return false;
   for (uint16_t i = 0; i < newCount; ++i) {
     if (!addReveal(newIds[i])) return false;
   }
-  if (!refreshBaselineFromCommittedState()) return false;
   status_ = MonthStatus::kReady;
-  return save();
+  if (save()) return true;
+  load(kPath);
+  return false;
 }
 
 bool AnniversaryState::markViewed() {
@@ -304,7 +327,9 @@ bool AnniversaryState::markViewed() {
   if (!sd) return false;
   if (status_ != MonthStatus::kReady) return false;
   viewed_ = true;
-  return save();
+  if (save()) return true;
+  viewed_ = false;
+  return false;
 }
 
 const char* AnniversaryState::revealId(uint16_t index) const {

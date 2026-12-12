@@ -46,6 +46,11 @@ bool shouldPollInvitation(const PollConditions& conditions,
                           std::uint32_t nowMs,
                           std::uint32_t nextPollMs);
 
+// Before journal preparation a refresh can be discarded. Afterwards the
+// reader pins the committed generation until it leaves the gallery.
+enum class GalleryWork : std::uint8_t { Proceed, Hold, Cancel };
+GalleryWork galleryWork(bool browsing, bool syncActive, bool journalPrepared);
+
 enum class AssetChange : std::uint8_t {
   kNew,
   kEdited,

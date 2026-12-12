@@ -39,6 +39,8 @@ class ImmichSyncService {
 
   struct Conditions : immichsync::SafetyConditions {
     bool abortNow = false;
+    bool browsing = false;
+    bool invitationVisible = false;
   };
 
   explicit ImmichSyncService(PhotoService& photos);
@@ -99,11 +101,11 @@ class ImmichSyncService {
   void releaseCompletionIds() { transactionNewIds_.clear(); }
   uint16_t progressAssetIndex() const { return recordIndex_; }
   uint16_t progressAssetCount() const { return remoteCount_; }
-  bool actualAssetWork() const {
-    return changed_ != 0 &&
-           (phase_ == Phase::kDownload || phase_ == Phase::kProcess ||
-            phase_ == Phase::kActivate);
+  bool initialAnniversaryActive() const {
+    return active() && activeReason_ == RequestReason::kAnniversary;
   }
+  // Metadata has no decoder ownership; its file operations use SdArbiter.
+  bool galleryDecoderAvailable() const { return fetching_ || processingQuiescent(); }
   bool pending() const {
     return requestPending_ || workerSelfTestRequested_;
   }

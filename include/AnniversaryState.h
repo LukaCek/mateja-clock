@@ -19,6 +19,9 @@ class AnniversaryState {
   bool completeSync(int monthKey, const char* const* newIds,
                     uint16_t newCount);
   bool markViewed();
+  // Reconcile against the reader-visible generation, including during
+  // post-reload cleanup when completion has not yet been delivered.
+  bool prepareGallery();
 
   const anniversary::RelationshipDate& relationshipDate() const {
     return relationshipDate_;

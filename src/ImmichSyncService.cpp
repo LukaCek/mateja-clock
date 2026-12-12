@@ -1,4 +1,5 @@
 #include "ImmichSyncService.h"
+#include "AnniversaryLogic.h"
 #include "DeviceStore.h"
 
 #include <ArduinoJson.h>
@@ -2008,6 +2009,8 @@ void ImmichSyncService::fail(const char* error) {
 void ImmichSyncService::deferActive(const char* reason) {
   const RequestReason retryReason = activeReason_;
   fail(reason);
+  // Returning to the invitation arms a fresh poll. Never restart behind it.
+  if (retryReason == RequestReason::kInvitationRefresh) return;
   requestReason_ = retryReason;
   requestPending_ = true;
 }
@@ -2063,8 +2066,14 @@ void ImmichSyncService::finishFetch() {
 }
 
 void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) {
+  if (!active() && requestPending_ && requestReason_ == RequestReason::kInvitationRefresh &&
+      !conditions.invitationVisible) requestPending_ = false;
+  const bool journalPrepared = phase_ == Phase::kActivate && publication_ >= Publication::MoveOld;
+  const auto gallery = anniversary::galleryWork(conditions.browsing, active(), journalPrepared);
+  if (gallery == anniversary::GalleryWork::Hold && !processingActive()) return;
   const char* unsafeReason = conditions.abortNow ? "unsafe_abort"
       : otaExclusive ? "ota_priority"
+      : gallery == anniversary::GalleryWork::Cancel ? "gallery_open"
       : (active() && !immichsync::safeToSync(conditions)) ? "unsafe_defer"
       : nullptr;
   if (processingActive() && unsafeReason != nullptr) {
@@ -2303,7 +2312,7 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
   // After preparing the journal the transaction cannot be abandoned. Pause
   // for alarms; finish local verification/cleanup even if Wi-Fi goes away
   // or OTA is waiting for us to release exclusivity.
-  if (phase_ == Phase::kActivate && publication_ >= Publication::MoveOld) {
+  if (journalPrepared) {
     if (conditions.abortNow || !conditions.sdMounted) return;
   } else if (active() && unsafeReason != nullptr) {
     deferActive(unsafeReason);
@@ -2383,11 +2392,11 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
   if (!immichsync::safeToSync(conditions)) {
     return;
   }
+  activeReason_ = requestReason_;
   if (!configured_) {
     configured_ = loadConfig();
     if (!configured_) { fail(lastError_); return; }
   }
-  activeReason_ = requestReason_;
   adoptMode_ = adoptRemoteRequested_;
   adoptRemoteRequested_ = false;
   if (adoptMode_) {

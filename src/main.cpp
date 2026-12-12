@@ -130,8 +130,18 @@ enum class ScreenMode : uint8_t {
   AnniversaryInvitation,
   AnniversaryGallery,
   AnniversarySync,
+  AnniversaryOpening,
 };
 ScreenMode screenMode = ScreenMode::Home;
+
+bool browsingMemories() {
+  return screenMode == ScreenMode::AnniversaryOpening ||
+         screenMode == ScreenMode::AnniversaryGallery;
+}
+
+bool monthlySyncActive() {
+  return immichSync && immichSync->initialAnniversaryActive();
+}
 
 // Physical controls on the C3 coprocessor (pot/button/switch over the framed
 // UART link). Tracked across loop() so we react to edges rather than levels.
@@ -845,17 +855,38 @@ void drawAnniversaryInvitation() {
   anniversaryNextPollMs = millis() + anniversary::kInvitationPollMs;
 }
 
-void showAnniversaryGallery() {
-  if (anniversaryState.revealCount() == 0) {
-    anniversaryState.markViewed();
-    showHome();
+void galleryError() {
+  drawAnniversaryInvitation();
+  display.fillRect(0, 180, 320, 52, 0x1082);
+  unicodeText.setCursor(64, 211);
+  unicodeText.print("Poskusi znova");
+  Serial.println("[ANNIVERSARY] gallery unavailable");
+}
+
+void finishGallery() {
+  if (!anniversaryState.markViewed()) {
+    galleryError();
     return;
   }
-  screenMode = ScreenMode::AnniversaryGallery;
+  anniversaryGalleryIndex = 0;
+  showHome();
+}
+
+void showAnniversaryGallery() {
+  if (anniversaryState.revealCount() == 0) {
+    finishGallery();
+    return;
+  }
   if (anniversaryGalleryIndex >= anniversaryState.revealCount()) {
     anniversaryGalleryIndex = 0;
   }
-  photos.renderAssetId(anniversaryState.revealId(anniversaryGalleryIndex));
+  if (!photos.renderAssetId(anniversaryState.revealId(anniversaryGalleryIndex))) {
+    galleryError();
+    return;
+  }
+  screenMode = ScreenMode::AnniversaryGallery;
+  Serial.printf("[ANNIVERSARY] rendered=%u count=%u\n",
+                anniversaryGalleryIndex + 1, anniversaryState.revealCount());
   display.fillRect(0, 210, 320, 30, 0x0000);
   unicodeText.setFont(u8g2_font_helvR10_tf);
   unicodeText.setForegroundColor(kWarmWhite);
@@ -881,10 +912,13 @@ void drawAnniversarySync() {
   unicodeText.setCursor(38, 72);
   unicodeText.print("Nalagam nove spomine...");
   char progress[40];
-  std::snprintf(progress, sizeof(progress), "Fotografija %u od %u",
-                immichSync ? std::min<unsigned>(immichSync->progressAssetIndex() + 1,
-                                                immichSync->progressAssetCount()) : 0,
-                immichSync ? immichSync->progressAssetCount() : 0);
+  if (!immichSync || !immichSync->progressAssetCount()) {
+    std::strcpy(progress, "Preverjam album...");
+  } else {
+    const unsigned count = immichSync->progressAssetCount();
+    std::snprintf(progress, sizeof(progress), "Fotografija %u od %u",
+                  std::min<unsigned>(immichSync->progressAssetIndex() + 1, count), count);
+  }
   unicodeText.setFont(u8g2_font_helvR12_tf);
   unicodeText.setCursor(72, 120);
   unicodeText.print(progress);
@@ -913,7 +947,9 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
     Serial.println("[DISPLAY] wake touch");
-    if (anniversaryStateReady && anniversaryState.invitationReady()) {
+    if (monthlySyncActive()) {
+      drawAnniversarySync();
+    } else if (anniversaryStateReady && anniversaryState.invitationReady()) {
       drawAnniversaryInvitation();
     }
     return;
@@ -932,6 +968,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     }
     return;
   }
+  if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
       anniversaryState.invitationReady()) {
     drawAnniversaryInvitation();
@@ -981,15 +1018,17 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (screenMode == ScreenMode::AnniversaryInvitation) {
     if (x >= 260 && y <= 60) {
       showMessagesList();
-    } else if (immichSync == nullptr || !immichSync->active()) {
-      showAnniversaryGallery();
+    } else {
+      screenMode = ScreenMode::AnniversaryOpening;
+      display.fillRect(0, 180, 320, 52, 0x1082);
+      unicodeText.setCursor(98, 211);
+      unicodeText.print("Odpiram...");
     }
     return;
   }
   if (screenMode == ScreenMode::AnniversaryGallery) {
     if (x >= 235 && y >= 195) {
-      anniversaryState.markViewed();
-      showHome();
+      finishGallery();
     } else if (x >= 75 && x < 175 && y >= 195) {
       drawAnniversaryInvitation();
     } else {
@@ -3298,7 +3337,7 @@ void loop() {
 
   if (!ringing) updateMessagePopup();
   const TimeService::Snapshot& anniversaryNow = clockTime.snapshot();
-  if (!ringing && anniversaryStateReady && anniversaryNow.valid) {
+  if (!ringing && !browsingMemories() && anniversaryStateReady && anniversaryNow.valid) {
     const anniversary::Date localDate = anniversary::fromLocalSnapshot(
         true, anniversaryNow.year, anniversaryNow.month, anniversaryNow.day,
         anniversaryNow.hour, anniversaryNow.minute);
@@ -3328,6 +3367,9 @@ void loop() {
   const bool otaExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
   ImmichSyncService::Conditions immichConditions;
+  immichConditions.browsing = browsingMemories();
+  immichConditions.invitationVisible = screenMode == ScreenMode::AnniversaryInvitation &&
+                                      !brightness.screenBlanked();
   immichConditions.wifiConnected = clockTime.wifiConnected();
   immichConditions.sdMounted = sdIsMounted;
   immichConditions.otaClear = !otaExclusive;
@@ -3398,9 +3440,10 @@ void loop() {
           anniversaryState.monthKey(), ids, result.newCount);
       Serial.printf("[PHOTO_SYNC] anniversary saved=%u ms=%u\n",
                     unsigned(completionIdsConsumed), unsigned(millis() - started));
-      if (!brightness.screenBlanked() &&
-          screenMode == ScreenMode::AnniversarySync) {
-        drawAnniversaryInvitation();
+      if (!brightness.screenBlanked() && (screenMode == ScreenMode::AnniversarySync ||
+                                         screenMode == ScreenMode::AnniversaryInvitation)) {
+        if (anniversaryState.invitationReady()) drawAnniversaryInvitation();
+        else showHome();
       }
     } else if (screenMode == ScreenMode::AnniversarySync &&
                !brightness.screenBlanked()) {
@@ -3409,9 +3452,13 @@ void loop() {
       else
         showHome();
     }
-    if (!result.success &&
+    if ((!result.success || !completionIdsConsumed) &&
         result.reason == ImmichSyncService::RequestReason::kAnniversary) {
       anniversaryNextAttemptMs = millis() + anniversary::kInvitationRetryMs;
+    }
+    if (result.reason == ImmichSyncService::RequestReason::kInvitationRefresh) {
+      anniversaryNextPollMs = millis() + (result.success && completionIdsConsumed
+          ? anniversary::kInvitationPollMs : anniversary::kInvitationRetryMs);
     }
     if (completionIdsConsumed) immichSync->releaseCompletionIds();
   }
@@ -3467,11 +3514,17 @@ void loop() {
       anniversaryNextPollMs = millis() + anniversary::kInvitationRetryMs;
     }
   }
-  if (immichSync != nullptr && immichSync->actualAssetWork() &&
-      (screenMode == ScreenMode::Home ||
-       screenMode == ScreenMode::AnniversaryInvitation ||
-       screenMode == ScreenMode::AnniversarySync) &&
-      !brightness.screenBlanked() && screenMode != ScreenMode::Ringing) {
+  if (screenMode == ScreenMode::AnniversaryOpening && !brightness.screenBlanked() &&
+      (!immichSync || immichSync->galleryDecoderAvailable())) {
+    // Let a cancelled HTTPS request unwind on its worker. Read only the
+    // committed generation; retry lock contention on the next loop turn.
+    SdArbiter::Guard sd(0);
+    if (sd) {
+      if (anniversaryState.prepareGallery()) showAnniversaryGallery();
+      else galleryError();
+    }
+  }
+  if (monthlySyncActive() && !brightness.screenBlanked()) {
     if (screenMode != ScreenMode::AnniversarySync ||
         anniversaryProgressIndex != immichSync->progressAssetIndex() ||
         anniversaryProgressStage != immichSync->workerState()) {
@@ -3506,7 +3559,7 @@ void loop() {
   }
 
   const uint32_t now = millis();
-  if (screenMode == ScreenMode::Home) {
+  if (screenMode == ScreenMode::Home && !monthlySyncActive()) {
     static bool previouslyHealthy = true;
     if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
     previouslyHealthy = storage::healthy();

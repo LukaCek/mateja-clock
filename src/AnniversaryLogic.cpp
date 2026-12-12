@@ -49,6 +49,11 @@ bool shouldPollInvitation(const PollConditions& conditions,
          static_cast<std::int32_t>(nowMs - nextPollMs) >= 0;
 }
 
+GalleryWork galleryWork(bool browsing, bool syncActive, bool journalPrepared) {
+  if (!browsing) return GalleryWork::Proceed;
+  return !syncActive || journalPrepared ? GalleryWork::Hold : GalleryWork::Cancel;
+}
+
 AssetChange classifyAsset(bool existsLocally, bool existsRemotely,
                           bool versionMatches) {
   if (!existsRemotely) return AssetChange::kDeleted;

@@ -72,6 +72,26 @@ void testInvitationPollingRequiresVisibleAwakeIncompleteIdle() {
   TEST_ASSERT_FALSE(anniversary::shouldPollInvitation(c, 60000, 30000));
 }
 
+void testGalleryPinsCommittedGeneration() {
+  using anniversary::galleryWork;
+  using anniversary::GalleryWork;
+  TEST_ASSERT_EQUAL(GalleryWork::Hold, galleryWork(true, false, false));
+  TEST_ASSERT_EQUAL(GalleryWork::Cancel, galleryWork(true, true, false));
+  TEST_ASSERT_EQUAL(GalleryWork::Hold, galleryWork(true, true, true));
+  TEST_ASSERT_EQUAL(GalleryWork::Proceed, galleryWork(false, true, true));
+  TEST_ASSERT_EQUAL(GalleryWork::Proceed, galleryWork(false, false, false));
+}
+
+void testInvitationDeadlineAfterLongRefreshAndTimerWrap() {
+  anniversary::PollConditions c;
+  c.invitationVisible = c.screenAwake = true;
+  const uint32_t finished = UINT32_MAX - 1000;
+  const uint32_t due = finished + anniversary::kInvitationPollMs;
+  TEST_ASSERT_FALSE(anniversary::shouldPollInvitation(c, finished, due));
+  TEST_ASSERT_FALSE(anniversary::shouldPollInvitation(c, due - 1, due));
+  TEST_ASSERT_TRUE(anniversary::shouldPollInvitation(c, due, due));
+}
+
 void testNewEditedUnchangedDeletedAreDistinct() {
   using anniversary::AssetChange;
   TEST_ASSERT_EQUAL(AssetChange::kNew, anniversary::classifyAsset(false, true, false));
@@ -88,6 +108,8 @@ int main(int, char**) {
   RUN_TEST(testInvalidTimeNeverSchedules);
   RUN_TEST(testEleventhAndCatchupScheduleExactlyOnce);
   RUN_TEST(testInvitationPollingRequiresVisibleAwakeIncompleteIdle);
+  RUN_TEST(testGalleryPinsCommittedGeneration);
+  RUN_TEST(testInvitationDeadlineAfterLongRefreshAndTimerWrap);
   RUN_TEST(testNewEditedUnchangedDeletedAreDistinct);
   return UNITY_END();
 }
