@@ -1245,6 +1245,11 @@ bool parseUnsigned(const char* value, unsigned long maximum,
 }
 
 void printCommands() {
+#ifdef MATEJA_BETA_REVISION
+  Serial.println("[COMMANDS] !n !p !r photos, !d status, !b 0..255, !v 0..100, "
+                 "!alarm [...], !msg, !ntfy, !ota [status|check|update], "
+                 "!photos [sync|status], !anniversary status, !wifi status, !rtc");
+#else
   Serial.println(
       "[COMMANDS] !n !p !r photos, !t home test, !x failure test, "
       "!d diagnostics, !q audio test, !m COUNT, !b 0..255, !v 0..100, "
@@ -1255,6 +1260,7 @@ void printCommands() {
       "!wifi [status|scan SSID], !rtc [sync], "
       "!c3, !c3 ping, !emoji, !gift-reset, !gift-reset-full, "
       "!ls [dir], !rmfile <path>, !wificfg get");
+#endif
 }
 
 bool writeSwapBenchFile(const char* path, const char* value) {
@@ -1735,6 +1741,7 @@ void executeCommand(const char* command) {
                     found ? channel : 0, found ? auth : -1);
       return;
     }
+#ifndef MATEJA_BETA_REVISION
     if (std::strcmp(action, "off") == 0) {
       clockTime.setRadioOff(true);
       return;
@@ -1744,12 +1751,15 @@ void executeCommand(const char* command) {
       return;
     }
     Serial.println("[WIFI] usage: !wifi status|scan SSID|off|on (off/on dev-only)");
+#endif
     return;
   }
+#ifndef MATEJA_BETA_REVISION
   if (std::strcmp(command, "photo-swap-bench") == 0) {
     runPhotoSwapBench();
     return;
   }
+#endif
   if (strncmp(command, "anniversary", 11) == 0 &&
       (command[11] == '\0' || command[11] == ' ')) {
     const char* action = command[11] == ' ' ? command + 12 : "status";
@@ -1807,7 +1817,7 @@ void executeCommand(const char* command) {
       return;
     }
 #endif
-    Serial.println("[ANNIVERSARY] usage: !anniversary status|simulate-nov11");
+    Serial.println("[ANNIVERSARY] usage: !anniversary status");
     return;
   }
 #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
@@ -1869,6 +1879,7 @@ void executeCommand(const char* command) {
           markPhotoChanged();
         }
         return;
+#ifndef MATEJA_BETA_REVISION
       case 't':
       case 'T':
         if (photoStartResult != PhotoService::StartResult::kReady) {
@@ -1899,6 +1910,7 @@ void executeCommand(const char* command) {
         homeScreen.showLibraryError();
         Serial.println("[HOME_TEST] library error screen displayed");
         return;
+#endif
       case 'd':
       case 'D':
         Serial.printf("[UI] uptime_ms=%lu samples=%u sample_max_us=%u loop_stack=%u touch_stack=%u\n",
@@ -1923,6 +1935,7 @@ void executeCommand(const char* command) {
       case 'H':
         printCommands();
         return;
+#ifndef MATEJA_BETA_REVISION
       case 'q':
         runAudioDiagnostic();
         return;
@@ -1937,6 +1950,7 @@ void executeCommand(const char* command) {
       case 'I':
         inspectAudioFiles();
         return;
+#endif
       default:
         return;
     }
@@ -1979,6 +1993,7 @@ void executeCommand(const char* command) {
       }
       return;
     }
+#ifndef MATEJA_BETA_REVISION
     if (strncmp(command + 4, "inject ", 7) == 0 && command[11] != '\0') {
       // Build a synthetic ntfy JSON event and funnel it through the same
       // ingest path the network stream uses.
@@ -2044,6 +2059,7 @@ void executeCommand(const char* command) {
     Serial.println(
         "[MSGRO_CMD] usage: !msg, !msg list, !msg unread, !msg read INDEX, "
         "!msg ack, !msg inject <text>, !msg processed <id>|clear");
+#endif
     return;
   }
   if (strncmp(command, "gift-reset", 10) == 0 &&
@@ -2144,6 +2160,7 @@ void executeCommand(const char* command) {
         return;
       }
       #endif
+#ifndef MATEJA_BETA_REVISION
       if (*rest == ' ' && strncmp(rest + 1, "tls-test ", 9) == 0) {
         const char* mode = rest + 10;
         const bool legacy = std::strcmp(mode, "legacy") == 0;
@@ -2153,10 +2170,11 @@ void executeCommand(const char* command) {
                           ? "accepted" : "rejected", mode);
         return;
       }
+#endif
       ntfyClient.printStatus();
       return;
     }
-    Serial.println("[NTFY] usage: !ntfy, !ntfy reconnect, !ntfy tls-test legacy|fixed");
+    Serial.println("[NTFY] usage: !ntfy, !ntfy reconnect");
     return;
   }
   if (strncmp(command, "photos", 6) == 0 &&
@@ -2171,6 +2189,7 @@ void executeCommand(const char* command) {
     } else if (std::strcmp(action, "status") == 0) {
       if (immichSync != nullptr) immichSync->printStatus();
       else Serial.println("[PHOTO_SYNC] unavailable");
+#ifndef MATEJA_BETA_REVISION
     } else if (strncmp(action, "worker-delay ", 13) == 0) {
       const char* value = action + 13;
       const char* separator = std::strchr(value, ' ');
@@ -2282,8 +2301,9 @@ void executeCommand(const char* command) {
                std::strcmp(action, "test-isolation off") == 0) {
       const bool enabled = action[15] == 'o' && action[16] == 'n';
       if (immichSync != nullptr) immichSync->setMaintenanceIsolation(enabled);
+#endif
     } else {
-      Serial.println("[IMMICH] usage: !photos sync|status|adopt-remote|worker-test|worker-file /clock/worker_input.jpg|worker-render|test-isolation on|off|worker-busy decode|compose|encode|worker-delay PHASE MS");
+      Serial.println("[IMMICH] usage: !photos sync|status|adopt-remote");
     }
     return;
   }
@@ -2434,6 +2454,7 @@ void executeCommand(const char* command) {
                             : "none");
     return;
   }
+#ifndef MATEJA_BETA_REVISION
   if (strcmp(command, "emoji") == 0) {
     constexpr uint16_t kBg = 0x1082;
     display.fillRect(0, 40, 320, 180, kBg);
@@ -2449,10 +2470,12 @@ void executeCommand(const char* command) {
                   static_cast<unsigned>(t1 - t0));
     return;
   }
+#endif
   if (strncmp(command, "alarm", 5) == 0) {
     executeAlarmCommand(command);
     return;
   }
+#ifndef MATEJA_BETA_REVISION
   if (strncmp(command, "audiofail", 9) == 0 &&
       (command[9] == '\0' || command[9] == ' ')) {
     // Development/test-only hook (NOT production): forces the WAV to never
@@ -2467,6 +2490,7 @@ void executeCommand(const char* command) {
     }
     return;
   }
+#endif
   if (strncmp(command, "wavraw ", 7) == 0 && command[7] != '\0') {
     if (!sdIsMounted) {
       Serial.println("[WAV_UPLOAD] fail reason=sd path=");
