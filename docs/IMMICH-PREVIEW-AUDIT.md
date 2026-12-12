@@ -98,6 +98,14 @@ For item 27, `updatedAt` changed, checksum and edit flag did not, and the
 clock logged the new version prefix. All 80 IDs stayed in order, all original
 checksums matched and only item 27's metadata timestamp changed.
 
+**Confirmed on the installed CYD after regeneration:** the ordinary sync
+processed item 27 successfully (job 231, 6,734 ms, 1/8 scale, 180×240
+decoded, 25,336 bytes written and verified). It advanced through item 39,
+then rejected item 40's 168,356-byte HTTP 200 SOF1 JPEG. No generation
+was activated; status returned to idle with 80 remote and four local.
+This confirms both the cache miss for the new revision and the next
+independently predicted rejection. No additional job was requested.
+
 **Current audit: 63/80 compatible.** The 17 outstanding snapshot positions
 are 40, 45, 48, 54, 55, 57, 58, 59, 61, 62, 66, 69, 70, 71, 73, 74 and 75.
 Use verified IDs, not ordinals, for any future jobs. With authorization,
