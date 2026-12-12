@@ -187,6 +187,16 @@ The alarm always outranks messages: it never shows a popup, and a ringing alarm 
 
 Tap the bottom-right alarm control to open the Slovenian settings screen. Toggle the enable switch, wrap hour/minute with `+`/`−`, select weekdays with the P–N buttons, and press `Shrani` to save to internal flash.
 
+For **phone setup**, tap the gear beside `Budilka`, then `Nastavi prek telefona`.
+Scan the Wi-Fi QR or join `MatejaClock-Setup` using the password shown on
+the clock. Stay connected even if the phone reports no internet. Open
+`http://192.168.4.1/` if the page doesn't appear. The Phase 2.1 page shows
+the firmware version and photo count; configuration editing is still pending.
+Use `Zapri sejo` on the phone or `Prekliči` on the clock. An alarm or the
+ten-minute deadline also ends the session. A new session gets a new password;
+forget the previous network on the phone if it tries the old one.
+See [CYD results and limits](docs/BETA-1.md#temporary-phone-portal).
+
 At the configured time the clock shows `Dobro jutro ♥` with the current local clock time and plays `/clock/audio/alarm.wav`. Press **Dremež +10 min** to snooze (re-rings after 10 minutes) or **Ugasni** to stop. While Snooze is active, Home shows a compact coral `Zzz` pill at the right-center; tap it to cancel Snooze and resolve the original scheduled occurrence. Stopping keeps the alarm enabled and resolves that exact local scheduled occurrence (local date plus configured HH:MM). A later alarm-time edit on the same day produces a different occurrence and can ring normally. A debug `!alarm reset-day` clears the handled occurrence for an immediate re-test.
 
 Tiny uses mono PCM16 at 22,050 Hz, a squared volume curve and six 256-frame DMA blocks on I2S0 DAC2/GPIO26. The main loop supplies PCM between ringing-screen bands and silences audio before STOP persistence. Exactly one alarm is supported.

@@ -2,8 +2,9 @@
 
 Branch `feature/storage-v2-qualification`, version **1.1.1** (unchanged OTA
 semantic version), original firmware `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
-See [anniversary interaction](#anniversary-interaction) for the current
-installed build and [incremental gallery publication](#incremental-gallery-publication)
+See [temporary phone portal](#temporary-phone-portal) for the current
+build, [anniversary interaction](#anniversary-interaction)
+and [incremental gallery publication](#incremental-gallery-publication)
 for the preceding activation work.
 Use the full `[BETA]` revision and local SHA-256, not the version alone.
 No release or tag. No hardware runs in CI.
@@ -511,6 +512,108 @@ no swap journal or fixture, baseline 80, reveal **76 unviewed**. Disabled
 Home next and automatic random renders took 283 and 273 ms respectively;
 six renders, zero failures at final status, NTP valid. The live invitation
 was not completed. No NVS erase, settings migration or SD reformat.
+
+## Temporary phone portal
+
+Phase 2.1, 2026-12-13. From the alarm settings gear, only `Nastavi prek
+telefona` is enabled. The existing Home alarm target remains reachable
+even with an outstanding invitation. The portal reports version and photo
+count. It has no endpoint for editing settings. There is no automatic
+activation on Wi-Fi loss, added task, new firmware dependency or partition
+change.
+
+### Operating limits
+
+The local request starts a wrap-safe 600,000 ms budget including owner
+drain. An outstanding OTA request, installation or pending reboot prevents
+entry. The loop pauses NTFY, defers photo work through the existing unsafe
+conditions and waits for worker/lease release, including any necessary
+journal completion. The session acquires the exclusive network lease,
+stops STA and configures the radio in RAM before starting the AP. The
+ESP32 RNG supplies 16 independent five-bit characters for WPA2-CCMP.
+One associated station is allowed. The SDK QR renderer uses four white
+modules on each edge and integer scaling. Manual SSID, password and
+`http://192.168.4.1/` remain on the display.
+
+The cooperative lwIP listener binds to the AP address only. It accepts
+one active request (backlog one), up to 2,048 header bytes and three
+seconds per connection. Responses stream from flash in chunks up to
+1,024 bytes. DNS is best effort; discovery GETs for other hosts redirect
+to the numeric address. Only a local Host and matching Origin can submit
+the empty close form. Closing drops sockets, frees request storage,
+shuts down the radio and releases the lease. Station reconnection uses
+the existing credentials and waits for alarm playback to finish.
+
+### CYD observations
+
+The temporary build used read-only device-store access, a RAM schedule,
+queued input and a diagnostic TCP client on the CYD. That client adds
+a 4 KiB static response buffer and socket overhead. Ordinary sessions
+used the real NTFY owner. Measurements below are sampled free heap /
+largest free block, bytes, not allocator-wide instantaneous minimums.
+
+| Stage | Web close | Touch cancel | Deadline |
+|---|---:|---:|---:|
+| Before | 96,432 / 47,092 | 95,292 / 45,044 | 94,856 / 47,092 |
+| AP, TLS released | 137,052 / 90,100 | 136,116 / 86,004 | 135,660 / 81,908 |
+| HTTP + DNS | 133,912 / 86,004 | 133,252 / 81,908 | 132,784 / 77,812 |
+| Serving | 131,212 / 86,004 | 130,752 / 81,908 | 130,304 / 77,812 |
+| Sockets and radio off | 172,232 / 86,004 | 172,016 / 86,004 | 173,016 / 86,004 |
+| STA + NTFY restored | 95,292 / 45,044 | 94,856 / 47,092 | 95,828 / 47,092 |
+
+Lowest serving sample 130,304 bytes. Loop/touch stack margins were
+8,644/2,284 bytes in these cycles. Reconnected heap ended 604 bytes
+below the starting sample, with the original largest block and no
+consistent downward trend. This short run cannot exclude slow leaks.
+
+* Injected taps traversed Home → alarm → settings → AP. Driver readback
+  confirmed WPA2, one client maximum and the expected local address.
+  Camera images required perspective correction, sharpening and module
+  sampling before ZXing decoded the on-screen Wi-Fi payload. The test
+  checked the SSID, security type and password format without logging it.
+* The on-device TCP client received HTTP 200, status and 80 photos at
+  the manual address, then confirmed the close response. A separate
+  session ended via `Prekliči`. The real deadline was logged after
+  cleanup at 600,008 ms. NTFY returned HTTP 200 and a random Home render
+  took 265 ms after expiry.
+* A scheduled occurrence injected while serving preempted the portal;
+  muted WAV playback was proved at 410 ms. STOP restored Home and STA.
+  A restart during an open session returned directly to Home/STA.
+* During a separate real Immich metadata fetch, the settings screen
+  sampled 76,464 bytes free / 42,996 largest. Portal entry waited about
+  8.9 s for cancellation and worker release. Worker stack margin 2,320
+  bytes. After cancellation, the deferred sync restarted, received
+  records and held the lease past the harness's 60 s NTFY check.
+  The edit response body then failed (`metadata_edits`, also seen before
+  this change). No new generation was published. NTFY subsequently
+  returned HTTP 200. Network recovery was verified, not a complete sync.
+* No external association, DHCP, mobile captive discovery or human
+  phone scan was verified. The workstation's Wi-Fi scan was denied.
+  Verify those paths with a separate phone before relying on provisioning.
+
+### Installed Phase 2.1 beta
+
+Normal Tiny 1.1.1, `026263f532e4971bff8381c2b55d638cd6c35ef3`,
+1,435,664 bytes (+28,800 vs Phase 1), SHA-256
+`40e6fab679a8ea008e5c4055a718a9e6e6da45fd91f8b2b6a595df23af6d8398`.
+PlatformIO reports 74,644 static RAM bytes (+32), 1,429,085 flash bytes
+(+28,792). Tiny and legacy builds passed, along with 270 native tests,
+47 Python tests including loopback DNS, HTTP and socket cleanup, 26,100
+PCM and 455 adapter assertions and 16 companion source tests.
+[Firmware CI](https://github.com/LukaCek/mateja-clock/actions/runs/49039693690)
+passed. The fixture preceded the final HTTP trailing-data rejection and
+format bound. Only the CYD OTA0 application was written; both the image
+and unchanged OTA selection verified by digest. Boot reported the new
+revision, Storage v2 and OTA0. Wi-Fi, NTP, NTFY HTTP 200, manual next
+and automatic slideshow returned; six renders with no failures.
+
+All 80 numbered file sizes matched the prior inventory. The disabled alarm
+and handled occurrence were unchanged. The initial check showed baseline
+80, reveal 76, viewed **no**. The first check after an unmonitored interval
+and a fixture reboot showed 80/76, viewed **yes**. Automated input did
+not enter or complete the gallery. The cause is unknown; continuity of
+the initial flag is unverified. No attempt was made to rewrite it.
+Immediately before and after the normal installation the flag was **yes**.
 
 ## Recovery
 
