@@ -1,0 +1,116 @@
+# First normal CYD beta — 2026-12-12
+
+Branch `feature/storage-v2-qualification`, version **1.1.1** (unchanged OTA
+semantic version), firmware commit `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
+Use the full `[BETA]` revision and local SHA-256, not the version alone.
+No release or tag. No hardware runs in CI.
+
+## Reproduction
+
+Local PlatformIO 6.2.0, espressif32 6.8.1. Commands from the firmware repo:
+
+```
+pio test -e native
+../mateja-clock/.venv/bin/python -m pytest -q tests --tb=short
+bash experimental/tiny-wav/tests/run_host_tests.sh
+(cd ../ds1302-test && pio test -e native)
+pio run -e cyd_tiny_wav_development -e cyd_quality_deploy -j 7
+```
+
+263 native, 42 Python (including real-store UBSan fault injection and
+dispatch contracts), 26,100 PCM and 455 adapter assertions under ASan/UBSan,
+16 companion source tests passed. No companion upload. Build warnings:
+possible formatting truncation in AlarmScreens/MessageScreens, `%u` type
+mismatch in PhotoService and negative shift in JPEGDEC. Both builds fit the
+unchanged 2,031,616-byte slot. Local binaries:
+
+| Target | Static RAM | PIO flash | File bytes | SHA-256 |
+|---|---:|---:|---:|---|
+| Tiny | 74,580 | 1,396,945 | 1,403,520 | `eefb0e74bcb1f205753539fa2097fce63817562c2fd749af5dc8b386f961393b` |
+| Legacy (build only) | 76,752 | 1,701,877 | 1,708,448 | `78ad24ffeb735b98de4fd4b30326b0ab626599c7198d731ec2688062807e6a04` |
+
+Beta CI installs pinned PlatformIO 6.1.18 and `tools/requirements.txt`,
+runs the firmware host suites and builds Tiny. It checks size, Git SHA,
+production namespace and diagnostic exclusions. CI hashes identify its
+own builds. [Firmware run](https://github.com/LukaCek/mateja-clock/actions/runs/48982982142)
+passed all steps (74,580 B RAM, 1,396,985 B flash; CI SHA-256
+`4b61f14670b8f86f293048891d968aa0462105644201205e75e593d8a17509de`).
+
+## First migration and corrections
+
+Private `read_flash 0 0x400000` matched the historical recovery archive
+in the bootloader/partition region, both complete slots and OTA metadata
+(1, 0 → OTA0). No production namespace yet. Both generated partition tables
+matched the device. Only `write_flash 0x10000 <firmware.bin>` was used,
+via `/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0` at 460800 baud.
+The first normal image `a5483e4` (`7171050aa1da8f53757a14bbc8cbc4a0de921e8c623acdf284aa4c5be76c5856`)
+provisioned alarm, Wi-Fi, ntfy, Immich, OTA and anniversary groups at revision
+1 (4.835–7.021 ms reported). Brightness read 230. Alarm and handled key
+matched the pre-flash readout; RTC time advanced to NTP. Four photos loaded.
+The first status assertion timed out behind a real anniversary sync;
+subsequent readout confirmed valid storage. Backup verified (59.782 ms peak).
+
+* Initial main dispatch gap **21.901 s** during blocking metadata/edits.
+  The fix uses the existing photo job/result queues for HTTPS, hands the
+  preview stream back for sliced reads, and compares one record per pass.
+  No new task. Fault injection, handled-day reset, worker tests and similar
+  inherited debug commands were excluded from the normal Tiny build.
+* Immich returned 80 records with 76 changes. A 344,151-byte HTTP 200
+  preview used SOF1, outside the baseline JPEG contract. Validation stopped
+  the transaction after 23 conversion jobs. The four active photos survived;
+  no partial generation was promoted. The in-memory incompatible ID/version
+  check now precedes restaging, and a failed pending invitation returns to
+  Home. A compatible server rendition is needed to complete this album.
+
+## Installed-device observations
+
+On intermediate build `ffebc67`, 23 real sampler events included photo navigation and opening
+and closing alarm settings. Queue wait 1–3 ms (median 2); inferred press
+start to handler 72–209 ms (median 146); synchronous handler including
+render 126–309 ms (median 286); inferred press start to display completion
+275–496 ms (median 421). Settings opened in 126 ms of handler time. Camera
+confirmed Home. Software timestamps include contact duration and are not
+calibrated physical latency. Full photo redraw exceeded the ~250 ms goal.
+
+On that build, `!b 200` then `!b 230` coalesced (5.374 ms write);
+`!v 95` then `!v 100` took 7.903/7.913 ms. Backup verified (67.316 ms
+peak). `!n`, `!p`, `!r`, settings, NTP, authenticated ntfy HTTP 200
+and reconnection after STOP worked. Manual `!ota check` found 1.1.1 current
+without installing; the main dispatch gap reached **10.138 s** during this
+explicit check. Avoid checking while interacting with the clock. This
+synchronous OTA path is an open limitation.
+
+Two further corrections: repeated five-second Immich worker handshake
+timeouts prompted a ten-second handshake allowance. A verbose serial
+`!alarm` audit while ringing caused a 128.222 ms audio gap; normal beta now
+reports brief status during playback and supplies the full audit after STOP.
+
+**Final `ce5d154`:** verified prior OTA0 and selection before writing;
+`verify_flash 0x10000 <beta.bin>` matched all 1,403,520 bytes and reset
+the CYD. Boot ID matched on both starts. Storage valid, SD mounted, four
+photos, brightness 230, Wi-Fi/NTP valid, OTA0 running/selected. Alarm
+remained disabled, hardware allowing, 06:55, days 127, snooze 10, volume
+100 and identical handled key across migration, test STOP and reboot.
+
+`!alarm test` during authenticated Immich metadata cancelled the worker,
+connected WAV at 1,346 ms and reported playback proof at 1,728 ms. Private
+microphone correlation magnitude 0.218 against the first two seconds of the
+repository WAV; camera confirmed the ringing screen. With the same status
+query, 122,880 bytes accepted, max service gap **5.929 ms**; ringing dispatch
+mean/max 3.252/134.322 ms. `!alarm stop` silenced it and sync resumed.
+This exercised manual ringing, not scheduled recognition. No temporary
+schedule, date injection or switch changes. Scheduled RTC, +600/+601 s,
+snooze, fallback and replay results are prior [qualification](STORAGE-V2.md)
+evidence. Battery retention through full power loss remains untested.
+
+## Recovery
+
+Preserve live NVS, SD, partition table, OTA selection and coredump. Verify
+the selected slot before writing any image. Prefer a known-good matching
+Storage v2 application and verify it with `verify_flash 0x10000 <firmware.bin>`
+for this OTA0 selection. The private 4 MiB historical archive SHA-256 is
+`e2fc7643b0b36b97a63254f29571dfb4cd4182105f968ee4c1a584bafb83a2d5`.
+Never write that full dump over live data. Historical OTA0 is SD-authoritative:
+keep the hardware gate off, remove the original card, prepare a separate
+disabled export and reconcile settings as in [Storage v2](STORAGE-V2.md).
+Check disabled status, handled occurrence and time before allowing alarms.

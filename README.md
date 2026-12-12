@@ -8,10 +8,18 @@ The clock runs an offline photo slideshow with NTP time, a fully local persisten
 
 ## Storage v2 development branch
 
-Build the **normal Tiny candidate** with `pio run -e cyd_tiny_wav_development`.
-This is a development build, not a production release. The diagnostic targets
-use separate namespaces and are not for bedside use. See the
-[qualification record](docs/STORAGE-V2.md) for measurements and open gates.
+Build the **normal Tiny beta** in a clean Git checkout with
+`pio run -e cyd_tiny_wav_development`. Match the `[BETA]` revision and binary
+hash in the [beta report](docs/BETA-1.md); OTA version `1.1.1` alone cannot
+identify this build. This is a development branch, not a stable release.
+The [storage qualification](docs/STORAGE-V2.md) covers separate diagnostic
+namespaces and configuration-safe rollback.
+
+Beta CI runs host regressions and checks the Tiny artifact on branch pushes
+and pull requests. It does not flash hardware. The general serial reference
+below also covers development targets: the normal Tiny beta excludes test
+fixtures, failure injection, worker probes, synthetic messages and handled-day
+reset. Use `!d` for service gaps and `!alarm test` for a manual audition.
 
 * **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
   handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,
