@@ -38,7 +38,7 @@ jobs:
           test "$(stat -c %s "$image")" -le 2031616
           grep -aFq "$GITHUB_SHA" "$image"
           grep -aFq 'mateja2' "$image"
-          if grep -aEq 'mc2trial|mc2dev|GRACE_DIAG|RTC_DIAG|TINY_DIAG|worker-delay |audiofail|photo-swap-bench|test-isolation|ANNIVERSARY_SIM|MSGRO.*inject' "$image"; then
+          if grep -aEq 'mc2trial|mc2dev|GRACE_DIAG|RTC_DIAG|TINY_DIAG|worker-delay |audiofail|photo-swap-bench|test-isolation|ANNIVERSARY_SIM|MSGRO.*inject|alarm reset-day' "$image"; then
             echo 'Unexpected diagnostic marker in beta'
             exit 1
           fi

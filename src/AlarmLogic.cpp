@@ -666,8 +666,10 @@ AlarmSerialCommand parseAlarmSerialCommand(const char* command) {
     result.type = AlarmSerialCommandType::Snooze;
   } else if (std::strcmp(command, "alarm stop") == 0) {
     result.type = AlarmSerialCommandType::Stop;
+#ifndef MATEJA_BETA_REVISION
   } else if (std::strcmp(command, "alarm reset-day") == 0) {
     result.type = AlarmSerialCommandType::ResetHandledDay;
+#endif
   } else if (std::strncmp(command, "alarm snooze-min ", 17) == 0) {
     const char* valueBegin = command + 17;
     int snoozeMinutes = 0;

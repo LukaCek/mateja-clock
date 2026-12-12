@@ -321,10 +321,12 @@ void touchTask(void*) {
   }
 }
 
+#ifndef MATEJA_BETA_REVISION
 void runAudioDiagnostic();
 void runFocusedAudioTest();
 void runFrequencySweep();
 void inspectAudioFiles();
+#endif
 
 void markPhotoChanged() { lastPhotoChangeAt = millis(); }
 
@@ -1263,6 +1265,7 @@ void printCommands() {
 #endif
 }
 
+#ifndef MATEJA_BETA_REVISION
 bool writeSwapBenchFile(const char* path, const char* value) {
   File file = SD.open(path, FILE_WRITE);
   if (!file) return false;
@@ -1328,6 +1331,7 @@ void runPhotoSwapBench() {
       cleaned ? "yes" : "no");
 }
 
+#endif
 int minutesUntilNextScheduledAlarm() {
   const TimeService::Snapshot& now = clockTime.snapshot();
   const alarmclock::AlarmConfig& config = alarmService.config();
@@ -1545,12 +1549,14 @@ void executeAlarmCommand(const char* command) {
       }
       return;
     case alarmclock::AlarmSerialCommandType::ResetHandledDay:
+#ifndef MATEJA_BETA_REVISION
       if (alarmService.resetHandledDay()) {
         alarmService.printStatus();
       } else {
         Serial.println("[ALARM] settings save failed");
       }
       return;
+#endif
     case alarmclock::AlarmSerialCommandType::Invalid:
       Serial.println("[ALARM] invalid command");
       return;
@@ -2687,6 +2693,7 @@ void drawLoadingScreen() {
   unicodeText.drawUTF8((display.width() - width) / 2, 124, message);
 }
 
+#ifndef MATEJA_BETA_REVISION
 void drawAudioTestStep(uint8_t step, const char* name) {
   display.fillScreen(0x0000);
   char number[2] = {static_cast<char>('0' + step), '\0'};
@@ -2942,6 +2949,7 @@ void runFrequencySweep() {
   Serial.println("[AUDIO_SWEEP] complete");
   showHome();
 }
+#endif
 }  // namespace
 
 void setup() {
