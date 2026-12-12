@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-// Runtime Wi-Fi credentials stored on the SD card at /clock/config/wifi.json.
+// Legacy migration path and serial provisioning identifier for NVS.
 // The file is uploaded by tools/upload_wifi_config.py and is never committed.
 namespace wificonfig {
 

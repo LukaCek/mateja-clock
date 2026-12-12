@@ -1,0 +1,26 @@
+#pragma once
+#include "AlarmLogic.h"
+#include "AnniversaryLogic.h"
+#include "StorageRecord.h"
+
+namespace storage {
+void begin();
+bool healthy();
+bool loadAlarm(bool mounted, alarmclock::AlarmConfig&, int64_t&);
+bool saveAlarm(const alarmclock::AlarmConfig&, int64_t);
+uint8_t brightness();
+bool saveBrightness(uint8_t value);
+bool relationship(anniversary::RelationshipDate& date);
+void migrateServices(bool mounted);
+size_t service(Group group, char* out, size_t capacity);
+bool servicePath(const char* path);
+bool validRepository(const char* data, size_t length);
+bool upload(const char* path, const char* data, size_t length);
+void backupTick();
+bool restore();
+bool factoryReset();
+#ifdef MATEJA_GRACE_DIAGNOSTIC
+bool skipMount();
+bool diagnostic(const char* action);
+#endif
+}  // namespace storage

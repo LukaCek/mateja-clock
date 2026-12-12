@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <memory>
 
 #include "AlarmAudit.h"
 #include "AlarmAudio.h"
@@ -22,6 +23,8 @@
 #include "AnniversaryLogic.h"
 #include "AnniversaryState.h"
 #include "BrightnessService.h"
+#include "StorageStats.h"
+#include "DeviceStore.h"
 #include "EmojiService.h"
 #include "FullReset.h"
 #include "HomeScreen.h"
@@ -95,6 +98,8 @@ uint32_t wavPendingBytes = 0;
 char uploadPath[64] = {0};
 uint32_t uploadPendingBytes = 0;
 bool sdIsMounted = false;
+uint32_t brightnessChangedAt;
+bool brightnessPending;
 enum class PendingReset : uint8_t { None, Gift, Full };
 PendingReset pendingReset = PendingReset::None;
 uint32_t pendingResetRequestedAtMs = 0;
@@ -153,12 +158,12 @@ uint32_t lastPhotoChangeAt = 0;
 PhotoService::StartResult photoStartResult =
     PhotoService::StartResult::kInvalidManifest;
 
-// Wi-Fi credentials loaded from the SD card. Held for the lifetime of the
+// Wi-Fi credentials loaded from NVS. Held for the lifetime of the
 // program because TimeService keeps pointers to these strings.
 wificonfig::Credentials wifiCredentials;
 ntfyconfig::Config* ntfyRuntimeConfig = nullptr;
 
-const ntfyconfig::Config& loadNtfyConfig(bool sdMounted) {
+const ntfyconfig::Config& loadNtfyConfig(bool) {
   static const ntfyconfig::Config emptyConfig;
   if (ntfyRuntimeConfig == nullptr) {
     ntfyRuntimeConfig = new (std::nothrow) ntfyconfig::Config();
@@ -168,28 +173,9 @@ const ntfyconfig::Config& loadNtfyConfig(bool sdMounted) {
     return emptyConfig;
   }
   *ntfyRuntimeConfig = ntfyconfig::Config{};
-  if (!sdMounted) {
-    Serial.println("[NTFY_CONFIG] missing; client disabled");
-    return *ntfyRuntimeConfig;
-  }
-  File file = SD.open(ntfyconfig::kConfigPath, FILE_READ);
-  if (!file) {
-    Serial.println("[NTFY_CONFIG] missing; client disabled");
-    return *ntfyRuntimeConfig;
-  }
-  if (file.size() > ntfyconfig::kMaxConfigBytes) {
-    file.close();
-    Serial.println("[NTFY_CONFIG] invalid; client disabled");
-    return *ntfyRuntimeConfig;
-  }
   char* buffer = new (std::nothrow) char[ntfyconfig::kMaxConfigBytes];
-  if (buffer == nullptr) {
-    file.close();
-    Serial.println("[NTFY_CONFIG] allocation failed; client disabled");
-    return *ntfyRuntimeConfig;
-  }
-  const std::size_t read = file.readBytes(buffer, ntfyconfig::kMaxConfigBytes);
-  file.close();
+  if (!buffer) return emptyConfig;
+  const size_t read = storage::service(storage::Ntfy, buffer, ntfyconfig::kMaxConfigBytes);
   *ntfyRuntimeConfig = ntfyconfig::Parse(buffer, read);
   delete[] buffer;
   if (!ntfyRuntimeConfig->valid) {
@@ -202,20 +188,10 @@ const ntfyconfig::Config& loadNtfyConfig(bool sdMounted) {
   return *ntfyRuntimeConfig;
 }
 
-const wificonfig::Credentials& loadWifiCredentials(bool sdMounted) {
+const wificonfig::Credentials& loadWifiCredentials(bool) {
   wifiCredentials = wificonfig::Credentials{};
-  if (!sdMounted) {
-    Serial.println("[WIFI] config missing; staying offline");
-    return wifiCredentials;
-  }
-  File file = SD.open(wificonfig::kConfigPath, FILE_READ);
-  if (!file) {
-    Serial.println("[WIFI] config missing; staying offline");
-    return wifiCredentials;
-  }
   char buffer[wificonfig::kMaxConfigBytes];
-  const std::size_t read = file.readBytes(buffer, sizeof(buffer));
-  file.close();
+  const size_t read = storage::service(storage::Wifi, buffer, sizeof(buffer));
   wifiCredentials = wificonfig::Parse(buffer, read);
   if (!wifiCredentials.valid) {
     Serial.println("[WIFI] config invalid; staying offline");
@@ -1006,8 +982,8 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
 
   if (home::isSnoozeIndicatorTouch(
           x, y, alarmService.state() == alarmclock::AlarmState::Snoozed)) {
+    alarmAudio.stop();
     if (alarmService.stop(clockTime.snapshot())) {
-      alarmAudio.stop();
       showHome();
       Serial.println("[INPUT] snooze cancelled");
     }
@@ -1477,7 +1453,6 @@ void executeAlarmCommand(const char* command) {
       saved = alarmService.setEnabled(true);
       break;
     case alarmclock::AlarmSerialCommandType::Disable:
-      saved = alarmService.setEnabled(false);
       if (alarmService.state() == alarmclock::AlarmState::Ringing ||
           alarmService.state() == alarmclock::AlarmState::Snoozed) {
         stopAlarm(alarmaudit::StopSource::Serial);
@@ -1489,6 +1464,7 @@ void executeAlarmCommand(const char* command) {
           showHome();
         }
       }
+      saved = alarmService.setEnabled(false);
       break;
     case alarmclock::AlarmSerialCommandType::SetTime:
       next.hour = parsed.hour;
@@ -1530,6 +1506,7 @@ void executeAlarmCommand(const char* command) {
   }
   if (!saved) {
     Serial.println("[ALARM] settings save failed");
+    refreshHomeIfVisible();
     return;
   }
   refreshHomeIfVisible();
@@ -1538,6 +1515,20 @@ void executeAlarmCommand(const char* command) {
 
 void executeCommand(const char* command) {
   if (command[0] == '\0') {
+    return;
+  }
+  if (!strcmp(command,"storage restore-disabled") ||
+      !strcmp(command,"storage factory-reset")) {
+    if (alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying()) return;
+    bool ok = !strcmp(command,"storage factory-reset") ? storage::factoryReset()
+                                                       : sdIsMounted && storage::restore();
+    Serial.printf("[STORE] maintenance=%s\n",ok ? "ok" : "failed");
+    if (ok) { Serial.flush(); ESP.restart(); }
+    return;
+  }
+  if (!strcmp(command,"storage status")) {
+    Serial.printf("[STORE] alarm=%s wifi=%s\n", storage::healthy()?"valid":"unavailable",
+                  wifiCredentials.valid?"configured":"offline");
     return;
   }
 #if defined(MATEJA_GRACE_DIAGNOSTIC)
@@ -1606,11 +1597,7 @@ void executeCommand(const char* command) {
       }
       return;
     }
-    if (std::strcmp(action, "cleanup") == 0) {
-      Serial.printf("[GRACE_DIAG] cleanup=%s\n",
-                    alarmService.removeTestSettings() ? "ok" : "missing_or_failed");
-      return;
-    }
+    if (storage::diagnostic(action)) return;
     const bool durable = std::strncmp(action, "durable ", 8) == 0;
     const bool ram = std::strncmp(action, "ram ", 4) == 0;
     unsigned hour = 0, minute = 0, volume = 0, seconds = 0;
@@ -2021,6 +2008,7 @@ void executeCommand(const char* command) {
       Serial.println("[GIFT_RESET] deferred reason=photo_worker");
       return;
     }
+    alarmAudio.stop();
     const bool messagesCleared = messageService.clearAll();
     if (alarmService.state() == alarmclock::AlarmState::Ringing ||
         alarmService.state() == alarmclock::AlarmState::Snoozed) {
@@ -2052,6 +2040,7 @@ void executeCommand(const char* command) {
       Serial.println("[FULL_RESET] deferred reason=photo_worker");
       return;
     }
+    alarmAudio.stop();
     // Full reset is an SD rebuild only. Stop alarm audio and resolve any
     // transient ringing state; flash, C3, RTC and calibration are untouched.
     if (alarmService.state() == alarmclock::AlarmState::Ringing ||
@@ -2460,6 +2449,8 @@ void executeCommand(const char* command) {
     unsigned long value = 0;
     if (parseUnsigned(command + 2, UINT8_MAX, value)) {
       brightness.set(static_cast<uint8_t>(value));
+      brightnessChangedAt = millis();
+      brightnessPending = true;
       brightness.printStatus();
     } else {
       Serial.println("[BRIGHTNESS] invalid value");
@@ -2555,51 +2546,6 @@ void executeCommand(const char* command) {
     Serial.printf(SD.remove(path) ? "[RMFILE] removed %s\n"
                                   : "[RMFILE] failed path=%s\n",
                   path);
-    return;
-  }
-  if (strncmp(command, "wificfg ", 8) == 0) {
-    // Maintenance-only helper for tools/gift_reset.py, which needs to capture
-    // /clock/config/wifi.json before a full wipe. No arbitrary path is
-    // accepted; only this exact file can be read. The dump is hex-encoded so
-    // the Wi-Fi password never appears as plain text in the serial stream.
-    if (std::strcmp(command + 8, "get") == 0) {
-      if (!sdIsMounted) {
-        Serial.println("[WIFICFG] missing");
-        return;
-      }
-      File file = SD.open(wificonfig::kConfigPath, FILE_READ);
-      if (!file) {
-        Serial.println("[WIFICFG] missing");
-        return;
-      }
-      Serial.printf("[WIFICFG] bytes=%u\n",
-                    static_cast<unsigned>(file.size()));
-      static const char kDigits[] = "0123456789abcdef";
-      constexpr std::size_t kHexLineBytes = 64;
-      char hex[kHexLineBytes * 2 + 1];
-      std::size_t used = 0;
-      while (file.available() > 0) {
-        const int value = file.read();
-        if (value < 0) {
-          break;
-        }
-        hex[used++] = kDigits[(value >> 4) & 0x0F];
-        hex[used++] = kDigits[value & 0x0F];
-        if (used == kHexLineBytes * 2) {
-          hex[used] = '\0';
-          Serial.println(hex);
-          used = 0;
-        }
-      }
-      file.close();
-      if (used > 0) {
-        hex[used] = '\0';
-        Serial.println(hex);
-      }
-      Serial.println("[WIFICFG] end");
-      return;
-    }
-    Serial.println("[WIFICFG] usage: !wificfg get");
     return;
   }
 }
@@ -2929,8 +2875,13 @@ void setup() {
   delay(500);
   Serial.println("\nMateja Clock - Phase 4 Messages");
   Serial.printf("[BOOT] free_heap=%u\n", ESP.getFreeHeap());
+#ifdef MATEJA_GRACE_DIAGNOSTIC
+  storageStats();
+#endif
 
-  brightness.begin();
+  storage::begin();
+  alarmService.begin(false);
+  brightness.begin(storage::brightness());
   initializeTouch();
   displaySpi.begin(pins::kTftClock, pins::kTftMiso, pins::kTftMosi,
                    pins::kTftChipSelect);
@@ -2941,16 +2892,32 @@ void setup() {
   unicodeText.begin(display);
   drawLoadingScreen();
 
-  // Mount the SD card before Wi-Fi/time networking so the credentials can be
-  // read from /clock/config/wifi.json.
+  rtcLink.begin(Serial1);
+#ifdef MATEJA_GRACE_DIAGNOSTIC
+  if (storage::skipMount()) {
+    Serial.println("[STORE] injected SD absence before SPI");
+    photoStartResult = PhotoService::StartResult::kSdUnavailable;
+  } else {
+    photoStartResult = photos.begin(nullptr);
+  }
+#else
   photoStartResult = photos.begin(ImmichSyncService::recoverStorage);
+#endif
   sdIsMounted = photoStartResult != PhotoService::StartResult::kSdUnavailable;
   const bool sdMounted = sdIsMounted;
+  alarmAudio.setMediaAvailable(sdMounted);
+  if (sdMounted) alarmService.begin(true);
+  storage::migrateServices(sdMounted);
+#ifndef MATEJA_GRACE_DIAGNOSTIC
   if (sdIsMounted) {
     SD.mkdir("/emoji");
     SD.mkdir("/emoji/32");
     SD.mkdir("/emoji/48");
   }
+#else
+  rtcTestSchedule = true;
+  rtcTestRingLimitMs = 15500;
+#endif
 
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   clockTime.begin(nullptr, nullptr);
@@ -2958,11 +2925,9 @@ void setup() {
   const wificonfig::Credentials& wifi = loadWifiCredentials(sdMounted);
   clockTime.begin(wifi.ssid, wifi.password);
 #endif
-  rtcLink.begin(Serial1);
   clockTime.setFallbackEpochProvider([]() -> std::int64_t {
     return rtcLink.estimatedRtcEpoch();
   });
-  alarmService.begin(sdMounted);
 #if defined(MATEJA_GRACE_DIAGNOSTIC)
   // The passive TLS fixture must not advance the user's NTFY checkpoint.
   messageService.begin(false);
@@ -2998,7 +2963,7 @@ void setup() {
   if (storedNtfy.caCert[0] != '\0') {
     ntfyConfig.caCert = storedNtfy.caCert;
   }
-  ntfyClient.begin(ntfyConfig, messageService);
+  if (sdMounted) ntfyClient.begin(ntfyConfig, messageService);
 
   homeScreen.setPhotoStartResult(photoStartResult);
   homeScreen.showInitial();
@@ -3006,7 +2971,8 @@ void setup() {
   photos.printStats();
   printCommands();
   if (otaService != nullptr) {
-    otaService->markSetupHealthy(sdMounted && SD.exists(kWavPath));
+    otaService->markSetupHealthy(storage::healthy() && touchTaskHandle &&
+                                  (!sdMounted || SD.exists(kWavPath)));
   }
 }
 
@@ -3064,7 +3030,14 @@ void loop() {
   }
 
   if (uploadPendingBytes != 0) {
-    if (sdIsMounted) {
+    if (storage::servicePath(uploadPath)) {
+      std::unique_ptr<char[]> data(uploadPendingBytes<=4096 ?
+          new(std::nothrow) char[uploadPendingBytes] : nullptr);
+      if (data && Serial.readBytes(data.get(),uploadPendingBytes)==uploadPendingBytes &&
+          storage::upload(uploadPath,data.get(),uploadPendingBytes)) {
+        Serial.printf("[FILE] received %u bytes to %s in 0 ms\n",uploadPendingBytes,uploadPath);
+      } else Serial.println("[FILE] failed: configuration rejected");
+    } else if (sdIsMounted) {
       // Auto-create parent directory
       char* lastSlash = std::strrchr(uploadPath, '/');
       if (lastSlash != nullptr && lastSlash != uploadPath) {
@@ -3397,15 +3370,23 @@ void loop() {
       anniversaryProgressStage = immichSync->workerState();
     }
   }
-  // Persist volume to SD only after it has been stable for a while.
+  if (brightnessPending && millis()-brightnessChangedAt>=3000) {
+    brightnessPending=false;
+    if (!storage::saveBrightness(brightness.value())) Serial.println("[STORE] display save failed");
+  }
+  if (sdIsMounted && !networkExclusive && !immichDemand && workerQuiescent &&
+      alarmService.state()==alarmclock::AlarmState::Armed &&
+      minutesUntilNextScheduledAlarm()>2 && clockTime.snapshot().valid &&
+      !alarmAudio.isPlaying() && !touchIsStable) storage::backupTick();
+  // Persist volume only after it has been stable for a while.
   if (
 #if defined(MATEJA_NTFY_ARCH_BENCHMARK) || defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
       false &&
 #endif
       volumePersistPending && millis() - volumeChangedAtMs >= kVolumeStablePersistMs) {
     volumePersistPending = false;
-    alarmService.setVolume(lastVolume);
-    Serial.printf("[VOLUME] persisted=%u\n", static_cast<unsigned>(lastVolume));
+    if (storage::healthy() && alarmService.setVolume(lastVolume))
+      Serial.printf("[VOLUME] persisted=%u\n", static_cast<unsigned>(lastVolume));
   }
 
   // Dismiss volume overlay after timeout.
@@ -3416,6 +3397,9 @@ void loop() {
 
   const uint32_t now = millis();
   if (screenMode == ScreenMode::Home) {
+    static bool previouslyHealthy = true;
+    if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
+    previouslyHealthy = storage::healthy();
     if (photoStartResult == PhotoService::StartResult::kReady &&
         now - lastPhotoChangeAt >= kSlideshowIntervalMs) {
       markPhotoChanged();

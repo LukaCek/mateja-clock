@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provision the clock's SD-only Immich configuration over USB serial."""
+"""Provision the clock's NVS Immich configuration over USB serial."""
 
 import argparse
 import json
@@ -15,7 +15,6 @@ if PROJECT_ROOT not in sys.path:
 from tools.gift_reset import (  # noqa: E402
     DEFAULT_PORT,
     STARTUP_SETTLE_SECONDS,
-    list_dir_entries,
     open_serial,
     upload_putfile,
 )
@@ -106,16 +105,10 @@ def main(argv=None):
         ok, detail = upload_putfile(ser, payload, IMMICH_CONFIG_PATH)
         if not ok:
             sys.exit("ERROR: immich.json upload failed: %s" % detail)
-        _, files = list_dir_entries(ser, "/clock/config")
-        if files.get(IMMICH_CONFIG_PATH) != len(payload):
-            sys.exit("ERROR: immich.json size mismatch on SD (%s != %d)" %
-                     (files.get(IMMICH_CONFIG_PATH), len(payload)))
     finally:
         ser.close()
 
-    print("Immich config uploaded")
-    print("  base URL: %s" % config["base_url"])
-    print("  album: %s" % config["album"])
+    print("Immich configuration verified; restart to apply")
     return 0
 
 

@@ -24,7 +24,8 @@ bool serializeSettingsJson(const AlarmConfig& config,
                             std::int64_t lastHandledOccurrenceKey, char* output,
                             std::size_t size);
 bool parseSettingsJson(const char* input, AlarmConfig& config,
-                       std::int64_t& lastHandledOccurrenceKey);
+                       std::int64_t& lastHandledOccurrenceKey,
+                       bool requireOccurrence = false);
 
 enum class AlarmState {
   Armed,

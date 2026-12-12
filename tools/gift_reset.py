@@ -36,17 +36,13 @@ required directories, restores the logical ntfy checkpoint, re-applies the
 alarm configuration, and verifies the clock is operational.
 
 FULL mode preserves /clock/photos/, /clock/manifest.json, and the Wi-Fi
-credentials. Runtime ntfy/admin configuration stays on the SD card. It deletes
+credentials. Runtime service configuration stays in NVS. It deletes
 messages, other SD config/state, audio, emoji, temporary and
 recovery files (including FSCK*.REC fragments), then restores whatever firmware
 requires from assets/sd/. Photo set equality before/after is enforced; a single
 missing photo fails the whole reset.
 
-The Wi-Fi config (/clock/config/wifi.json) is captured from the clock BEFORE
-the destructive wipe and restored afterwards. If it cannot be captured and no
-replacement is available from the local gitignored include/wifi_credentials.h,
-the reset aborts before deleting anything. The payload is held in memory only,
-never printed, and never written into the repository.
+Requires Storage v2 firmware. Wi-Fi credentials remain in NVS.
 
 This script NEVER erases flash, formats the SD card, modifies the C3 firmware,
 or touches the DS1302 RTC or display calibration.
@@ -92,7 +88,7 @@ FULL_WARNING = (
     "\n"
     "PRESERVED:\n"
     "- Mateja photos\n"
-    "- Wi-Fi credentials (captured, then restored)\n"
+    "- Wi-Fi credentials (kept in NVS)\n"
     "- ntfy/admin runtime configuration\n"
     "\n"
     "RESET/REPLACED:\n"
@@ -443,7 +439,8 @@ def upload_putfile(ser, local_bytes, remote_path, attempts=3):
     last_detail = "not attempted"
     for attempt in range(attempts):
         try:
-            ensure_remote_dirs(ser, parent)
+            if parent != "/clock/config":
+                ensure_remote_dirs(ser, parent)
             ser.reset_input_buffer()
             ser.write(("!putfile %s %d\r\n" %
                        (remote_path, len(local_bytes))).encode("ascii"))
@@ -574,75 +571,6 @@ def build_wifi_payload(ssid, password):
                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def host_wifi_payload():
-    """Best-effort replacement config from the local header, else None."""
-    try:
-        ssid, password = read_wifi_header()
-    except (OSError, ValueError):
-        return None
-    return build_wifi_payload(ssid, password)
-
-
-def decode_wifi_dump(lines):
-    expected = None
-    chunks = []
-    for text in lines:
-        if text.startswith("[WIFICFG] bytes="):
-            try:
-                expected = int(text.split("=", 1)[1])
-            except ValueError:
-                return None
-        elif re.fullmatch(r"[0-9a-fA-F]+", text):
-            chunks.append(text)
-    if expected is None:
-        return None
-    try:
-        data = bytes.fromhex("".join(chunks))
-    except ValueError:
-        return None
-    return data if len(data) == expected else None
-
-
-def capture_wifi_config(ser):
-    """Read back /clock/config/wifi.json via the dedicated !wificfg command.
-
-    Returns (data, detail); data is None when the file is absent or the dump
-    cannot be decoded. The payload is kept in memory only and never printed.
-    """
-    ser.reset_input_buffer()
-    ser.write(b"!wificfg get\r\n")
-    ser.flush()
-    deadline = time.monotonic() + 10.0
-    buffer = b""
-    lines = []
-    while time.monotonic() < deadline:
-        chunk = ser.read(ser.in_waiting or 1)
-        if chunk:
-            buffer += chunk
-            while b"\n" in buffer:
-                raw, buffer = buffer.split(b"\n", 1)
-                text = raw.decode("utf-8", "replace").strip()
-                if text.startswith("[WIFICFG] missing"):
-                    return None, "missing"
-                if text.startswith("[WIFICFG] end"):
-                    data = decode_wifi_dump(lines)
-                    return (data, "captured") if data is not None \
-                        else (None, "undecodable")
-                lines.append(text)
-        else:
-            time.sleep(0.02)
-    return None, "timeout"
-
-
-def verify_wifi_config(ser, expected):
-    data, detail = capture_wifi_config(ser)
-    if data is None:
-        return ["Wi-Fi config not readable after restore: %s" % detail]
-    if data != expected:
-        return ["Wi-Fi config on SD differs from the expected payload"]
-    return []
-
-
 def verify_wifi_online(ser):
     status = last_status_line(send_command(ser, "!d"), "[TIME_STATUS]")
     if not status:
@@ -662,8 +590,6 @@ def protected_config_sizes(ser):
 def verify_protected_configs(ser, expected):
     problems = []
     _, files = list_dir_entries(ser, "/clock/config")
-    if NTFY_CONFIG_PATH not in files:
-        problems.append("ntfy config missing after full reset")
     for path, size in expected.items():
         if files.get(path) != size:
             problems.append("protected config changed: %s (%s != %s)" %
@@ -764,7 +690,7 @@ def full_reset_diagnostics(ser, photo_count):
     return problems
 
 
-def run_full_reset(ser, before_photos, before_msg, alarm_before, wifi_payload,
+def run_full_reset(ser, before_photos, before_msg, alarm_before,
                    protected_configs):
     """Execute and verify the full SD rebuild. Returns (ok, problems, report)."""
     problems = []
@@ -818,12 +744,7 @@ def run_full_reset(ser, before_photos, before_msg, alarm_before, wifi_payload,
                       "/emoji", "/emoji/32", "/emoji/48"]:
         ensure_remote_dirs(ser, directory)
 
-    print("Restoring Wi-Fi config...")
-    ok, detail = upload_putfile(ser, wifi_payload, WIFI_CONFIG_PATH)
-    if not ok:
-        problems.append("wifi config restore failed: %s" % detail)
-    report["wifi"] = ("%d bytes" % len(wifi_payload)) if ok \
-        else ("FAILED: %s" % detail)
+    report["wifi"] = "retained in NVS"
 
     print("Restoring emoji assets (%d files)..." %
           sum(len(expected) for expected in EMOJI_ASSETS.values()))
@@ -909,8 +830,6 @@ def run_full_reset(ser, before_photos, before_msg, alarm_before, wifi_payload,
 
     problems.extend(verify_emoji_on_sd(ser))
     problems.extend(verify_audio_on_sd(ser))
-    problems.extend(verify_wifi_config(ser, wifi_payload))
-    problems.extend(verify_protected_configs(ser, protected_configs))
     problems.extend(verify_wifi_online(ser))
     problems.extend(full_reset_diagnostics(ser, len(photo_before_set)))
 
@@ -1273,31 +1192,20 @@ def _run_full(ser):
            before_alarm.get("volume"), "yes" if before_alarm.get("enabled")
            else "no"))
 
-    print("Capturing Wi-Fi config...")
-    wifi_payload, wifi_detail = capture_wifi_config(ser)
-    if wifi_payload is None:
-        replacement = host_wifi_payload()
-        if replacement is None:
-            return False, ["cannot capture %s (%s) and no host replacement "
-                           "available; aborting before wipe" %
-                           (WIFI_CONFIG_PATH, wifi_detail)], {}
-        wifi_payload = replacement
-        print("  capture unavailable (%s); using host replacement" %
-              wifi_detail)
-    else:
-        print("  captured %d bytes (in memory only)" % len(wifi_payload))
+    # Storage v2 preserves Wi-Fi through an SD rebuild. Never export credentials.
+    status = send_command(ser, "!storage status")
+    if "[STORE] alarm=valid wifi=configured" not in status:
+        return False, ["Storage v2 with verified alarm and Wi-Fi required"], {}
 
     print("Collecting photo inventory...")
     before_photos = collect_sd_files(ser, "/clock/photos")
 
     protected_configs = protected_config_sizes(ser)
-    if NTFY_CONFIG_PATH not in protected_configs:
-        return False, ["required ntfy config missing before wipe"], {}
     print("  protected configs: %s" %
           ", ".join(sorted(protected_configs)))
 
     ok, problems, report = run_full_reset(
-        ser, before_photos, before_msg, before_alarm, wifi_payload,
+        ser, before_photos, before_msg, before_alarm,
         protected_configs)
     return ok, problems, report
 

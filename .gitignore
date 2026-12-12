@@ -1,6 +1,8 @@
 .pio/
 .venv/
 backups/*.bin
+backups/
+reports/
 __pycache__/
 .pytest_cache/
 *.pyc

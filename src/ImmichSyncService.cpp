@@ -1,4 +1,5 @@
 #include "ImmichSyncService.h"
+#include "DeviceStore.h"
 
 #include <ArduinoJson.h>
 #include <TJpg_Decoder.h>
@@ -737,24 +738,23 @@ void ImmichSyncService::begin(bool sdMounted) {
   }
   // PhotoService has successfully loaded the recovered active generation by
   // this point, so a retained rollback generation is now safe to remove.
+#ifndef MATEJA_GRACE_DIAGNOSTIC
   if (!SD.exists(kJournalPath) &&
       validateGeneration(kActivePath, kManifestPath)) {
     removeTree(kPreviousPath);
     SD.remove(kManifestPreviousPath);
     SD.remove(kStatePreviousPath);
   }
+#endif
 }
 
 bool ImmichSyncService::loadConfig() {
-  File file = SD.open(immichconfig::kConfigPath, FILE_READ);
-  if (!file || file.size() == 0 || file.size() > immichconfig::kMaxConfigBytes) {
-    if (file) file.close();
+  char buffer[immichconfig::kMaxConfigBytes];
+  const size_t amount = storage::service(storage::Immich, buffer, sizeof(buffer));
+  if (!amount) {
     std::strcpy(lastError_, "config_missing");
     return false;
   }
-  char buffer[immichconfig::kMaxConfigBytes];
-  const size_t amount = file.readBytes(buffer, sizeof(buffer));
-  file.close();
   config_ = immichconfig::Parse(buffer, amount);
   std::memset(buffer, 0, sizeof(buffer));
   if (!config_.valid) std::strcpy(lastError_, "config_invalid");

@@ -2,7 +2,7 @@
 
 #include <cstddef>
 
-// Runtime ntfy configuration stored on the SD card. The limits keep values
+// Runtime ntfy configuration stored in NVS. The limits keep values
 // within NtfyClient's fixed host and HTTP request buffers.
 namespace ntfyconfig {
 

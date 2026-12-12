@@ -44,6 +44,8 @@ bool isProtectedPath(const char* path) {
     return true;  // never remove the mount root or an empty path
   }
   return isPhotoPath(path) || isManifestPath(path) ||
+         std::strcmp(path, "/clock/config/v2.a") == 0 ||
+         std::strcmp(path, "/clock/config/v2.b") == 0 ||
          std::strcmp(path, kNtfyConfigPath) == 0 ||
          std::strcmp(path, kAdminConfigPath) == 0 ||
          std::strcmp(path, kOtaConfigPath) == 0 ||

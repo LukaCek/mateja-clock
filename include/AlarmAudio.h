@@ -26,6 +26,7 @@ class AlarmAudio {
   static constexpr uint32_t kAlarmWavFallbackDelayMs = 10000;
 
   bool begin();
+  void setMediaAvailable(bool available) { mediaAvailable_ = available; }
   void start(uint8_t volume);
   void startForWorkerCancellation(uint8_t volume, bool workerQuiescent,
                                   uint32_t recognizedAtMs);
@@ -62,6 +63,7 @@ class AlarmAudio {
   void printStatus() const;
 
  private:
+  bool mediaAvailable_ = false;
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
   // Start the built-in melody as the delayed fallback. This is the only place

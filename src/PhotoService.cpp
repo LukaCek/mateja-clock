@@ -52,18 +52,32 @@ PhotoService::PhotoService(Adafruit_SPITFT& display, SPIClass& sdSpi)
     : display_(display), sdSpi_(sdSpi) {}
 
 PhotoService::StartResult PhotoService::begin(bool (*recoverStorage)()) {
+  pinMode(pins::kSdChipSelect, OUTPUT);
+  digitalWrite(pins::kSdChipSelect, HIGH);
   sdSpi_.begin(pins::kSdClock, pins::kSdMiso, pins::kSdMosi,
                pins::kSdChipSelect);
-  if (!SD.begin(pins::kSdChipSelect, sdSpi_, kSdFrequency)) {
-    Serial.println("[PHOTO] SD mount failed");
-    return StartResult::kSdUnavailable;
+  uint32_t frequency = kSdFrequency;
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    const uint32_t start = millis();
+    const bool mounted = SD.begin(pins::kSdChipSelect, sdSpi_, frequency);
+    Serial.printf("[PHOTO] mount attempt=%d hz=%u ms=%u ok=%d\n",
+                  attempt, frequency, unsigned(millis()-start), mounted);
+    if (mounted) break;
+    SD.end();
+    if (attempt == 2) {
+      Serial.println("[PHOTO] SD mount failed");
+      return StartResult::kSdUnavailable;
+    }
+    digitalWrite(pins::kSdChipSelect, HIGH);
+    delay(50);
+    frequency = 4000000;
   }
   // Arduino-ESP32's legacy SD driver persists this requested frequency and
   // creates every runtime SPI transaction with it. There is no public API for
   // the post-divider hardware clock, so report the exact request explicitly.
   Serial.printf("[PHOTO] SD mounted card_mb=%llu spi_request_hz=%lu\n",
                 SD.cardSize() / (1024ULL * 1024ULL),
-                static_cast<unsigned long>(kSdFrequency));
+                static_cast<unsigned long>(frequency));
 
   if (recoverStorage != nullptr && !recoverStorage()) {
     Serial.println("[PHOTO] sync recovery failed");

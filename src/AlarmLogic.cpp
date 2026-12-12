@@ -362,7 +362,7 @@ bool serializeSettingsJson(const AlarmConfig& config,
 }
 
 bool parseSettingsJson(const char* input, AlarmConfig& config,
-                       std::int64_t& lastHandledOccurrenceKey) {
+                       std::int64_t& lastHandledOccurrenceKey, bool requireOccurrence) {
   if (input == nullptr) {
     return false;
   }
@@ -417,7 +417,8 @@ bool parseSettingsJson(const char* input, AlarmConfig& config,
     }
   }
   skipWhitespace(current);
-  if (*current != '\0' || !alarmSeen || !validateAlarmConfig(parsedConfig)) {
+  if (*current != '\0' || !alarmSeen || !validateAlarmConfig(parsedConfig) ||
+      (requireOccurrence && (!occurrenceKeySeen || !versionSeen))) {
     return false;
   }
   config = parsedConfig;

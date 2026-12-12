@@ -1,6 +1,6 @@
 #include "OtaService.h"
 
-#include <SD.h>
+#include "DeviceStore.h"
 #include <esp_partition.h>
 #include <esp_system.h>
 
@@ -9,7 +9,6 @@
 
 namespace {
 
-constexpr char kConfigPath[] = "/clock/config/ota.json";
 constexpr std::size_t kMaxManifestBytes = 2048;
 constexpr std::size_t kChunkBytes = 1024;
 constexpr std::uint32_t kReadIdleTimeoutMs = 10000;
@@ -102,16 +101,16 @@ void OtaService::markSetupHealthy(bool healthy) {
   setupHealthy_ = healthy;
 }
 
-bool OtaService::loadRepository(bool sdMounted) {
-  if (!sdMounted) return false;
-  File file = SD.open(kConfigPath, FILE_READ);
-  if (!file || file.size() == 0 || file.size() >= 256) {
-    if (file) file.close();
-    return false;
-  }
+bool storage::validRepository(const char* data, size_t length) {
+  char json[256]{}, repository[96];
+  if (length >= sizeof(json)) return false;
+  memcpy(json, data, length);
+  return extractRepository(json, repository, sizeof(repository));
+}
+
+bool OtaService::loadRepository(bool) {
   char json[256];
-  const std::size_t read = file.readBytes(json, sizeof(json) - 1);
-  file.close();
+  const std::size_t read = storage::service(storage::Ota, json, sizeof(json)-1);
   json[read] = '\0';
   if (!extractRepository(json, repository_, sizeof(repository_))) return false;
   const int manifestLength = std::snprintf(

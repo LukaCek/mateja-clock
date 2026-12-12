@@ -22,9 +22,6 @@ class AlarmService final : public AlarmStatusProvider {
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   bool setRamTestSchedule(const alarmclock::AlarmConfig& config);
 #endif
-#if defined(MATEJA_GRACE_DIAGNOSTIC)
-  bool removeTestSettings();
-#endif
   bool setEnabled(bool enabled);
   bool setTime(uint8_t hour, uint8_t minute);
   bool setDays(uint8_t daysMask);
@@ -43,11 +40,8 @@ class AlarmService final : public AlarmStatusProvider {
  private:
   static alarmclock::ClockSample clockSample(
       const TimeService::Snapshot& snapshot);
-  bool load(const char* path, alarmclock::AlarmConfig& config,
-             int64_t& lastHandledOccurrenceKey) const;
   bool save(const alarmclock::AlarmConfig& config,
             int64_t lastHandledOccurrenceKey) const;
-  bool ensureConfigDirectory() const;
   bool persistHandledOccurrenceKey() const;
 
   alarmclock::AlarmEngine engine_;

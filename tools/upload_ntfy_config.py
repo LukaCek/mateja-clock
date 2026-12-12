@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Migrate the local ntfy credential header to the clock's SD card.
+"""Migrate the local ntfy credential header to the clock's NVS.
 
 Reads the gitignored include/ntfy_credentials.h and uploads
 /clock/config/ntfy.json through the firmware !putfile protocol. The access
@@ -22,7 +22,6 @@ if PROJECT_ROOT not in sys.path:
 from tools.gift_reset import (  # noqa: E402
     DEFAULT_PORT,
     STARTUP_SETTLE_SECONDS,
-    list_dir_entries,
     open_serial,
     upload_putfile,
 )
@@ -159,18 +158,10 @@ def main(argv=None):
         ok, detail = upload_putfile(ser, payload, NTFY_CONFIG_PATH)
         if not ok:
             sys.exit("ERROR: ntfy.json upload failed: %s" % detail)
-        _, files = list_dir_entries(ser, "/clock/config")
-        if files.get(NTFY_CONFIG_PATH) != len(payload):
-            sys.exit("ERROR: ntfy.json size mismatch on SD (%s != %d)" %
-                     (files.get(NTFY_CONFIG_PATH), len(payload)))
     finally:
         ser.close()
 
-    effective_ack = config["ack_topic"] or config["inbox_topic"]
-    print("ntfy config uploaded")
-    print("  base URL: %s" % config["base_url"])
-    print("  inbox topic: %s" % config["inbox_topic"])
-    print("  ack topic: %s" % effective_ack)
+    print("ntfy configuration verified; restart to apply")
     return 0
 
 

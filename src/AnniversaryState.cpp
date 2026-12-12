@@ -1,4 +1,5 @@
 #include "AnniversaryState.h"
+#include "DeviceStore.h"
 
 #include <ArduinoJson.h>
 #include <SD.h>
@@ -60,7 +61,8 @@ bool AnniversaryState::begin(bool sdMounted) {
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
   if (!recover()) return false;
-  if (SD.exists(kPath)) return load(kPath);
+  if (SD.exists(kPath)) return load(kPath) && storage::relationship(relationshipDate_);
+  if (!storage::relationship(relationshipDate_)) return false;
   // Conservative first deployment: every currently committed asset is old.
   if (!refreshBaselineFromCommittedState()) return false;
   return save();

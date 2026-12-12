@@ -2,6 +2,7 @@
 
 #include "AlarmIcon.h"
 #include "HomeLogic.h"
+#include "DeviceStore.h"
 
 namespace {
 
@@ -156,6 +157,12 @@ void HomeScreen::refreshAlarm() {
 }
 
 void HomeScreen::drawAlarm(bool pressed) {
+  if (!storage::healthy()) {
+    display_.fillRect(0, 40, 320, 22, kFallbackBackground);
+    text_.setFont(u8g2_font_6x12_tf);
+    text_.setForegroundColor(kCoral);
+    text_.drawUTF8(12, 55, "ALARM: napaka shranjevanja - preveri nastavitve");
+  }
   const home::AlarmStatus status = alarm_.status();
   const bool configured = status.softwareEnabled;
   const bool blocked = configured &&

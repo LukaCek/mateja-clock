@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Upload Wi-Fi credentials to the Mateja Clock SD card.
+"""Upload Wi-Fi credentials to Mateja Clock NVS.
 
 Reads the gitignored local header include/wifi_credentials.h and writes
 /clock/config/wifi.json on the clock with the firmware `!putfile` protocol.
-The SSID is printed; the Wi-Fi password is never printed and the generated
+The Wi-Fi password is never printed and the generated
 wifi.json is never committed to the repository.
 
     python3 tools/upload_wifi_config.py
@@ -26,7 +26,6 @@ from tools.gift_reset import (  # noqa: E402
     WIFI_CONFIG_PATH,
     WIFI_HEADER_PATH,
     build_wifi_payload,
-    list_dir_entries,
     open_serial,
     read_wifi_header,
     upload_putfile,
@@ -67,14 +66,10 @@ def main(argv=None):
         ok, detail = upload_putfile(ser, payload, WIFI_CONFIG_PATH)
         if not ok:
             sys.exit("ERROR: wifi.json upload failed: %s" % detail)
-        _, files = list_dir_entries(ser, "/clock/config")
-        if files.get(WIFI_CONFIG_PATH) != len(payload):
-            sys.exit("ERROR: wifi.json size mismatch on SD (%s != %d)" %
-                     (files.get(WIFI_CONFIG_PATH), len(payload)))
     finally:
         ser.close()
 
-    print("Wi-Fi config uploaded for SSID: %s" % ssid)
+    print("Wi-Fi configuration verified; restart to apply")
     return 0
 
 

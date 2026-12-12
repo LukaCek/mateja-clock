@@ -1,5 +1,8 @@
 Import("env")
 
+# Arduino's initArduino otherwise erases NVS on format/version errors.
+env.Append(LINKFLAGS=["-Wl,--wrap=nvs_flash_init"])
+
 import re
 from pathlib import Path
 

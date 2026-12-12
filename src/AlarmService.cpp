@@ -1,37 +1,12 @@
 #include "AlarmService.h"
 
-#include <SD.h>
+#include "DeviceStore.h"
 #include <esp_timer.h>
 
 #include <cinttypes>
 #include <cstring>
 
-#include "SdArbiter.h"
-
 namespace {
-
-#if defined(MATEJA_GRACE_DIAGNOSTIC)
-constexpr char kConfigDirectory[] = "/clock/alarm-grace-fixture";
-constexpr char kSettingsPath[] = "/clock/alarm-grace-fixture/settings.json";
-constexpr char kBackupPath[] = "/clock/alarm-grace-fixture/settings.json.bak";
-constexpr char kTemporaryPath[] = "/clock/alarm-grace-fixture/settings.tmp";
-#else
-constexpr char kConfigDirectory[] = "/clock/config";
-constexpr char kSettingsPath[] = "/clock/config/settings.json";
-constexpr char kBackupPath[] = "/clock/config/settings.json.bak";
-constexpr char kTemporaryPath[] = "/clock/config/settings.tmp";
-#endif
-constexpr size_t kSettingsBufferSize = 384;
-
-bool sameConfig(const alarmclock::AlarmConfig& left,
-                const alarmclock::AlarmConfig& right) {
-  return left.softwareEnabled == right.softwareEnabled &&
-         left.hour == right.hour && left.minute == right.minute &&
-         left.daysMask == right.daysMask &&
-         left.snoozeMinutes == right.snoozeMinutes &&
-         left.volume == right.volume;
-}
-
 const char* stateName(alarmclock::AlarmState state) {
   switch (state) {
     case alarmclock::AlarmState::Armed:
@@ -94,21 +69,10 @@ void AlarmService::begin(bool sdMounted) {
 
   alarmclock::AlarmConfig loadedConfig;
   int64_t loadedOccurrenceKey = 0;
-  bool loaded = false;
-  if (sdMounted_) {
-    loaded = load(kSettingsPath, loadedConfig, loadedOccurrenceKey);
-    if (!loaded) {
-      loaded = load(kBackupPath, loadedConfig, loadedOccurrenceKey);
-      if (loaded) {
-        Serial.println("[ALARM] recovered settings from backup");
-      }
-    }
-  }
-
-  if (!loaded) {
-    loadedConfig = alarmclock::AlarmConfig();
+  if (!storage::loadAlarm(sdMounted, loadedConfig, loadedOccurrenceKey)) {
+    Serial.println("[ALARM] configuration unavailable; schedule inhibited");
+    loadedConfig = alarmclock::AlarmConfig{};
     loadedOccurrenceKey = 0;
-    Serial.println("[ALARM] using default settings");
   }
 
   const bool hardwareAllowed = engine_.hardwareAllowed();
@@ -333,134 +297,12 @@ bool AlarmService::resetHandledDay() {
   return persisted;
 }
 
-bool AlarmService::load(const char* path, alarmclock::AlarmConfig& loadedConfig,
-                         int64_t& loadedOccurrenceKey) const {
-  SdArbiter::Guard sd(25);
-  if (!sd) return false;
-  File file = SD.open(path, FILE_READ);
-  if (!file) {
-    return false;
-  }
-  const size_t size = file.size();
-  if (size == 0 || size >= kSettingsBufferSize) {
-    file.close();
-    Serial.printf("[ALARM] settings size invalid path=%s bytes=%u\n", path,
-                  static_cast<unsigned>(size));
-    return false;
-  }
-  char buffer[kSettingsBufferSize];
-  const size_t read = file.readBytes(buffer, size);
-  file.close();
-  if (read != size) {
-    Serial.printf("[ALARM] settings read failed path=%s bytes=%u/%u\n", path,
-                  static_cast<unsigned>(read), static_cast<unsigned>(size));
-    return false;
-  }
-  buffer[size] = '\0';
-  if (!alarmclock::parseSettingsJson(buffer, loadedConfig,
-                                     loadedOccurrenceKey)) {
-    Serial.printf("[ALARM] settings parse failed path=%s\n", path);
-    return false;
-  }
-  return true;
-}
-
-bool AlarmService::ensureConfigDirectory() const {
-  if (SD.exists(kConfigDirectory)) {
-    File directory = SD.open(kConfigDirectory, FILE_READ);
-    const bool valid = directory && directory.isDirectory();
-    directory.close();
-    return valid;
-  }
-  if (!SD.exists("/clock") && !SD.mkdir("/clock")) {
-    return false;
-  }
-  return SD.mkdir(kConfigDirectory) || SD.exists(kConfigDirectory);
-}
-
-#if defined(MATEJA_GRACE_DIAGNOSTIC)
-bool AlarmService::removeTestSettings() {
-  SdArbiter::Guard sd(25);
-  if (!sd || !SD.exists(kConfigDirectory)) return false;
-  for (const char* path : {kSettingsPath, kBackupPath, kTemporaryPath}) {
-    if (SD.exists(path) && !SD.remove(path)) return false;
-  }
-  return SD.rmdir(kConfigDirectory);
-}
-#endif
-
 bool AlarmService::save(const alarmclock::AlarmConfig& newConfig,
                         int64_t lastHandledOccurrenceKey) const {
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   if (ramTestSchedule_) return true;
 #endif
-  SdArbiter::Guard sd(25);
-  if (!sd) return false;
-  if (!sdMounted_ || !ensureConfigDirectory()) {
-    return false;
-  }
-
-  char buffer[kSettingsBufferSize];
-  if (!alarmclock::serializeSettingsJson(newConfig, lastHandledOccurrenceKey, buffer,
-                                     sizeof(buffer))) {
-    return false;
-  }
-  const size_t length = std::strlen(buffer);
-
-  if (SD.exists(kTemporaryPath) && !SD.remove(kTemporaryPath)) {
-    return false;
-  }
-  File temporary = SD.open(kTemporaryPath, FILE_WRITE);
-  if (!temporary) {
-    return false;
-  }
-  const size_t written = temporary.write(
-      reinterpret_cast<const uint8_t*>(buffer), length);
-  temporary.flush();
-  temporary.close();
-  if (written != length) {
-    SD.remove(kTemporaryPath);
-    return false;
-  }
-
-  alarmclock::AlarmConfig verifiedConfig;
-  int64_t verifiedOccurrenceKey = 0;
-  if (!load(kTemporaryPath, verifiedConfig, verifiedOccurrenceKey) ||
-      !sameConfig(newConfig, verifiedConfig) ||
-      verifiedOccurrenceKey != lastHandledOccurrenceKey) {
-    SD.remove(kTemporaryPath);
-    return false;
-  }
-
-  const bool hadFinal = SD.exists(kSettingsPath);
-  bool backupReady = SD.exists(kBackupPath);
-  if (hadFinal) {
-    alarmclock::AlarmConfig currentConfig;
-    std::int64_t currentKey = 0;
-    if (backupReady && !load(kSettingsPath, currentConfig, currentKey)) {
-      // The backup may be our only valid copy. Keep it until promotion.
-      if (!SD.remove(kSettingsPath)) {
-        SD.remove(kTemporaryPath);
-        return false;
-      }
-    } else if ((backupReady && !SD.remove(kBackupPath)) ||
-               !SD.rename(kSettingsPath, kBackupPath)) {
-      SD.remove(kTemporaryPath);
-      return false;
-    }
-    backupReady = true;
-  }
-  if (!SD.rename(kTemporaryPath, kSettingsPath)) {
-    if (backupReady && !SD.rename(kBackupPath, kSettingsPath)) {
-      Serial.println("[ALARM] settings backup restore failed");
-    }
-    SD.remove(kTemporaryPath);
-    return false;
-  }
-  if (backupReady && !SD.remove(kBackupPath)) {
-    Serial.println("[ALARM] stale settings backup removal failed");
-  }
-  return true;
+  return storage::saveAlarm(newConfig, lastHandledOccurrenceKey);
 }
 
 bool AlarmService::persistHandledOccurrenceKey() const {

@@ -191,6 +191,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
 }
 
 bool AlarmAudio::startExternal() {
+  if (!mediaAvailable_) return false;
   const char* path = kAlarmPath;
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   if (diagnosticWavPath_ != nullptr) path = diagnosticWavPath_;
