@@ -3387,7 +3387,10 @@ void loop() {
       }
     } else if (screenMode == ScreenMode::AnniversarySync &&
                !brightness.screenBlanked()) {
-      drawAnniversaryInvitation();
+      if (anniversaryStateReady && anniversaryState.invitationReady())
+        drawAnniversaryInvitation();
+      else
+        showHome();
     }
     if (!result.success &&
         result.reason == ImmichSyncService::RequestReason::kAnniversary) {

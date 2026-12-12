@@ -20,3 +20,13 @@ def test_blocking_requests_are_not_in_the_production_loop():
         "if (workerSelfTestRequested_)")[0]
     assert update.index("finishFetch();") < update.index("deferActive(")
     assert "xTaskCreate" not in source
+
+
+def test_incompatible_revision_is_checked_before_staging():
+    source = (ROOT / "src/ImmichSyncService.cpp").read_text()
+    compare = source.split("bool ImmichSyncService::compareNextRecord()")[1].split(
+        "bool ImmichSyncService::beginNextRecord()")[0]
+    guard, rest = compare.split('fail("source_incompatible_cached")')
+    assert "item.id, incompatibleSourceId_" in guard
+    assert "item.version, incompatibleSourceVersion_" in guard
+    assert "removeTree(kStagePath)" in rest

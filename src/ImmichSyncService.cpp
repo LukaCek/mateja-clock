@@ -1394,6 +1394,14 @@ bool ImmichSyncService::compareNextRecord() {
     const bool fileOk = known && activeRecordFileValid(local.filename);
     if (pipelineMigration_ || !known ||
         std::strcmp(item.version, local.version) != 0 || !fileOk) {
+      // Check the whole change set before clearing staging or downloading any
+      // earlier assets. An edited replacement has a different version.
+      if (std::strcmp(item.id, incompatibleSourceId_) == 0 &&
+          std::strcmp(item.version, incompatibleSourceVersion_) == 0) {
+        comparison_.close();
+        fail("source_incompatible_cached");
+        return true;
+      }
       ++changed_;
       Serial.printf(
           "[PHOTO_SYNC] changed record id=%.8s remote_v=%.8s local_v=%.8s "
@@ -1466,12 +1474,6 @@ bool ImmichSyncService::beginNextRecord() {
       !activeRecordFileValid(local.filename);
   currentNeedsDownload_ = currentNeedsDownload_ ||
       localPipelineVersion != kPhotoPipelineVersion;
-  if (currentNeedsDownload_ &&
-      std::strcmp(currentId_, incompatibleSourceId_) == 0 &&
-      std::strcmp(currentVersion_, incompatibleSourceVersion_) == 0) {
-    std::strcpy(lastError_, "source_incompatible_cached");
-    return false;
-  }
   char destination[96];
   std::snprintf(destination, sizeof(destination), "%s/%s", kStagePath,
                 currentFilename_);
