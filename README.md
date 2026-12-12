@@ -6,6 +6,45 @@ Phases 0 through 4 are complete. The verified platform is an ESP32-D0WD-V3 revis
 
 The clock runs an offline photo slideshow with NTP time, a fully local persistent weekday alarm that plays WAV over the speaker, and a persistent love-message inbox fed by a self-hosted ntfy server and shown as popups, a list, and full-text detail on the display.
 
+## Storage v2 development branch
+
+Build the **normal Tiny candidate** with `pio run -e cyd_tiny_wav_development`.
+This is a development build, not a production release. The diagnostic targets
+use separate namespaces and are not for bedside use. See the
+[qualification record](docs/STORAGE-V2.md) for measurements and open gates.
+
+* **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
+  handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,
+  Immich and OTA repository. Each group uses versioned CRC-checked A/B blobs.
+  Writes commit and verify the inactive slot. The alarm revision must also
+  match a separate write-ahead counter. A suspect schedule is inhibited and
+  flagged on Home; check `!storage status` and review settings before rearming.
+* **SD:** WAV, photos, downloads, generations, emoji, message/checkpoint and
+  anniversary history, audit, temporary files and disaster-recovery snapshots.
+  Without SD the clock still uses the DS1302 or NTP, evaluates alarms through
+  **600 seconds** late, supports monotonic snooze and saves STOP. It shows an
+  ordinary clock with an SD notice. The existing melody starts after about
+  ten seconds without WAV. Invalid time still pauses wall-clock scheduling.
+* **Migration:** boot once with the original card. Existing NVS wins. Only
+  validated legacy settings are imported, without deleting the originals.
+  Missing or invalid settings leave a visible warning; retry with the card
+  after reboot or deliberately save a schedule. Do not edit the old JSON
+  to update NVS. Use the USB provisioning tools below. Treat both the original
+  card and flash as private; NVS encryption is not assumed.
+* **Recovery:** `/clock/config/v2.a` and `v2.b` are alternating, verified
+  non-secret snapshots. With no valid alarm record, `!storage restore-disabled`
+  restores alarm settings **disabled**, brightness and the saved anniversary
+  date. Verify the schedule before enabling. Re-provision Wi-Fi, ntfy
+  (including topics/token/custom CA), Immich and OTA. `!storage factory-reset`
+  deliberately removes application settings and blocks automatic legacy
+  import, even with the original card. It does not erase the card or other
+  NVS namespaces. `!gift-reset-full` is a different operation: an SD rebuild.
+
+**Rollback:** old firmware reads stale SD settings. Keep the hardware switch
+off and the old card out when reverting. Use a separate card with the
+[disabled legacy export procedure](docs/STORAGE-V2.md#rollback) before
+reviewing/re-enabling anything. Never erase NVS or flash a full-board dump.
+
 ## Photo Preparation
 
 Install the pinned PC dependencies and prepare photos:
@@ -32,8 +71,8 @@ Use `--replace` only when intentionally replacing an existing clock photo datase
 
 ## Firmware
 
-For NTP time the clock reads its WPA2 2.4 GHz credentials from
-`/clock/config/wifi.json` on the SD card at boot. Create the ignored local
+For NTP time the clock reads its WPA2 2.4 GHz credentials from NVS.
+Create the ignored local
 header from the example, fill in the network, and push it to the clock once
 over USB:
 
@@ -45,29 +84,33 @@ cp include/wifi_credentials.example.h include/wifi_credentials.h
 
 Power-cycle the clock afterwards so it loads the new config. The real
 `wifi.json` is never committed. The firmware builds and boots without the file:
-it stays responsive offline, shows `--:--`, and retries Wi-Fi asynchronously.
+it stays responsive offline and shows `--:--` only without a valid time source.
 
 The display and touch panel are mounted 180° from the original orientation, so
 the firmware uses `setRotation(1)` and mirrors the calibrated touch coordinates
 on both axes; the logical UI stays 320×240.
 
-Ntfy runtime configuration is also SD-backed. Migrate the ignored local header
+Ntfy runtime configuration is also NVS-backed. Migrate the ignored local header
 without printing its access token:
 
 ```bash
 ./.venv/bin/python tools/upload_ntfy_config.py
 ```
 
+For Immich, create a private file outside the repository with lines
+`IMMICH_URL=https://photos.example.org` and `IMMICH_KEY=replace-me`.
+Run `python tools/upload_immich_config.py --credentials /private/path`
+and restart. The fixed album name is `Mateja CLK`.
+
 Firmware versioning and GitHub Release OTA are documented in `docs/OTA.md`.
 Use `!ota status`, `!ota check`, and `!ota update`; installation is explicit,
 TLS-verified, writes only the inactive OTA slot, and defers reboot around alarms.
 
-Build, upload, and monitor:
+Build and monitor (use slot-only programming per the recovery instructions):
 
 ```bash
-./.venv/bin/pio run
-./.venv/bin/pio run --target upload
-./.venv/bin/pio device monitor
+pio run -e cyd_tiny_wav_development
+pio device monitor -e cyd_tiny_wav_development
 ```
 
 The Phase 2 Home boots to a random SD photo, synchronizes Europe/Ljubljana time over NTP, and advances to a non-repeating random photo every 45 seconds. It renders a lower readability gradient while streaming each JPEG, so no full-screen framebuffer is required.
@@ -76,7 +119,7 @@ Tap the right half for the next photo or the left half for the previous photo. T
 
 ## RTC Coprocessor (DS1302)
 
-The main board never bit-bangs an RTC. A tiny ESP32-C3 SuperMini owns a DS1302 (3-wire) and streams the UTC time to the CYD over a fixed UART link once per second. NTP stays the master time source when Wi-Fi is available; the coprocessor keeps the clock correct across reboots and Wi-Fi outages, so the display never shows `--:--`.
+The main board never bit-bangs an RTC. A tiny ESP32-C3 SuperMini owns a DS1302 (3-wire) and streams the UTC time to the CYD over a fixed UART link once per second. NTP stays the master time source when Wi-Fi is available; a valid RTC keeps the clock running across reboots and Wi-Fi outages.
 
 Wiring (P3 header, common ground, framed binary `rtclink-common` at 115200 8N1):
 
@@ -101,16 +144,16 @@ While NTP is unavailable the TimeService falls back to the coprocessor epoch, so
 ## Messages (Phase 4)
 
 For ntfy pushes, create the ignored local migration header from the example,
-fill in your self-hosted server details, then upload them to the SD card:
+fill in your self-hosted server details, then upload them to the clock:
 
 ```bash
 cp include/ntfy_credentials.example.h include/ntfy_credentials.h
 ./.venv/bin/python tools/upload_ntfy_config.py
 ```
 
-The upload helper writes `/clock/config/ntfy.json` without printing the bearer
+The upload helper uses `/clock/config/ntfy.json` as the NVS provisioning identifier without printing the bearer
 token. Release firmware contains no private ntfy topic or token. TLS always
-fails closed against the embedded public trust anchor or the optional SD-stored
+fails closed against the embedded public trust anchor or the optional NVS-stored
 custom CA.
 
 The clock streams `GET <base>/<topic>/json?since=<lastId>` over TLS and only ingests `event=="message"` events, deduplicating by ntfy `id`. Resuming with `since=<id>` makes the stream lossless across reconnects and reboots; an HTTP 400 "invalid since" (e.g. a stale local checkpoint) automatically falls back to `since=latest`. Messages are stored newest-first in `/clock/messages/messages.json` (up to 100, oldest-READ-first pruning) and survive reboot. When a new unread message arrives while Home is idle, a 4.5-second popup appears near the bottom edge. Tap the top-right corner to open the list, then tap a row for the full text; opening the detail marks the message read and posts a "seen" acknowledgement (`POST <ackTopic>` with `X-Sequence-ID`) back to your ntfy server. Because the CYD cannot keep two TLS connections at once, the stream pauses briefly for the ack POST and resumes from `since=<id>`, and any ack still pending at boot is re-queued automatically.
@@ -119,11 +162,11 @@ The alarm always outranks messages: it never shows a popup, and a ringing alarm 
 
 ## Alarm (Phase 3)
 
-Tap the bottom-right alarm control to open the Slovenian settings screen. Toggle the enable switch, wrap hour/minute with `+`/`−`, select weekdays with the P–N buttons, and press `Shrani` to save. Settings persist to `/clock/config/settings.json` on the SD card with a `.tmp`/`.bak` recovery scheme.
+Tap the bottom-right alarm control to open the Slovenian settings screen. Toggle the enable switch, wrap hour/minute with `+`/`−`, select weekdays with the P–N buttons, and press `Shrani` to save to internal flash.
 
 At the configured time the clock shows `Dobro jutro ♥` with the current local clock time and plays `/clock/audio/alarm.wav`. Press **Dremež +10 min** to snooze (re-rings after 10 minutes) or **Ugasni** to stop. While Snooze is active, Home shows a compact coral `Zzz` pill at the right-center; tap it to cancel Snooze and resolve the original scheduled occurrence. Stopping keeps the alarm enabled and resolves that exact local scheduled occurrence (local date plus configured HH:MM). A later alarm-time edit on the same day produces a different occurrence and can ring normally. A debug `!alarm reset-day` clears the handled occurrence for an immediate re-test.
 
-The audio path is the internal DAC on GPIO26 feeding the CYD amplifier. Only the left DAC channel is enabled so the touch clock pin (GPIO25) stays free. Software volume maps 0–100 to library level 0–11 to avoid amplifier clipping/hum; full idle silence is restored after Stop. Exactly one alarm is supported.
+Tiny uses mono PCM16 at 22,050 Hz, a squared volume curve and six 256-frame DMA blocks on I2S0 DAC2/GPIO26. The main loop supplies PCM between ringing-screen bands and silences audio before STOP persistence. Exactly one alarm is supported.
 
 Tap the top-left Home heart to blank only the display backlight. The clock, alarms, C3 link, SD, messages, and slideshow remain active. The first touch anywhere wakes the backlight at the saved manual brightness and is consumed; a ringing alarm wakes the display automatically.
 
@@ -164,7 +207,7 @@ Serial test commands require the `!` prefix and Enter:
 | `!alarm stop` | Stop an active ring |
 | `!alarm reset-day` | Debug: clear the handled occurrence so it can be re-tested |
 | `!gift-reset` | Clear all user/test state (messages, handled occurrence, Ringing/Snoozed); preserves all config and assets |
-| `!gift-reset-full` | Rebuild non-photo SD state while preserving photos and SD-only secret/runtime config |
+| `!gift-reset-full` | Rebuild non-photo SD state while preserving photos and NVS configuration |
 | `!msg processed <id>` | Restore the ntfy stream checkpoint (used by the host to avoid replaying retained messages) |
 | `!msg processed clear` | Clear the ntfy stream checkpoint (future messages start from latest) |
 | `!ls [dir]` | Read-only SD directory listing |
@@ -191,7 +234,7 @@ and RTC/C3 integration are all preserved. The ntfy stream checkpoint is kept so
 old retained messages are not replayed. Use `--yes` to skip the prompt and
 `--flash` to also rebuild + reflash the CYD first (requires a clean git tree).
 
-Alarm and volume, message store, and processed-id checkpoint are persisted to the SD card; demo `!b` brightness is not. Measured hardware performance and milestone details are recorded in `docs/PROGRESS.md`. The original 4 MB flash backup remains at `backups/cyd_original_flash.bin` with its checksum documented in `docs/HARDWARE.md`.
+Brightness and physical volume changes settle for three seconds before persistence. Historical hardware measurements are recorded in `docs/PROGRESS.md`.
 
 ## Full SD rebuild (destructive)
 
@@ -218,18 +261,17 @@ What FULL mode deletes and then restores:
 - Temporary and recovery files (including `FSCK*.REC` fragments)
 
 What FULL mode never touches:
-- Flash contents (no firmware erase/reflash)
+- Firmware (no erase/reflash)
 - C3 coprocessor firmware or state
 - DS1302 RTC or display calibration
 - OTA slots, selected boot partition, or running firmware version
 - `/clock/config/ntfy.json`, `/clock/config/admin.json`, and
   `/clock/config/ota.json`
-- Wi-Fi credentials (captured from `/clock/config/wifi.json` before the wipe and restored afterwards; the payload is never printed or committed)
-- ntfy credentials (stored only in `/clock/config/ntfy.json`)
+- Wi-Fi and ntfy credentials in NVS (no serial credential export)
 
 Production assets are restored from `assets/sd/` in the repository (`assets/sd/emoji/32/*.raw`, `assets/sd/emoji/48/*.raw`, `assets/sd/audio/alarm.wav`). The script aborts immediately — without modifying the clock — if any of these assets are missing locally.
 
-Post-rebuild verification: photo set equality (must match byte-for-byte), messages == 0, unread == 0, ntfy checkpoint preserved, Wi-Fi config restored byte-for-byte and Wi-Fi still connected, alarm state == armed with correct settings, all emoji present, alarm WAV restored, C3 connected, home screen displayed.
+Post-rebuild verification includes photo set equality, empty inbox, preserved checkpoint, Wi-Fi connectivity, alarm configuration, emoji, WAV, C3 link and Home.
 
 The firmware targets `partitions/ota_4mb.csv`: two 2,031,616-byte OTA slots,
 NVS, OTA metadata, and flash coredumps. See `docs/OTA.md`.

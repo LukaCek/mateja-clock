@@ -24,28 +24,28 @@ The 4 MiB CYD uses `partitions/ota_4mb.csv`:
 | `ota_1` | `0x200000` | `0x1F0000` (2,031,616 bytes) |
 | coredump | `0x3F0000` | `0x10000` |
 
-There is no flash filesystem; persistent application data is on SD. The first
+There is no flash filesystem; NVS holds device preferences and SD holds media and history. The first
 installation must be a CH340 serial upload because the old `huge_app.csv` table
 has no inactive app slot. Never flash the ESP32-C3 `/dev/ttyACM0` device.
 
-## SD configuration
+## Configuration
 
-Secrets are not compiled into release firmware. Runtime Wi-Fi, ntfy, and
-optional admin settings live under `/clock/config/`. The public GitHub
-repository identifier lives at `/clock/config/ota.json`:
+Secrets are not compiled into release firmware. Runtime service settings
+live in NVS. The public GitHub repository identifier uses this legacy
+`/clock/config/ota.json` provisioning format:
 
 ```json
 {"repository":"OWNER/REPO"}
 ```
 
-Provision ntfy and OTA after the SD is mounted:
+Provision ntfy and OTA over USB and restart:
 
 ```bash
 python3 tools/upload_ntfy_config.py
 python3 tools/upload_ota_config.py OWNER/REPO
 ```
 
-These files are protected by full SD reset and never belong in `assets/sd/`.
+Provisioned credentials never belong in `assets/sd/`.
 
 ## Commands and safety
 
@@ -75,11 +75,11 @@ automatic at boot.
 ## Rollback
 
 Arduino's immediate first-boot confirmation is overridden. A newly installed
-image remains pending until setup succeeds, SD and alarm WAV are available,
-and the normal loop has run for at least 15 seconds. A definite local health
+image remains pending until setup has a verified alarm configuration, the touch
+task started, the WAV exists if SD mounted, and the normal loop has run
+at least 100 times over at least 15 seconds. A definite local health
 failure marks the image invalid and reboots to the previous slot. C3/network
 absence is not a rollback criterion.
 
-Framework support and implementation are present, but automatic rollback is
-not verified until a real A -> deliberately unhealthy B -> A hardware test
-passes.
+The historical SD-only image cannot safely consume a changed NVS schedule.
+See [rollback precautions and qualification](STORAGE-V2.md#rollback).
