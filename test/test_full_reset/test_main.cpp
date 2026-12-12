@@ -73,8 +73,26 @@ void testSecretRuntimeConfigsAreProtectedOnlyExact() {
   TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/config/ntfy.json"));
   TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/config/admin.json"));
   TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/config/ota.json"));
+  TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/config/immich.json"));
+  TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/immich_sync.json"));
+  // Diagnostic smoke-test: the alarm lifecycle audit survives gift and full
+  // reset so a missed occurrence stays diagnosable. Revisit before release.
+  TEST_ASSERT_TRUE(fullreset::isProtectedPath("/clock/alarm_audit.json"));
+  TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/alarm_audit.json.tmp"));
+  TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/alarm_audit.json.bak"));
   TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/config/ntfy.json.bak"));
   TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/config/admin.json.tmp"));
+  TEST_ASSERT_FALSE(
+      fullreset::isProtectedPath("/clock/config/immich.json.staging"));
+  TEST_ASSERT_FALSE(
+      fullreset::isProtectedPath("/clock/config/immich.json.journal"));
+  TEST_ASSERT_FALSE(
+      fullreset::isProtectedPath("/clock/config/immich.json.bak"));
+  TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/immich_sync.json.tmp"));
+  TEST_ASSERT_FALSE(
+      fullreset::isProtectedPath("/clock/immich_sync.json.journal"));
+  TEST_ASSERT_FALSE(
+      fullreset::isProtectedPath("/clock/immich_sync.json.bak"));
   TEST_ASSERT_FALSE(fullreset::isProtectedPath("/clock/config/wifi.json"));
 }
 

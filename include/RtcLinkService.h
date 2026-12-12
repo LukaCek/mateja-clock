@@ -26,8 +26,12 @@ class RtcLinkService {
   // Latest decoded physical state from the C3.
   bool rtcValid() const;
   std::uint32_t rtcEpoch() const;
+  std::int64_t estimatedRtcEpoch() const;
   bool alarmSwitchKnown() const;
   bool alarmSwitchOn() const;
+  std::uint32_t switchObservationSequence() const;
+  std::int64_t switchObservationAtMs() const;
+  bool lastSwitchObservationFromStatus() const;
   bool volumeKnown() const;
   std::uint8_t volumePercent() const;
   // Number of snooze presses observed since the last call.

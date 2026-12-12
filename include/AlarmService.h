@@ -12,11 +12,19 @@ class AlarmService final : public AlarmStatusProvider {
 
   const alarmclock::AlarmConfig& config() const;
   alarmclock::AlarmState state() const;
+  alarmclock::AlarmOrigin origin() const;
+  std::int64_t activeOccurrenceKey() const;
   home::AlarmStatus status() const override;
   bool snoozeActive() const override;
 
   bool update(const TimeService::Snapshot& snapshot);
   bool applyConfig(const alarmclock::AlarmConfig& config);
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+  bool setRamTestSchedule(const alarmclock::AlarmConfig& config);
+#endif
+#if defined(MATEJA_GRACE_DIAGNOSTIC)
+  bool removeTestSettings();
+#endif
   bool setEnabled(bool enabled);
   bool setTime(uint8_t hour, uint8_t minute);
   bool setDays(uint8_t daysMask);
@@ -43,7 +51,11 @@ class AlarmService final : public AlarmStatusProvider {
   bool persistHandledOccurrenceKey() const;
 
   alarmclock::AlarmEngine engine_;
+  alarmclock::ClockSample lastClock_;
   bool sdMounted_ = false;
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+  bool ramTestSchedule_ = false;
+#endif
   bool invalidTimeLogged_ = false;
   int64_t lastEvalMinuteKey_ = -1;
   alarmclock::AlarmState lastEvalState_ = alarmclock::AlarmState::Armed;

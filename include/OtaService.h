@@ -3,6 +3,9 @@
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include "LazyNetworkClient.h"
+#include "OwnedSecureClient.h"
+#include "OwnedHttpClient.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,7 @@ class OtaService {
   void begin(bool sdMounted);
   void markSetupHealthy(bool healthy);
   void update(const Conditions& conditions);
+  void updateLocalHealth() { updateFirstBootHealth(); }
 
   bool requestCheck();
   bool requestUpdate();
@@ -68,8 +72,8 @@ class OtaService {
   char availableVersion_[otalogic::kMaxVersionBytes] = {0};
   char lastError_[128] = {0};
 
-  WiFiClientSecure tls_;
-  HTTPClient http_;
+  LazyNetworkClient<OwnedSecureClient> tls_{NetworkOwner::Ota};
+  OwnedHttpClient http_;
   WiFiClient* stream_ = nullptr;
   const esp_partition_t* target_ = nullptr;
   esp_ota_handle_t otaHandle_ = 0;

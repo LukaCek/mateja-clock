@@ -83,7 +83,7 @@ void RtcLinkCore::synchronize(std::int64_t trustedEpoch, std::int64_t nowMs) {
     setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
     return;
   }
-  if (absoluteDifference(static_cast<std::int64_t>(rtcEpoch_),
+  if (absoluteDifference(estimatedRtcEpoch(nowMs),
                          trustedEpoch) >= kSyncThresholdSec) {
     setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
   }
@@ -98,6 +98,12 @@ bool RtcLinkCore::forceSync(std::int64_t trustedEpoch, std::int64_t nowMs) {
 
 bool RtcLinkCore::connected(std::int64_t nowMs) const {
   return lastSeenAtMs_ != 0 && nowMs - lastSeenAtMs_ < kLinkTimeoutMs;
+}
+
+std::int64_t RtcLinkCore::estimatedRtcEpoch(std::int64_t nowMs) const {
+  if (!rtcValid_ || rtcEpoch_ < kMinimumEpoch) return 0;
+  const std::int64_t sinceSample = nowMs - rtcSampleAtMs_;
+  return rtcEpoch_ + (sinceSample > 0 ? sinceSample / 1000 : 0);
 }
 
 std::uint32_t RtcLinkCore::consumeSnoozePressed() {
@@ -136,13 +142,14 @@ void RtcLinkCore::handleParseStatus(rtclink::ParseStatus status,
   }
 }
 
-void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t) {
+void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
   switch (frame.type) {
     case rtclink::Type::kRtcTime: {
       std::uint32_t epoch = 0;
       if (rtclink::decodeRtcTime(frame, epoch)) {
         rtcEpoch_ = epoch;
         rtcValid_ = true;
+        rtcSampleAtMs_ = nowMs;
         ++framesAccepted_;
       } else {
         ++framesRejected_;
@@ -156,10 +163,16 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t) {
     case rtclink::Type::kAlarmSwitchOn:
       switchOn_ = true;
       switchKnown_ = true;
+      ++switchObservationSequence_;
+      switchObservationAtMs_ = nowMs;
+      lastSwitchObservationFromStatus_ = false;
       break;
     case rtclink::Type::kAlarmSwitchOff:
       switchOn_ = false;
       switchKnown_ = true;
+      ++switchObservationSequence_;
+      switchObservationAtMs_ = nowMs;
+      lastSwitchObservationFromStatus_ = false;
       break;
     case rtclink::Type::kVolumeChanged: {
       std::uint8_t volume = 0;
@@ -179,8 +192,12 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t) {
       if (rtclink::decodeStatus(frame, status)) {
         rtcValid_ = status.rtcValid;
         rtcEpoch_ = status.rtcEpoch;
+        rtcSampleAtMs_ = nowMs;
         switchOn_ = status.alarmSwitchOn;
         switchKnown_ = true;
+        ++switchObservationSequence_;
+        switchObservationAtMs_ = nowMs;
+        lastSwitchObservationFromStatus_ = true;
         if (status.volume <= 100) {
           volume_ = status.volume;
           volumeKnown_ = true;

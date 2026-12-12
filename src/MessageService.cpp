@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "SdArbiter.h"
+
 namespace {
 
 constexpr char kStorePath[] = "/clock/messages/messages.json";
@@ -254,6 +256,8 @@ void MessageService::lastProcessedId(char* out, std::size_t size) const {
 }
 
 bool MessageService::saveProcessedId(const char* id) {
+  SdArbiter::Guard sd(25);
+  if (!sd) return false;
   if (!sdMounted_ || id == nullptr) {
     return false;
   }
@@ -302,6 +306,8 @@ bool MessageService::resetProcessedId() {
 }
 
 bool MessageService::clearAll() {
+  SdArbiter::Guard sd(25);
+  if (!sd) return false;
   count_ = 0;
   if (!sdMounted_) {
     return false;
@@ -456,6 +462,8 @@ bool MessageService::commitTmpFile(const char* path, const char* tmpPath,
 
 bool MessageService::persistMessages(
     const messagelogic::InboxMessage* newMessage, const char* pruneId) {
+  SdArbiter::Guard sd(25);
+  if (!sd) return false;
   if (!sdMounted_ || !ensureDirectory()) {
     return false;
   }

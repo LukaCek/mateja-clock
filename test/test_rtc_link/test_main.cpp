@@ -115,6 +115,25 @@ void testRtcTimeUpdatesState() {
   TEST_ASSERT_EQUAL_UINT32(1, core.framesValid());
 }
 
+void testRtcAdvancesBetweenSamplesAndInvalidStatusClearsIt() {
+  RtcLinkCore core;
+  constexpr std::int64_t epoch = 1789482605;
+  TEST_ASSERT_EQUAL_INT64(0, core.estimatedRtcEpoch(5000));
+  pushRtcTime(core, epoch, 5000);
+  pushAlarmSwitch(core, true, 7200);
+  TEST_ASSERT_EQUAL_INT64(epoch + 2, core.estimatedRtcEpoch(7999));
+  TEST_ASSERT_EQUAL_INT64(epoch + 3, core.estimatedRtcEpoch(8000));
+  rtclink::Status status{};
+  status.protocolVersion = rtclink::kProtocolVersion;
+  status.rtcValid = true;
+  status.rtcEpoch = epoch + 4;
+  pushStatus(core, status, 9200);
+  TEST_ASSERT_EQUAL_INT64(epoch + 5, core.estimatedRtcEpoch(10200));
+  status.rtcValid = false;
+  pushStatus(core, status, 11200);
+  TEST_ASSERT_EQUAL_INT64(0, core.estimatedRtcEpoch(12000));
+}
+
 void testSwitchUpdatesState() {
   RtcLinkCore core;
   constexpr std::int64_t kNowMs = 5000;
@@ -125,6 +144,29 @@ void testSwitchUpdatesState() {
   pushAlarmSwitch(core, false, kNowMs + 100);
   TEST_ASSERT_TRUE(core.alarmSwitchKnown());
   TEST_ASSERT_FALSE(core.alarmSwitchOn());
+}
+
+void testSwitchObservationSequenceAdvances() {
+  RtcLinkCore core;
+  TEST_ASSERT_EQUAL_UINT32(0, core.switchObservationSequence());
+  pushAlarmSwitch(core, true, 1000);
+  TEST_ASSERT_EQUAL_UINT32(1, core.switchObservationSequence());
+  TEST_ASSERT_EQUAL_INT64(1000, core.switchObservationAtMs());
+  TEST_ASSERT_FALSE(core.lastSwitchObservationFromStatus());
+  // Same value again: the sequence still advances so callers never treat a
+  // cached value as a fresh observation.
+  pushAlarmSwitch(core, true, 1100);
+  TEST_ASSERT_EQUAL_UINT32(2, core.switchObservationSequence());
+  TEST_ASSERT_EQUAL_INT64(1100, core.switchObservationAtMs());
+  // A STATUS frame is also a switch observation, marked as status-sourced.
+  rtclink::Status status;
+  status.protocolVersion = rtclink::kProtocolVersion;
+  status.alarmSwitchOn = true;
+  status.volume = 50;
+  pushStatus(core, status, 1200);
+  TEST_ASSERT_EQUAL_UINT32(3, core.switchObservationSequence());
+  TEST_ASSERT_EQUAL_INT64(1200, core.switchObservationAtMs());
+  TEST_ASSERT_TRUE(core.lastSwitchObservationFromStatus());
 }
 
 void testVolumeUpdatesState() {
@@ -260,7 +302,8 @@ void testSynchronizeFirstEvaluation() {
 void testSynchronizeSkipsWhenDriftBelowThreshold() {
   RtcLinkCore core;
   pushRtcTime(core, kFloor + 200, 1000);  // DS1302 is valid, within threshold
-  core.synchronize(kFloor + 210, 1000);   // drift = 10 < 30 threshold
+  pushAlarmSwitch(core, true, 31000);   // Link is fresh, RTC sample is older.
+  core.synchronize(kFloor + 230, 31000);   // 30 seconds elapsed; no actual drift.
   TEST_ASSERT_FALSE(core.hasOutFrame());   // no write
 }
 
@@ -295,7 +338,9 @@ int main() {
   RUN_TEST(testTimeSourceResolveEpoch);
   // RtcLinkCore
   RUN_TEST(testRtcTimeUpdatesState);
+  RUN_TEST(testRtcAdvancesBetweenSamplesAndInvalidStatusClearsIt);
   RUN_TEST(testSwitchUpdatesState);
+  RUN_TEST(testSwitchObservationSequenceAdvances);
   RUN_TEST(testVolumeUpdatesState);
   RUN_TEST(testSnoozeConsumedOnce);
   RUN_TEST(testStatusFrameSetsAllState);

@@ -307,20 +307,28 @@ AlarmScreenRect RingingScreen::snoozeTarget() { return {4, 148, 154, 88}; }
 AlarmScreenRect RingingScreen::stopTarget() { return {162, 148, 154, 88}; }
 
 void RingingScreen::draw(bool timeValid, int currentHour, int currentMinute,
-                         uint8_t snoozeMinutes, bool photoAvailable) {
-  display_.fillScreen(photoAvailable ? 0x0841 : kBackground);
-  display_.fillRect(0, 0, 320, 240, 0x0841);
+                         uint8_t snoozeMinutes, void (*serviceAudio)()) {
+  // Keep the existing screen layout. One full clear held the loop for longer
+  // than the Tiny WAV DMA window; refill between synchronous display writes.
+  for (int16_t y = 0; y < 240; y += 40) {
+    display_.fillRect(0, y, 320, 40, 0x0841);
+    serviceAudio();
+  }
   display_.fillRoundRect(30, 16, 260, 34, 17, kPanel);
   setFont(text_, u8g2_font_helvB14_te, kWarmWhite);
   centeredText(text_, u8"Dobro jutro ♥", 160, 40);
+  serviceAudio();
 
   timeKnown_ = false;
   refreshCurrentTime(timeValid, currentHour, currentMinute);
+  serviceAudio();
 
   const AlarmScreenRect snooze = snoozeTarget();
   const AlarmScreenRect stop = stopTarget();
   drawButton(display_, snooze, kCoral, kCoralDark);
+  serviceAudio();
   drawButton(display_, stop, kPanelRaised, kMuted);
+  serviceAudio();
 
   char snoozeLabel[24];
   std::snprintf(snoozeLabel, sizeof(snoozeLabel), u8"Dremež +%u min",
@@ -331,8 +339,8 @@ void RingingScreen::draw(bool timeValid, int currentHour, int currentMinute,
 }
 
 void RingingScreen::refreshCurrentTime(bool timeValid, int currentHour,
-                                       int currentMinute) {
-  if (timeKnown_ && displayedTimeValid_ == timeValid &&
+                                       int currentMinute, bool redraw) {
+  if (!redraw && timeKnown_ && displayedTimeValid_ == timeValid &&
       (!timeValid || (displayedHour_ == currentHour &&
                       displayedMinute_ == currentMinute))) {
     return;

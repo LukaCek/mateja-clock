@@ -59,6 +59,28 @@ void TimeService::startConnection() {
                 password_ == nullptr ? 0U : strlen(password_));
 }
 
+void TimeService::setRadioOff(bool off) {
+  if (radioOff_ == off) {
+    Serial.printf("[TIME] Wi-Fi radio already %s\n", off ? "off" : "on");
+    return;
+  }
+  radioOff_ = off;
+  if (off) {
+    WiFi.disconnect(true);
+    connecting_ = false;
+    Serial.println("[TIME] Wi-Fi radio forced off (dev)");
+    return;
+  }
+  if (!credentialsAvailable_) {
+    Serial.println("[TIME] Wi-Fi credentials unavailable; staying offline");
+    return;
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  startConnection();
+  Serial.println("[TIME] Wi-Fi radio restored (dev)");
+}
+
 bool TimeService::update() {
   const uint32_t nowMs = millis();
   if (credentialsAvailable_ && WiFi.status() == WL_CONNECTED) {
@@ -69,7 +91,7 @@ bool TimeService::update() {
       Serial.printf("[TIME] Wi-Fi connected rssi=%d; NTP configured\n",
                     WiFi.RSSI());
     }
-  } else if (credentialsAvailable_) {
+  } else if (credentialsAvailable_ && !radioOff_) {
     if (connecting_ && nowMs - connectionStartedAt_ >= kConnectTimeoutMs) {
       connecting_ = false;
       Serial.printf("[TIME] Wi-Fi connection timed out status=%u; will retry\n",

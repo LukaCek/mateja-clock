@@ -1,128 +1,109 @@
 #pragma once
-
 #include <Arduino.h>
 #include <WiFiClientSecure.h>
-
-#include <cstdint>
-
-#include "MessageLogic.h"
+#include <atomic>
+#include "LazyNetworkClient.h"
 #include "MessageService.h"
+#include "NtfyOwnerPolicy.h"
+#include "NtfyChunkSize.h"
+#include "OwnedSecureClient.h"
 
-// Streaming subscriber for the ntfy JSON event stream (HTTP/1.1, chunked
-// bodies) plus a small publish path for "seen" acknowledgements.
-//
-// Blocking behavior: stream and ack connects perform one bounded connect()
-// call (TLS handshake) per attempt; the connect/ack state machines are
-// gated by exponential backoff so the main loop is only ever stalled
-// during a single handshake when the network is transitioning. All payload
-// reads are non-blocking (available() polling), so a healthy connection
-// never stalls the loop. No secrets are ever logged; URLs are redacted to
-// host + topic only.
+// One firmware-lifetime actor. Only taskEntry/run and worker* methods may touch
+// tls_. Public methods run on loopTask and exchange bounded mailboxes only.
+// MessageService and all SD/checkpoint/UI work remain on loopTask.
 class NtfyClient {
  public:
   struct Config {
-    const char* baseUrl;     // e.g. "https://ntfy.example.com" (no trailing /)
-    const char* inboxTopic;  // topic to subscribe to
-    const char* ackTopic;    // topic used for seen-acknowledgements
-    const char* token;       // Bearer token, or "" when the server is open
-    const char* caCert;      // PEM CA certificate for TLS verification
+    const char* baseUrl;
+    const char* inboxTopic;
+    const char* ackTopic;
+    const char* token;
+    const char* caCert;
   };
-
-  enum class StreamState : std::uint8_t {
-    kIdle,        // wifi down, backoff pending, or never started
-    kConnecting,  // resolve + TCP + TLS handshake in progress
-    kAwaitHeader, // reading HTTP response headers
-    kChunkSize,   // reading a chunk-size line
-    kChunkData,   // consuming chunk payload bytes
-    kChunkCrLf,   // consuming the CRLF that ends each chunk
-    kFinished,    // terminal chunk received; draining the response tail
+  enum class StreamState : uint8_t {
+    kIdle, kConnecting, kAwaitHeader, kChunkSize, kChunkData, kChunkCrLf, kFinished
   };
-
-  enum class AckPhase : std::uint8_t {
-    kIdle,        // no acknowledgement in flight and nothing queued
-    kConnecting,  // opening the publish connection
-    kPublishing,  // request sent; awaiting the response
-    kDone,        // publication finished; waiting to re-evaluate the queue
-  };
-
-  NtfyClient();
-
+  enum class AckPhase : uint8_t { kIdle, kConnecting, kPublishing, kDone };
+  NtfyClient() = default;
+  NtfyClient(const NtfyClient&) = delete;
+  NtfyClient& operator=(const NtfyClient&) = delete;
   void begin(const Config& config, MessageService& store);
-  void update(bool wifiConnected);
-
-  // Forces an early reconnect attempt (used after storage failures and by
-  // the serial debug command).
-  void reconnectNow();
-  void setPaused(bool paused);
-  bool paused() const { return paused_; }
-
-  // Schedules a seen-acknowledgement for the first un-acked read message.
-  void requestAck();
-  bool ackBusy() const { return ackPhase_ != AckPhase::kIdle; }
-
-  StreamState streamState() const { return streamState_; }
-  AckPhase ackPhase() const { return ackPhase_; }
-  const char* stateName() const;
-  bool streamActive() const {
-    switch (streamState_) {
-      case StreamState::kAwaitHeader:
-      case StreamState::kChunkSize:
-      case StreamState::kChunkData:
-      case StreamState::kChunkCrLf:
-      case StreamState::kFinished:
-        return true;
-      default:
-        return false;
-    }
+  void update(bool wifiConnected, bool storageAllowed = true);
+  void setPaused(bool value) {
+    portENTER_CRITICAL(&admissionMux_);
+    paused_.store(value);
+    portEXIT_CRITICAL(&admissionMux_);
   }
-
-  bool lastSyncFailed() const { return lastSyncFailed_; }
-  void clearSyncFailed() { lastSyncFailed_ = false; }
-
+  bool paused() const { return paused_.load(); }
+  bool quiescent() const { return quiescent_.load(); }
+  void reconnectNow() { restart_.store(true); }
+  void requestAck() { ackRequested_ = true; }
+  void setAudioMemoryRequirement(uint32_t bytes) { audioBytes_.store(bytes); }
+  bool ackBusy() const { return ackReady_.load(); }
+  StreamState streamState() const { return streamState_.load(); }
+  AckPhase ackPhase() const { return ackPhase_.load(); }
+  bool streamActive() const {
+    const auto s = streamState(); return s != StreamState::kIdle && s != StreamState::kConnecting;
+  }
+  bool lastSyncFailed() const { return lastSyncFailed_.load(); }
+  void clearSyncFailed() { lastSyncFailed_.store(false); }
+  const char* stateName() const;
   void printStatus() const;
+  void sampleHeapDiagnostics(); // Existing touch task: metrics only, no client access.
+  // Obsolete loop-owned/shallow-assignment experiment is intentionally inert.
+  bool startLifecycleTest(uint8_t, bool) { return false; }
+  bool lifecycleTestActive() const { return false; }
 
  private:
-  void scheduleReconnect(uint32_t delayMs);
-  void startStreamConnect();
-  void sendStreamRequest();
-  void pumpStream();
-  void handleStreamByte(uint8_t byte);
-  void handleRecordLine();
-  void updateAck(bool wifiConnected);
-  void tryStartAck(std::size_t index);
-  void pumpAck();
-  void finishAck(bool success);
+  static void taskEntry(void* context);
+  void run();
+  bool interrupted() const;
+  bool workerConnect(char host[128], bool ack);
+  bool workerWrite(const char* bytes, std::size_t length);
+  void workerClose();
+  void workerReconnect(bool failed);
+  void workerStartStream();
+  void workerPumpStream();
+  void workerByte(uint8_t value);
+  void workerStartAck();
+  void workerPumpAck();
+  void workerFinishAck(bool success);
+  void consumeRecord();
+  void publishCheckpoint();
 
-  Config config_{};
+  Config config_{}; // Immutable after begin, points to firmware-lifetime storage.
   MessageService* store_ = nullptr;
+  TaskHandle_t task_ = nullptr;
+  portMUX_TYPE checkpointMux_ = portMUX_INITIALIZER_UNLOCKED;
+  portMUX_TYPE admissionMux_ = portMUX_INITIALIZER_UNLOCKED;
+  char checkpoint_[messagelogic::kMaxIdBytes] = {};
+  struct AckCommand {
+    char id[messagelogic::kMaxIdBytes];
+    char preview[64];
+  } ackCommand_{}; // Main writes before ackReady; worker reads until result consumed.
+  std::atomic<bool> paused_{true}, wifi_{false}, restart_{false}, quiescent_{true};
+  std::atomic<bool> ackReady_{false}, lastSyncFailed_{false}, diagnosticStop_{false};
+  std::atomic<bool> connecting_{false}, memoryBlocked_{false};
+  std::atomic<uint32_t> audioBytes_{ntfyowner::kWavInputBytes + ntfyowner::kAudioAncillaryEstimate};
+  std::atomic<uint32_t> stackMinimum_{0}, minFree_{UINT32_MAX}, minLargest_{UINT32_MAX};
+  std::atomic<uint32_t> minLargest8_{UINT32_MAX};
+  std::atomic<StreamState> streamState_{StreamState::kIdle};
+  std::atomic<AckPhase> ackPhase_{AckPhase::kIdle};
+  std::atomic<unsigned> statusCode_{0};
+  ntfyowner::EventSlot event_;
 
-  WiFiClientSecure stream_;
-  WiFiClientSecure ack_;
-
-  StreamState streamState_ = StreamState::kIdle;
-  bool chunked_ = false;
-  bool statusOk_ = false;
-  bool haveStatusLine_ = false;
-  bool lastSyncFailed_ = false;
-  bool paused_ = false;
-  unsigned statusCode_ = 0;
-  uint32_t chunkRemaining_ = 0;
-  uint32_t streamLastDataMs_ = 0;   // millis() when stream bytes last arrived
-  uint32_t reconnectBackoffMs_ = 2000;
-  uint32_t reconnectAtMs_ = 0;
-
-  char record_[messagelogic::kMaxLineBytes + 32] = {0};
-  std::size_t recordLength_ = 0;
-  bool recordOversize_ = false;
-
+  // Main-only state. No worker reads MessageService or index positions.
   bool ackRequested_ = false;
-  AckPhase ackPhase_ = AckPhase::kIdle;
-  uint32_t ackBackoffMs_ = 0;
-  uint32_t ackAtMs_ = 0;
-  std::size_t ackIndex_ = 0;
-  char ackSequenceId_[messagelogic::kMaxIdBytes + 16] = {0};
-  char ackBody_[messagelogic::kMaxLineBytes + 128] = {0};
-  std::size_t ackBodyLength_ = 0;
-  uint32_t ackSentCount_ = 0;
-  uint32_t ackFailCount_ = 0;
+  uint32_t ackRetryAtMs_ = 0, ackBackoffMs_ = 0, ackSentCount_ = 0, ackFailCount_ = 0;
+
+  // Worker-only from here. One scratch workspace: ownership is transferred
+  // to main while Event::Record is pending. Body is reused only after draining
+  // that event; after POST writes it becomes the response-line buffer.
+  LazyNetworkClient<OwnedSecureClient> tls_{NetworkOwner::Ntfy};
+  char scratch_[messagelogic::kMaxLineBytes + 128] = {};
+  std::size_t recordLength_ = 0;
+  bool chunked_ = false, statusOk_ = false, recordOversize_ = false;
+  uint32_t chunkRemaining_ = 0, lastDataMs_ = 0, headerStartedMs_ = 0;
+  NtfyChunkSize chunkSize_;
+  uint32_t reconnectAtMs_ = 0, reconnectBackoffMs_ = 0, ackDeadlineMs_ = 0;
 };

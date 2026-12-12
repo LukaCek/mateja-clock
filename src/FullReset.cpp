@@ -9,6 +9,9 @@ const char kManifestPath[] = "/clock/manifest.json";
 const char kNtfyConfigPath[] = "/clock/config/ntfy.json";
 const char kAdminConfigPath[] = "/clock/config/admin.json";
 const char kOtaConfigPath[] = "/clock/config/ota.json";
+const char kImmichConfigPath[] = "/clock/config/immich.json";
+const char kImmichSyncPath[] = "/clock/immich_sync.json";
+const char kAlarmAuditPath[] = "/clock/alarm_audit.json";
 
 namespace {
 constexpr std::size_t kPhotoDirectoryLength =
@@ -43,7 +46,10 @@ bool isProtectedPath(const char* path) {
   return isPhotoPath(path) || isManifestPath(path) ||
          std::strcmp(path, kNtfyConfigPath) == 0 ||
          std::strcmp(path, kAdminConfigPath) == 0 ||
-         std::strcmp(path, kOtaConfigPath) == 0;
+         std::strcmp(path, kOtaConfigPath) == 0 ||
+         std::strcmp(path, kImmichConfigPath) == 0 ||
+         std::strcmp(path, kImmichSyncPath) == 0 ||
+         std::strcmp(path, kAlarmAuditPath) == 0;
 }
 
 }  // namespace fullreset

@@ -40,6 +40,9 @@ class TimeService {
 
   void setFallbackEpochProvider(EpochProvider provider);
   void clearFallbackEpochProvider();
+  // Dev-only: force the Wi-Fi radio off/on without a reboot (acceptance
+  // matrix A4: alarm must ring correctly while Wi-Fi/Immich is unavailable).
+  void setRadioOff(bool off);
 
  private:
   void startConnection();
@@ -57,4 +60,5 @@ class TimeService {
   bool credentialsAvailable_ = false;
   bool ntpConfigured_ = false;
   bool connecting_ = false;
+  bool radioOff_ = false;
 };

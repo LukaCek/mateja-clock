@@ -388,21 +388,22 @@ bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
       fail("HTTPS host invalid"); return false;
     }
     Serial.printf("[OTA_HTTP] request host=%s hop=%u\n", host, redirect);
-    tls_.stop();
-    tls_.setCACertBundle(x509_crt_bundle_start);
-    tls_.setHandshakeTimeout(kHandshakeTimeoutSeconds);
-    tls_.setTimeout(kHandshakeTimeoutSeconds);
+    closeHttp();
+    if (!tls_.acquire()) { fail("network admission/allocation failed"); return false; }
+    tls_->setCACertBundle(x509_crt_bundle_start);
+    tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds);
+    tls_->setTimeout(kHandshakeTimeoutSeconds);
     http_.setReuse(false);
     http_.setConnectTimeout(kConnectTimeoutMs);
     http_.setTimeout(kConnectTimeoutMs);
     http_.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http_.collectHeaders(headerKeys, 1);
-    if (!http_.begin(tls_, url)) { fail("HTTPS begin failed"); return false; }
+    if (!http_.begin(*tls_.get(), url)) { closeHttp(); fail("HTTPS begin failed"); return false; }
     const int status = http_.GET();
     Serial.printf("[OTA_HTTP] result=%d\n", status);
     if (status < 0) {
       char tlsError[128];
-      const int tlsCode = tls_.lastError(tlsError, sizeof(tlsError));
+      const int tlsCode = tls_->lastError(tlsError, sizeof(tlsError));
       Serial.printf("[OTA_HTTP] tls_error=%d detail=%s\n", tlsCode,
                     tlsError[0] != '\0' ? tlsError : "none");
     }
@@ -431,7 +432,8 @@ bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
       closeHttp(); fail("content length mismatch"); return false;
     }
     stream_ = http_.getStreamPtr();
-    return stream_ != nullptr;
+    if (!stream_) { closeHttp(); fail("HTTPS stream unavailable"); return false; }
+    return true;
   }
   closeHttp();
   fail("too many redirects");
@@ -462,7 +464,7 @@ void OtaService::fail(const char* reason) {
 void OtaService::closeHttp() {
   stream_ = nullptr;
   http_.end();
-  tls_.stop();
+  tls_.reset();
 }
 
 const char* OtaService::stateName(otalogic::OtaState state) {

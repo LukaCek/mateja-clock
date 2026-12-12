@@ -23,11 +23,19 @@ class PhotoService {
 
   PhotoService(Adafruit_SPITFT& display, SPIClass& sdSpi);
 
-  StartResult begin();
+  StartResult begin(bool (*recoverStorage)() = nullptr);
+  bool reloadManifest();
+  void restoreJpegRenderer();
   bool next();
   bool previous();
   bool random();
   bool renderCurrent();
+  // Test-only rendering of a fully validated candidate outside /clock/photos.
+  // It deliberately does not alter the manifest, current index, or generation.
+  bool renderTemporaryJpeg(const char* path);
+  // Renders a committed Immich asset by stable ID without changing normal
+  // slideshow position/order.
+  bool renderAssetId(const char* assetId);
   bool runFailureSelfTest();
   void printStats() const;
   void setBottomGradient(bool enabled) { bottomGradientEnabled_ = enabled; }

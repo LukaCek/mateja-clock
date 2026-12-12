@@ -2,6 +2,9 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
+#include <ctime>
+#include <initializer_list>
 
 #include "AlarmLogic.h"
 
@@ -10,8 +13,35 @@ namespace {
 alarmclock::ClockSample sample(std::int64_t epoch, int year, int month, int day,
                                int yday, int wday, int hour, int minute,
                                bool valid = true) {
-  return alarmclock::ClockSample(valid, epoch, year, yday, wday, month, day,
-                                 hour, minute);
+  std::tm local{};
+  local.tm_year = year - 1900;
+  local.tm_mon = month - 1;
+  local.tm_mday = day;
+  local.tm_hour = hour;
+  local.tm_min = minute;
+  local.tm_sec = epoch % 60;
+  local.tm_isdst = -1;
+  return alarmclock::ClockSample(valid, std::mktime(&local), year, yday, wday,
+                                 month, day, hour, minute, epoch * 1000);
+}
+
+alarmclock::ClockSample at(std::time_t epoch, std::uint64_t elapsedMs = 0) {
+  std::tm local{};
+  localtime_r(&epoch, &local);
+  return {true, epoch, local.tm_year + 1900, local.tm_yday, local.tm_wday,
+          local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, elapsedMs};
+}
+
+std::time_t civil(int year, int month, int day, int hour, int minute,
+                  int dst = -1) {
+  std::tm local{};
+  local.tm_year = year - 1900;
+  local.tm_mon = month - 1;
+  local.tm_mday = day;
+  local.tm_hour = hour;
+  local.tm_min = minute;
+  local.tm_isdst = dst;
+  return std::mktime(&local);
 }
 
 alarmclock::AlarmConfig enabledConfig(int hour = 7, int minute = 30) {
@@ -158,7 +188,7 @@ void testMatchingMinuteIsSecondIndependent() {
 void testWrongMinuteAndWeekdayDoNotRing() {
   alarmclock::AlarmEngine engine(enabledConfig());
   TEST_ASSERT_FALSE(engine.update(sample(26940, 2026, 9, 16, 258, 3, 7, 29)));
-  TEST_ASSERT_FALSE(engine.update(sample(27060, 2026, 9, 16, 258, 3, 7, 31)));
+  TEST_ASSERT_FALSE(engine.update(sample(27601, 2026, 9, 16, 258, 3, 7, 40)));
   auto config = enabledConfig();
   config.daysMask = 0x01;
   TEST_ASSERT_TRUE(engine.setConfig(config));
@@ -222,7 +252,7 @@ void testSnoozeDeadlineUsesConfiguredMinutes() {
   const auto scheduled = sample(27020, 2026, 9, 16, 258, 3, 7, 30);
   TEST_ASSERT_TRUE(engine.update(scheduled));
   TEST_ASSERT_TRUE(engine.snooze(scheduled));
-  TEST_ASSERT_EQUAL_INT64(27320, engine.snoozeDeadline());
+  TEST_ASSERT_EQUAL_UINT64(27320000, engine.snoozeDeadlineMs());
 }
 
 void testHardwareOffUnrelatedMinuteDoesNotConsume() {
@@ -241,12 +271,12 @@ void testChangingVolumeDoesNotClearHandledOccurrence() {
   TEST_ASSERT_EQUAL_INT64(202609160730LL, engine.lastHandledOccurrenceKey());
 }
 
-void testInvalidSampleDoesNotTriggerSnoozedAlarm() {
+void testInvalidWallTimeDoesNotDelaySnoozedAlarm() {
   alarmclock::AlarmEngine engine(enabledConfig());
   const auto scheduled = sample(27020, 2026, 9, 16, 258, 3, 7, 30);
   TEST_ASSERT_TRUE(engine.update(scheduled));
   TEST_ASSERT_TRUE(engine.snooze(scheduled));
-  TEST_ASSERT_FALSE(engine.update(sample(27620, 2026, 9, 16, 258, 3, 7, 40,
+  TEST_ASSERT_TRUE(engine.update(sample(27620, 2026, 9, 16, 258, 3, 7, 40,
                                          false)));
 }
 
@@ -271,7 +301,7 @@ void testScheduledSnoozeCancellationResolvesOriginalOccurrence() {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(alarmclock::AlarmOrigin::None),
                         static_cast<int>(engine.origin()));
   TEST_ASSERT_EQUAL_INT64(0, engine.activeOccurrenceKey());
-  TEST_ASSERT_EQUAL_INT64(0, engine.snoozeDeadline());
+  TEST_ASSERT_EQUAL_UINT64(0, engine.snoozeDeadlineMs());
   TEST_ASSERT_EQUAL_INT64(202609160730LL, engine.lastHandledOccurrenceKey());
   TEST_ASSERT_FALSE(engine.update(sample(27620, 2026, 9, 16, 258, 3, 7, 40)));
 }
@@ -298,6 +328,127 @@ void testNaturalSnoozeExpiryRetainsScheduledOccurrence() {
   TEST_ASSERT_EQUAL_INT(static_cast<int>(alarmclock::AlarmOrigin::Scheduled),
                         static_cast<int>(engine.origin()));
   TEST_ASSERT_EQUAL_INT64(202609160730LL, engine.activeOccurrenceKey());
+}
+
+void testGraceBoundariesAndRestart() {
+  const auto due = civil(2026, 12, 11, 6, 55);
+  for (const int seconds : {-1, 0, 59, 60, 599, 600, 601, 660, 3600}) {
+    alarmclock::AlarmEngine rebooted(enabledConfig(6, 55));
+    const auto now = at(due + seconds);
+    if (seconds >= 0 && seconds <= 600) {
+      TEST_ASSERT_TRUE(rebooted.update(now));
+      TEST_ASSERT_FALSE(rebooted.update(now));
+      TEST_ASSERT_EQUAL_INT64(0, rebooted.lastHandledOccurrenceKey());
+      alarmclock::AlarmEngine interrupted(enabledConfig(6, 55));
+      interrupted.restoreLastHandledOccurrenceKey(rebooted.lastHandledOccurrenceKey());
+      TEST_ASSERT_TRUE(interrupted.update(now));
+    } else {
+      TEST_ASSERT_FALSE(rebooted.update(now));
+    }
+  }
+}
+
+void testForwardAndBackwardCorrectionsWithRestoredWatermark() {
+  const auto first = civil(2026, 12, 11, 6, 55);
+  const auto later = civil(2026, 12, 14, 6, 55);
+  alarmclock::AlarmEngine engine(enabledConfig(6, 55));
+  TEST_ASSERT_FALSE(engine.update(at(first - 1)));
+  TEST_ASSERT_TRUE(engine.update(at(first + 180)));
+  TEST_ASSERT_TRUE(engine.stop(at(first + 180)));
+  TEST_ASSERT_TRUE(engine.update(at(later)));
+  TEST_ASSERT_TRUE(engine.stop(at(later)));
+  alarmclock::AlarmEngine rebooted(enabledConfig(6, 55));
+  rebooted.restoreLastHandledOccurrenceKey(engine.lastHandledOccurrenceKey());
+  TEST_ASSERT_FALSE(rebooted.update(at(first)));
+  TEST_ASSERT_FALSE(rebooted.update(at(later + 600)));
+  TEST_ASSERT_TRUE(rebooted.update(at(civil(2026, 12, 15, 6, 55))));
+}
+
+void testGraceUsesDueDateAndWeekdayAcrossMidnight() {
+  for (const auto due : {civil(2026, 12, 31, 23, 55),
+                         civil(2028, 2, 29, 23, 55)}) {
+    auto config = enabledConfig(23, 55);
+    const auto original = at(due);
+    config.daysMask = 1U << ((original.tmWday + 6) % 7);
+    alarmclock::AlarmEngine engine(config);
+    TEST_ASSERT_TRUE(engine.update(at(due + 600)));
+    TEST_ASSERT_EQUAL_INT64(key(original.localYear, original.localMonth,
+                                original.localDay, 23, 55),
+                            engine.activeOccurrenceKey());
+    const auto tomorrow = at(due + 600);
+    config.daysMask = 1U << ((tomorrow.tmWday + 6) % 7);
+    alarmclock::AlarmEngine excluded(config);
+    TEST_ASSERT_FALSE(excluded.update(tomorrow));
+  }
+}
+
+void testLjubljanaDstGapAndRepeatedHour() {
+  alarmclock::AlarmEngine spring(enabledConfig(2, 55));
+  TEST_ASSERT_FALSE(spring.update(at(civil(2026, 3, 29, 3, 1))));
+  const auto first = civil(2026, 10, 25, 2, 55, 1);
+  const auto second = civil(2026, 10, 25, 2, 55, 0);
+  TEST_ASSERT_EQUAL_INT64(3600, second - first);
+  alarmclock::AlarmEngine autumn(enabledConfig(2, 55));
+  TEST_ASSERT_TRUE(autumn.update(at(first + 600)));  // Local time is 02:05 again.
+  TEST_ASSERT_TRUE(autumn.stop(at(first + 600)));
+  alarmclock::AlarmEngine rebooted(enabledConfig(2, 55));
+  rebooted.restoreLastHandledOccurrenceKey(autumn.lastHandledOccurrenceKey());
+  TEST_ASSERT_FALSE(rebooted.update(at(second)));
+}
+
+void testDisabledAndConfigChangesDoNotResurrectMissedAlarm() {
+  auto config = enabledConfig(6, 55);
+  const auto due = civil(2026, 12, 11, 6, 55);
+  const auto late = at(due + 180);
+  alarmclock::AlarmEngine switched(config);
+  switched.setHardwareAllowed(false);
+  TEST_ASSERT_FALSE(switched.update(late));
+  switched.setHardwareAllowed(true);
+  TEST_ASSERT_FALSE(switched.update(late));
+
+  auto disabled = config;
+  disabled.softwareEnabled = false;
+  alarmclock::AlarmEngine edited(disabled);
+  TEST_ASSERT_FALSE(edited.update(late));
+  TEST_ASSERT_TRUE(edited.setConfig(config));
+  edited.suppressOverdueConfigChange(disabled, late);
+  TEST_ASSERT_FALSE(edited.update(late));
+  auto upcoming = enabledConfig(7, 0);
+  TEST_ASSERT_TRUE(edited.setConfig(upcoming));
+  edited.suppressOverdueConfigChange(config, late);
+  TEST_ASSERT_TRUE(edited.update(at(due + 300)));
+}
+
+void testMonotonicSnoozeAcrossWallStepsAndLegacyMillisWrap() {
+  auto config = enabledConfig(6, 55);
+  config.snoozeMinutes = 1;
+  const auto due = civil(2026, 12, 11, 6, 55);
+  const std::uint64_t start = UINT32_MAX - 1000;
+  alarmclock::AlarmEngine engine(config);
+  TEST_ASSERT_TRUE(engine.update(at(due, start)));
+  TEST_ASSERT_TRUE(engine.snooze(at(due, start)));
+  TEST_ASSERT_FALSE(engine.update(at(due + 480, start + 59999)));
+  TEST_ASSERT_TRUE(engine.update(at(due - 120, start + 60000)));
+  TEST_ASSERT_TRUE(engine.snooze(at(due - 120, start + 60000)));
+  TEST_ASSERT_TRUE(engine.stop(at(due, start + 61000)));
+  TEST_ASSERT_FALSE(engine.update(at(due, start + 121000)));
+}
+
+void testInvalidTimeRecoveryAndSwitchCancellation() {
+  const auto due = civil(2026, 12, 11, 6, 55);
+  auto config = enabledConfig(6, 55);
+  config.snoozeMinutes = 1;
+  alarmclock::AlarmEngine engine(config);
+  TEST_ASSERT_FALSE(engine.update({}));
+  TEST_ASSERT_TRUE(engine.update(at(due + 60, 1000)));
+  TEST_ASSERT_TRUE(engine.snooze(at(due + 61, 2000)));
+  // The actual physical input handler resolves an active snooze via STOP
+  // before closing the gate; emulate that sequence without touching hardware.
+  TEST_ASSERT_TRUE(engine.stop({}));
+  engine.setHardwareAllowed(false);
+  TEST_ASSERT_FALSE(engine.update(at(due + 120, 62000)));
+  engine.setHardwareAllowed(true);
+  TEST_ASSERT_FALSE(engine.update(at(due + 120, 62000)));
 }
 
 void testSerialParserCompatibility() {
@@ -356,6 +507,8 @@ void setUp() {}
 void tearDown() {}
 
 int main() {
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+  tzset();
   UNITY_BEGIN();
   RUN_TEST(testConfigDefaultsAndValidation);
   RUN_TEST(testOccurrenceKeyUsesLocalCivilDate);
@@ -379,11 +532,18 @@ int main() {
   RUN_TEST(testSnoozeDeadlineUsesConfiguredMinutes);
   RUN_TEST(testHardwareOffUnrelatedMinuteDoesNotConsume);
   RUN_TEST(testChangingVolumeDoesNotClearHandledOccurrence);
-  RUN_TEST(testInvalidSampleDoesNotTriggerSnoozedAlarm);
+  RUN_TEST(testInvalidWallTimeDoesNotDelaySnoozedAlarm);
   RUN_TEST(testScheduledStopClearsOriginAndActiveOccurrence);
   RUN_TEST(testScheduledSnoozeCancellationResolvesOriginalOccurrence);
   RUN_TEST(testTestSnoozeCancellationDoesNotHandleOccurrence);
   RUN_TEST(testNaturalSnoozeExpiryRetainsScheduledOccurrence);
+  RUN_TEST(testGraceBoundariesAndRestart);
+  RUN_TEST(testForwardAndBackwardCorrectionsWithRestoredWatermark);
+  RUN_TEST(testGraceUsesDueDateAndWeekdayAcrossMidnight);
+  RUN_TEST(testLjubljanaDstGapAndRepeatedHour);
+  RUN_TEST(testDisabledAndConfigChangesDoNotResurrectMissedAlarm);
+  RUN_TEST(testMonotonicSnoozeAcrossWallStepsAndLegacyMillisWrap);
+  RUN_TEST(testInvalidTimeRecoveryAndSwitchCancellation);
   RUN_TEST(testSerialParserCompatibility);
   RUN_TEST(testMinutePlusStepsByFive);
   RUN_TEST(testMinuteMinusStepsByFive);

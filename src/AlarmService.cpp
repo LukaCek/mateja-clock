@@ -1,16 +1,26 @@
 #include "AlarmService.h"
 
 #include <SD.h>
+#include <esp_timer.h>
 
 #include <cinttypes>
 #include <cstring>
 
+#include "SdArbiter.h"
+
 namespace {
 
+#if defined(MATEJA_GRACE_DIAGNOSTIC)
+constexpr char kConfigDirectory[] = "/clock/alarm-grace-fixture";
+constexpr char kSettingsPath[] = "/clock/alarm-grace-fixture/settings.json";
+constexpr char kBackupPath[] = "/clock/alarm-grace-fixture/settings.json.bak";
+constexpr char kTemporaryPath[] = "/clock/alarm-grace-fixture/settings.tmp";
+#else
 constexpr char kConfigDirectory[] = "/clock/config";
 constexpr char kSettingsPath[] = "/clock/config/settings.json";
 constexpr char kBackupPath[] = "/clock/config/settings.json.bak";
 constexpr char kTemporaryPath[] = "/clock/config/settings.tmp";
+#endif
 constexpr size_t kSettingsBufferSize = 384;
 
 bool sameConfig(const alarmclock::AlarmConfig& left,
@@ -58,28 +68,15 @@ const char* evaluationReason(const TimeService::Snapshot& snapshot,
                               const alarmclock::AlarmConfig& config,
                               bool hardwareAllowed,
                               alarmclock::AlarmState state,
+                              std::int64_t occurrenceKey,
                               std::int64_t handledOccurrenceKey) {
-  if (!snapshot.valid || snapshot.yearDay < 0 || snapshot.yearDay > 365 ||
-      snapshot.weekday < 0 || snapshot.weekday > 6 || snapshot.hour < 0 ||
-      snapshot.hour > 23 || snapshot.minute < 0 || snapshot.minute > 59) {
-    return "now_invalid";
-  }
-  if (!config.softwareEnabled) return "blocked_by_software";
-  if ((config.daysMask & (1U << ((snapshot.weekday + 6) % 7))) == 0) {
-    return "wrong_weekday";
-  }
-  if (snapshot.hour != config.hour || snapshot.minute != config.minute) {
-    return "wrong_minute";
-  }
-  const std::int64_t occurrenceKey = alarmclock::makeOccurrenceKey(
-      snapshot.year, snapshot.month + 1, snapshot.day, config.hour,
-      config.minute);
-  if (occurrenceKey == handledOccurrenceKey) {
-    return "occurrence_already_handled";
-  }
-  if (!hardwareAllowed) return "hardware_off";
   if (state == alarmclock::AlarmState::Snoozed) return "snoozed";
   if (state == alarmclock::AlarmState::Ringing) return "ringing";
+  if (!snapshot.valid) return "now_invalid";
+  if (!config.softwareEnabled) return "blocked_by_software";
+  if (occurrenceKey == 0) return "outside_eligible_window";
+  if (!hardwareAllowed) return "hardware_off";
+  if (occurrenceKey <= handledOccurrenceKey) return "occurrence_already_handled";
   return "eligible";
 }
 
@@ -90,6 +87,10 @@ void AlarmService::begin(bool sdMounted) {
   invalidTimeLogged_ = false;
   evalStateKnown_ = false;
   lastEvalMinuteKey_ = -1;
+  lastClock_ = alarmclock::ClockSample{};
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+  ramTestSchedule_ = false;
+#endif
 
   alarmclock::AlarmConfig loadedConfig;
   int64_t loadedOccurrenceKey = 0;
@@ -100,9 +101,6 @@ void AlarmService::begin(bool sdMounted) {
       loaded = load(kBackupPath, loadedConfig, loadedOccurrenceKey);
       if (loaded) {
         Serial.println("[ALARM] recovered settings from backup");
-        if (!save(loadedConfig, loadedOccurrenceKey)) {
-          Serial.println("[ALARM] backup recovery persistence failed");
-        }
       }
     }
   }
@@ -125,6 +123,12 @@ const alarmclock::AlarmConfig& AlarmService::config() const {
 
 alarmclock::AlarmState AlarmService::state() const { return engine_.state(); }
 
+alarmclock::AlarmOrigin AlarmService::origin() const { return engine_.origin(); }
+
+std::int64_t AlarmService::activeOccurrenceKey() const {
+  return engine_.activeOccurrenceKey();
+}
+
 home::AlarmStatus AlarmService::status() const {
   const alarmclock::AlarmConfig& current = engine_.config();
   return home::AlarmStatus(current.softwareEnabled, engine_.hardwareAllowed(),
@@ -140,7 +144,7 @@ alarmclock::ClockSample AlarmService::clockSample(
   return alarmclock::ClockSample(
       snapshot.valid, static_cast<int64_t>(snapshot.epochSeconds),
       snapshot.year, snapshot.yearDay, snapshot.weekday, snapshot.month + 1,
-      snapshot.day, snapshot.hour, snapshot.minute);
+      snapshot.day, snapshot.hour, snapshot.minute, esp_timer_get_time() / 1000);
 }
 
 bool AlarmService::update(const TimeService::Snapshot& snapshot) {
@@ -166,7 +170,8 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
   const alarmclock::AlarmState previous = engine_.state();
   const std::int64_t previousHandledOccurrenceKey =
       engine_.lastHandledOccurrenceKey();
-  engine_.update(clockSample(snapshot));
+  lastClock_ = clockSample(snapshot);
+  engine_.update(lastClock_);
   const bool startedRinging = previous != alarmclock::AlarmState::Ringing &&
                                engine_.state() == alarmclock::AlarmState::Ringing;
   const bool handledOccurrenceChanged =
@@ -185,7 +190,8 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
                  (snapshot.hour * 60 + snapshot.minute);
   if (distance < 0) distance = -distance;
   if (distance > 720) distance = 1440 - distance;
-  const bool nearScheduledMinute = timeValid && distance <= 2;
+  const bool nearScheduledMinute = timeValid &&
+      distance <= alarmclock::kMissedAlarmGraceSeconds / 60;
   const bool stateChanged = !evalStateKnown_ || engine_.state() != lastEvalState_;
   const bool gateChanged = !evalStateKnown_ ||
                            hardwareAllowed != lastEvalHardwareAllowed_;
@@ -194,22 +200,21 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
   const bool minuteChanged = minuteKey != lastEvalMinuteKey_;
   if ((nearScheduledMinute && minuteChanged) || stateChanged || gateChanged ||
       handledChanged) {
-    const std::int64_t occurrenceKey = alarmclock::makeOccurrenceKey(
-        snapshot.year, snapshot.month + 1, snapshot.day, config.hour,
-        config.minute);
+    const std::int64_t occurrenceKey = startedRinging
+        ? engine_.activeOccurrenceKey() : engine_.eligibleOccurrence(lastClock_);
     const bool snoozeRering = startedRinging &&
                               previous == alarmclock::AlarmState::Snoozed;
     const char* action = startedRinging ? (snoozeRering ? "RERING" : "RING")
                                         : "BLOCK";
     const char* reason = startedRinging ? (snoozeRering ? "snooze" : "scheduled")
                                         : evaluationReason(
-                                               snapshot, config, hardwareAllowed,
-                                               engine_.state(),
+                                                snapshot, config, hardwareAllowed,
+                                                engine_.state(), occurrenceKey,
                                                engine_.lastHandledOccurrenceKey());
     Serial.printf(
         "[ALARM_EVAL] epoch=%lld local=%04d-%02d-%02d %02d:%02d wd=%d "
         "cfg=%02u:%02u occurrence=%" PRId64 " last_handled=%" PRId64
-        " sw=%u hw=%u eff=%u state=%s origin=%s snooze=%lld action=%s "
+         " sw=%u hw=%u eff=%u state=%s origin=%s snooze_deadline_ms=%llu action=%s "
         "reason=%s%s\n",
         static_cast<long long>(snapshot.epochSeconds), snapshot.year,
         snapshot.month + 1, snapshot.day, snapshot.hour, snapshot.minute,
@@ -220,10 +225,8 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
         hardwareAllowed ? 1U : 0U,
         config.softwareEnabled && hardwareAllowed ? 1U : 0U,
         stateName(engine_.state()), originName(engine_.origin()),
-        static_cast<long long>(engine_.snoozeDeadline()), action, reason,
-        !hardwareAllowed && timeValid && config.softwareEnabled &&
-                (config.daysMask & (1U << ((snapshot.weekday + 6) % 7))) != 0 &&
-                snapshot.hour == config.hour && snapshot.minute == config.minute
+         static_cast<unsigned long long>(engine_.snoozeDeadlineMs()), action, reason,
+         !hardwareAllowed && handledOccurrenceChanged
             ? " occurrence=consumed"
             : "");
   }
@@ -236,14 +239,26 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
 }
 
 bool AlarmService::applyConfig(const alarmclock::AlarmConfig& newConfig) {
-  if (!alarmclock::validateAlarmConfig(newConfig)) {
+  auto configured = engine_;
+  if (!configured.setConfig(newConfig)) {
     return false;
   }
-  if (!save(newConfig, engine_.lastHandledOccurrenceKey())) {
+  configured.suppressOverdueConfigChange(engine_.config(), lastClock_);
+  if (!save(newConfig, configured.lastHandledOccurrenceKey())) {
     return false;
   }
-  return engine_.setConfig(newConfig);
+  engine_ = configured;
+  return true;
 }
+
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+bool AlarmService::setRamTestSchedule(const alarmclock::AlarmConfig& config) {
+  if (engine_.state() != alarmclock::AlarmState::Armed ||
+      !engine_.setConfig(config)) return false;
+  ramTestSchedule_ = true;
+  return true;
+}
+#endif
 
 bool AlarmService::setEnabled(bool enabled) {
   alarmclock::AlarmConfig next = engine_.config();
@@ -320,6 +335,8 @@ bool AlarmService::resetHandledDay() {
 
 bool AlarmService::load(const char* path, alarmclock::AlarmConfig& loadedConfig,
                          int64_t& loadedOccurrenceKey) const {
+  SdArbiter::Guard sd(25);
+  if (!sd) return false;
   File file = SD.open(path, FILE_READ);
   if (!file) {
     return false;
@@ -361,8 +378,24 @@ bool AlarmService::ensureConfigDirectory() const {
   return SD.mkdir(kConfigDirectory) || SD.exists(kConfigDirectory);
 }
 
+#if defined(MATEJA_GRACE_DIAGNOSTIC)
+bool AlarmService::removeTestSettings() {
+  SdArbiter::Guard sd(25);
+  if (!sd || !SD.exists(kConfigDirectory)) return false;
+  for (const char* path : {kSettingsPath, kBackupPath, kTemporaryPath}) {
+    if (SD.exists(path) && !SD.remove(path)) return false;
+  }
+  return SD.rmdir(kConfigDirectory);
+}
+#endif
+
 bool AlarmService::save(const alarmclock::AlarmConfig& newConfig,
                         int64_t lastHandledOccurrenceKey) const {
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+  if (ramTestSchedule_) return true;
+#endif
+  SdArbiter::Guard sd(25);
+  if (!sd) return false;
   if (!sdMounted_ || !ensureConfigDirectory()) {
     return false;
   }
@@ -400,13 +433,18 @@ bool AlarmService::save(const alarmclock::AlarmConfig& newConfig,
   }
 
   const bool hadFinal = SD.exists(kSettingsPath);
-  bool backupReady = false;
+  bool backupReady = SD.exists(kBackupPath);
   if (hadFinal) {
-    if (SD.exists(kBackupPath) && !SD.remove(kBackupPath)) {
-      SD.remove(kTemporaryPath);
-      return false;
-    }
-    if (!SD.rename(kSettingsPath, kBackupPath)) {
+    alarmclock::AlarmConfig currentConfig;
+    std::int64_t currentKey = 0;
+    if (backupReady && !load(kSettingsPath, currentConfig, currentKey)) {
+      // The backup may be our only valid copy. Keep it until promotion.
+      if (!SD.remove(kSettingsPath)) {
+        SD.remove(kTemporaryPath);
+        return false;
+      }
+    } else if ((backupReady && !SD.remove(kBackupPath)) ||
+               !SD.rename(kSettingsPath, kBackupPath)) {
       SD.remove(kTemporaryPath);
       return false;
     }

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <limits>
 
 namespace alarmclock {
@@ -435,12 +436,14 @@ ClockSample::ClockSample()
       localMonth(0),
       localDay(0),
       hour(0),
-      minute(0) {}
+      minute(0),
+      monotonicMs(0) {}
 
 ClockSample::ClockSample(bool validValue, std::int64_t epochSecondsValue,
                           int localYearValue, int localYdayValue,
                           int tmWdayValue, int localMonthValue,
-                          int localDayValue, int hourValue, int minuteValue)
+                           int localDayValue, int hourValue, int minuteValue,
+                           std::uint64_t monotonicMsValue)
     : valid(validValue),
       epochSeconds(epochSecondsValue),
       localYear(localYearValue),
@@ -449,7 +452,8 @@ ClockSample::ClockSample(bool validValue, std::int64_t epochSecondsValue,
       localMonth(localMonthValue),
       localDay(localDayValue),
       hour(hourValue),
-      minute(minuteValue) {}
+      minute(minuteValue),
+      monotonicMs(monotonicMsValue) {}
 
 int nextEligibleDaysOffset(int tmWday, std::uint8_t daysMask) {
   if (tmWday < 0 || tmWday > 6 || daysMask == 0 || daysMask > 0x7F) {
@@ -481,8 +485,7 @@ AlarmEngine::AlarmEngine()
       state_(AlarmState::Armed),
       origin_(AlarmOrigin::None),
       activeOccurrenceKey_(0),
-      lastHandledOccurrenceKey_(0),
-      snoozeDeadline_(0) {}
+      lastHandledOccurrenceKey_(0) {}
 
 AlarmEngine::AlarmEngine(const AlarmConfig& config)
     : config_(),
@@ -490,8 +493,7 @@ AlarmEngine::AlarmEngine(const AlarmConfig& config)
       state_(AlarmState::Armed),
       origin_(AlarmOrigin::None),
       activeOccurrenceKey_(0),
-      lastHandledOccurrenceKey_(0),
-      snoozeDeadline_(0) {
+      lastHandledOccurrenceKey_(0) {
   setConfig(config);
 }
 
@@ -502,7 +504,27 @@ bool AlarmEngine::setConfig(const AlarmConfig& config) {
     return false;
   }
   config_ = config;
+  occurrenceSearchMinute_ = -1;
   return true;
+}
+
+void AlarmEngine::suppressOverdueConfigChange(const AlarmConfig& previous,
+                                             const ClockSample& sample) {
+  const bool enabling = !previous.softwareEnabled && config_.softwareEnabled;
+  const bool disabling = previous.softwareEnabled && !config_.softwareEnabled;
+  const bool editedSchedule = previous.hour != config_.hour ||
+                              previous.minute != config_.minute ||
+                              previous.daysMask != config_.daysMask;
+  if (!enabling && !disabling && (!config_.softwareEnabled || !editedSchedule)) {
+    return;
+  }
+  const auto key = eligibleOccurrence(sample);
+  if (key > lastHandledOccurrenceKey_ &&
+      (enabling || disabling || sample.epochSeconds - candidateEpoch_ >= 60)) {
+    // An edit can set a future alarm, but must not retrospectively arm a
+    // missed one. Time edits still work in their matching minute as before.
+    lastHandledOccurrenceKey_ = key;
+  }
 }
 
 bool AlarmEngine::hardwareAllowed() const { return hardwareAllowed_; }
@@ -528,27 +550,52 @@ void AlarmEngine::restoreLastHandledOccurrenceKey(
   lastHandledOccurrenceKey_ = occurrenceKey > 0 ? occurrenceKey : 0;
 }
 
-std::int64_t AlarmEngine::snoozeDeadline() const { return snoozeDeadline_; }
+std::uint64_t AlarmEngine::snoozeDeadlineMs() const { return snoozeDeadlineMs_; }
+
+void AlarmEngine::findOccurrence(std::int64_t epochMinute) {
+  occurrenceSearchMinute_ = epochMinute;
+  candidateKey_ = 0;
+  // Walk elapsed UTC minutes and match their actual local representations.
+  // This includes yesterday across midnight and never invents missing DST
+  // times. Both folds of a repeated local minute share the same identity.
+  for (std::int64_t offset = 0; offset <= kMissedAlarmGraceSeconds / 60; ++offset) {
+    const std::int64_t epoch = (epochMinute - offset) * 60;
+    const auto instant = static_cast<std::time_t>(epoch);
+    std::tm local{};
+    if (static_cast<std::int64_t>(instant) == epoch &&
+        localtime_r(&instant, &local) != nullptr &&
+        local.tm_hour == config_.hour && local.tm_min == config_.minute &&
+        (config_.daysMask & weekdayBit(local.tm_wday)) != 0) {
+      candidateKey_ = makeOccurrenceKey(local.tm_year + 1900, local.tm_mon + 1,
+                                        local.tm_mday, config_.hour, config_.minute);
+      candidateEpoch_ = epoch;
+      return;
+    }
+  }
+}
+
+std::int64_t AlarmEngine::eligibleOccurrence(const ClockSample& sample) {
+  if (!validSample(sample) || sample.epochSeconds < 0) return 0;
+  const auto epochMinute = sample.epochSeconds / 60;
+  if (epochMinute != occurrenceSearchMinute_) findOccurrence(epochMinute);
+  return sample.epochSeconds - candidateEpoch_ <= kMissedAlarmGraceSeconds
+             ? candidateKey_ : 0;
+}
 
 bool AlarmEngine::update(const ClockSample& sample) {
-  if (state_ == AlarmState::Snoozed && validSample(sample) &&
-      sample.epochSeconds >= snoozeDeadline_) {
+  if (state_ == AlarmState::Snoozed && hardwareAllowed_ &&
+      sample.monotonicMs >= snoozeDeadlineMs_) {
     state_ = AlarmState::Ringing;
-    snoozeDeadline_ = 0;
+    snoozeDeadlineMs_ = 0;
     return true;
   }
-  if (state_ != AlarmState::Armed || !validSample(sample)) {
+  if (state_ != AlarmState::Armed || !config_.softwareEnabled) {
     return false;
   }
-  if (!config_.softwareEnabled ||
-      (config_.daysMask & weekdayBit(sample.tmWday)) == 0 ||
-      sample.hour != config_.hour || sample.minute != config_.minute) {
-    return false;
-  }
-  const std::int64_t occurrenceKey = makeOccurrenceKey(
-      sample.localYear, sample.localMonth, sample.localDay, config_.hour,
-      config_.minute);
-  if (occurrenceKey == 0 || occurrenceKey == lastHandledOccurrenceKey_) {
+  const std::int64_t occurrenceKey = eligibleOccurrence(sample);
+  // The persisted key is a civil high-water mark. Rolling the clock back
+  // across a later dismissal must not replay an older occurrence.
+  if (occurrenceKey <= lastHandledOccurrenceKey_) {
     return false;
   }
   if (!hardwareAllowed_) {
@@ -563,11 +610,11 @@ bool AlarmEngine::update(const ClockSample& sample) {
 }
 
 bool AlarmEngine::snooze(const ClockSample& sample) {
-  if (state_ != AlarmState::Ringing || !validSample(sample)) {
+  if (state_ != AlarmState::Ringing || !hardwareAllowed_) {
     return false;
   }
-  snoozeDeadline_ = sample.epochSeconds +
-                    static_cast<std::int64_t>(config_.snoozeMinutes) * 60;
+  snoozeDeadlineMs_ = sample.monotonicMs +
+                      static_cast<std::uint64_t>(config_.snoozeMinutes) * 60000;
   state_ = AlarmState::Snoozed;
   return true;
 }
@@ -576,10 +623,11 @@ bool AlarmEngine::stop(const ClockSample&) {
   if (state_ != AlarmState::Ringing && state_ != AlarmState::Snoozed) {
     return false;
   }
-  if (origin_ == AlarmOrigin::Scheduled && activeOccurrenceKey_ != 0) {
+  if (origin_ == AlarmOrigin::Scheduled &&
+      activeOccurrenceKey_ > lastHandledOccurrenceKey_) {
     lastHandledOccurrenceKey_ = activeOccurrenceKey_;
   }
-  snoozeDeadline_ = 0;
+  snoozeDeadlineMs_ = 0;
   activeOccurrenceKey_ = 0;
   origin_ = AlarmOrigin::None;
   state_ = AlarmState::Armed;
@@ -591,7 +639,7 @@ void AlarmEngine::testRing(const ClockSample&) {
     return;
   }
   state_ = AlarmState::Ringing;
-  snoozeDeadline_ = 0;
+  snoozeDeadlineMs_ = 0;
   activeOccurrenceKey_ = 0;
   origin_ = AlarmOrigin::Test;
 }

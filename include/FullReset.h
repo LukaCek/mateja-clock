@@ -11,6 +11,9 @@ extern const char kManifestPath[];    // "/clock/manifest.json"
 extern const char kNtfyConfigPath[];  // "/clock/config/ntfy.json"
 extern const char kAdminConfigPath[]; // "/clock/config/admin.json"
 extern const char kOtaConfigPath[];   // "/clock/config/ota.json"
+extern const char kImmichConfigPath[]; // "/clock/config/immich.json"
+extern const char kImmichSyncPath[];   // "/clock/immich_sync.json"
+extern const char kAlarmAuditPath[];   // "/clock/alarm_audit.json"
 
 // True for "/clock/photos" itself or any path beneath it. A rigid directory
 // prefix check: "/clock/photos.jpg" or "/clock/photos2/keep.jpg" are NOT

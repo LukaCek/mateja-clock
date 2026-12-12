@@ -7,3 +7,5 @@ __pycache__/
 alarm_output/
 include/wifi_credentials.h
 include/ntfy_credentials.h
+include/immich_credentials.h
+include/immich_credentials.h.save

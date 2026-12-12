@@ -11,8 +11,7 @@
 // build; the Arduino RtcLinkService is a thin adapter that feeds bytes and a
 // monotonic millisecond clock in and relays emitted frames out.
 //
-// A signed 64-bit clock value (the caller's millis()) keeps timing portable;
-// the callers on device pass millis() and tests pass synthetic timestamps.
+// The device and tests supply monotonic millisecond timestamps.
 class RtcLinkCore {
  public:
   // Heartbeat / timeout timings (caller clock units).
@@ -60,8 +59,20 @@ class RtcLinkCore {
   // Received physical state.
   bool rtcValid() const { return rtcValid_; }
   std::uint32_t rtcEpoch() const { return rtcEpoch_; }
+  // The raw sample is retained for diagnostics; the estimate drives offline time.
+  std::int64_t estimatedRtcEpoch(std::int64_t nowMs) const;
   bool alarmSwitchKnown() const { return switchKnown_; }
   bool alarmSwitchOn() const { return switchOn_; }
+  // Monotonic switch-observation tracking. Every accepted switch/status frame
+  // advances the sequence, even when the ON/OFF value is unchanged, so callers
+  // can require fresh observations instead of repeatedly reading one value.
+  std::uint32_t switchObservationSequence() const {
+    return switchObservationSequence_;
+  }
+  std::int64_t switchObservationAtMs() const { return switchObservationAtMs_; }
+  bool lastSwitchObservationFromStatus() const {
+    return lastSwitchObservationFromStatus_;
+  }
   bool volumeKnown() const { return volumeKnown_; }
   std::uint8_t volumePercent() const { return volume_; }
 
@@ -102,8 +113,12 @@ class RtcLinkCore {
 
   bool rtcValid_ = false;
   std::uint32_t rtcEpoch_ = 0;
+  std::int64_t rtcSampleAtMs_ = 0;
   bool switchKnown_ = false;
   bool switchOn_ = false;
+  std::uint32_t switchObservationSequence_ = 0;
+  std::int64_t switchObservationAtMs_ = 0;
+  bool lastSwitchObservationFromStatus_ = false;
   bool volumeKnown_ = false;
   std::uint8_t volume_ = 0;
   std::uint32_t snoozePending_ = 0;

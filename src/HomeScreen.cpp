@@ -113,11 +113,11 @@ void HomeScreen::drawOverlay() {
   text_.setForegroundColor(kWarmWhite);
   text_.drawUTF8(12, 204, timeText);
 
-  if (dateText[0] != '\0') {
+  if (!now.valid || dateText[0] != '\0') {
     text_.setFont(u8g2_font_6x12_te);
     text_.setFontMode(1);
     text_.setForegroundColor(kWarmWhite);
-    text_.drawUTF8(12, 229, dateText);
+    text_.drawUTF8(12, 229, now.valid ? dateText : u8"Ura ni nastavljena");
   }
   drawAlarm();
   drawSnoozeIndicator();
@@ -158,18 +158,18 @@ void HomeScreen::refreshAlarm() {
 void HomeScreen::drawAlarm(bool pressed) {
   const home::AlarmStatus status = alarm_.status();
   const bool configured = status.softwareEnabled;
-  const bool hardwareBlocked = configured && !status.hardwareAllowed;
-  // A configured-but-hardware-blocked alarm renders muted; a fully armed
-  // alarm uses the coral accent.
+  const bool blocked = configured &&
+                       (!status.hardwareAllowed || !time_.snapshot().valid);
+  // A configured alarm needs valid time and an open hardware gate to show as armed.
   const uint16_t accent =
-      pressed ? kPressed : (configured && !hardwareBlocked ? kCoral : kMuted);
+      pressed ? kPressed : (configured && !blocked ? kCoral : kMuted);
   if (configured) {
     char alarmTime[6];
     home::formatTime24(status.hour, status.minute, alarmTime,
                        sizeof(alarmTime));
     text_.setFont(u8g2_font_6x12_tf);
     text_.setFontMode(1);
-    text_.setForegroundColor(hardwareBlocked ? kMuted : kWarmWhite);
+    text_.setForegroundColor(blocked ? kMuted : kWarmWhite);
     text_.drawUTF8(243, 229, alarmTime);
   }
 

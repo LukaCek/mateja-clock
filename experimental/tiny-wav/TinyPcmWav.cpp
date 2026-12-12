@@ -1,0 +1,211 @@
+#include "TinyPcmWav.h"
+
+#include <string.h>
+
+namespace tinywav {
+namespace {
+constexpr uint32_t kExpectedRate = 22050;
+constexpr uint32_t kHeaderBytes = 12;
+constexpr uint32_t kMaxChunks = 256;
+
+uint16_t le16(const uint8_t* p) {
+  return static_cast<uint16_t>(p[0]) |
+         (static_cast<uint16_t>(p[1]) << 8);
+}
+uint32_t le32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) |
+         (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) |
+         (static_cast<uint32_t>(p[3]) << 24);
+}
+bool readExactly(Reader& reader, uint8_t* output, size_t count) {
+  size_t total = 0;
+  while (total < count) {
+    const size_t n = reader.read(output + total, count - total);
+    if (n == 0 || n > count - total) return false;
+    total += n;
+  }
+  return true;
+}
+}  // namespace
+
+bool inspect(Reader& reader, Header& result, Error& error) {
+  result = Header{};
+  error = Error::None;
+  const uint32_t fileBytes = reader.size();
+  uint8_t riff[kHeaderBytes];
+  if (fileBytes < kHeaderBytes || !reader.seek(0) ||
+      !readExactly(reader, riff, sizeof(riff))) {
+    error = Error::InvalidRiff;
+    return false;
+  }
+  if (memcmp(riff, "RIFF", 4) != 0 || memcmp(riff + 8, "WAVE", 4) != 0) {
+    error = Error::InvalidRiff;
+    return false;
+  }
+  const uint32_t riffSize = le32(riff + 4);
+  // RIFF length includes the four-byte WAVE identifier.
+  if (riffSize < 4 || static_cast<uint64_t>(riffSize) + 8ULL > fileBytes) {
+    error = Error::InvalidRiff;
+    return false;
+  }
+  const uint32_t end = riffSize + 8;
+  bool formatSeen = false;
+  bool dataSeen = false;
+  uint32_t offset = kHeaderBytes;
+  for (uint32_t n = 0; n < kMaxChunks && offset < end; ++n) {
+    if (end - offset < 8 || !reader.seek(offset)) {
+      error = Error::InvalidChunk;
+      return false;
+    }
+    uint8_t ch[8];
+    if (!readExactly(reader, ch, sizeof(ch))) {
+      error = Error::Io;
+      return false;
+    }
+    const uint32_t length = le32(ch + 4);
+    const uint64_t payload = static_cast<uint64_t>(offset) + 8ULL;
+    const uint64_t next = payload + length + (length & 1U);
+    if (next > end || next > fileBytes) {
+      error = Error::InvalidChunk;
+      return false;
+    }
+    if (!formatSeen && memcmp(ch, "fmt ", 4) == 0) {
+      if (length < 16) {
+        error = Error::InvalidFormat;
+        return false;
+      }
+      uint8_t fmt[16];
+      if (!readExactly(reader, fmt, sizeof(fmt))) {
+        error = Error::Io;
+        return false;
+      }
+      const uint16_t encoding = le16(fmt);
+      const uint16_t channels = le16(fmt + 2);
+      const uint32_t rate = le32(fmt + 4);
+      const uint32_t byteRate = le32(fmt + 8);
+      const uint16_t align = le16(fmt + 12);
+      const uint16_t bits = le16(fmt + 14);
+      if (encoding != 1 || channels != 1 || rate != kExpectedRate ||
+          byteRate != kExpectedRate * 2 || align != 2 || bits != 16) {
+        error = Error::UnsupportedPcm;
+        return false;
+      }
+      formatSeen = true;
+      result.sampleRate = rate;
+    } else if (!dataSeen && memcmp(ch, "data", 4) == 0) {
+      if (length == 0 || (length & 1U) != 0) {
+        error = Error::InvalidFormat;
+        return false;
+      }
+      dataSeen = true;
+      result.dataOffset = static_cast<uint32_t>(payload);
+      result.dataBytes = length;
+    }
+    offset = static_cast<uint32_t>(next);
+  }
+  if (offset != end) {
+    error = Error::InvalidChunk;
+    return false;
+  }
+  if (!formatSeen || !dataSeen) {
+    error = Error::InvalidFormat;
+    return false;
+  }
+  return true;
+}
+
+uint16_t Player::toDacSample(int16_t sample, uint8_t volumePercent) {
+  return toDacSampleRatio(sample, volumePercent, 100);
+}
+
+uint16_t Player::toDacSampleRatio(int16_t sample, uint16_t numerator,
+                                 uint16_t denominator) {
+  if (!denominator) return 0x8000;
+  if (numerator > denominator) numerator = denominator;
+  const int32_t scaled = static_cast<int32_t>(sample) * numerator / denominator;
+  // Offset BEFORE quantizing: signed division by 256 would round negative
+  // samples towards zero and introduce a one-DAC-step bias around silence.
+  return static_cast<uint16_t>((scaled + 32768) & 0xFF00);
+}
+
+bool Player::start(Reader& reader, Sink& sink, uint8_t volumePercent) {
+  stop();
+  error_ = Error::None;
+  if (!inspect(reader, header_, error_)) return false;
+  if (!reader.seek(header_.dataOffset)) {
+    error_ = Error::Io;
+    return false;
+  }
+  if (!sink.begin(header_.sampleRate)) {
+    sink.end();
+    error_ = Error::SinkStart;
+    return false;
+  }
+  reader_ = &reader;
+  sink_ = &sink;
+  bytesRemaining_ = header_.dataBytes;
+  setVolume(volumePercent);
+  playing_ = true;
+  return true;
+}
+
+void Player::setVolume(uint8_t volumePercent) {
+  setGain(volumePercent, 100);
+}
+
+void Player::setGain(uint16_t numerator, uint16_t denominator) {
+  gainDenominator_ = denominator ? denominator : 1;
+  gainNumerator_ = !denominator ? 0 :
+      numerator > denominator ? denominator : numerator;
+}
+
+bool Player::fail(Error code) {
+  stop();
+  error_ = code;
+  return false;
+}
+
+bool Player::loadNext() {
+  if (bytesRemaining_ == 0) {
+    // Loop only the PCM payload; don't feed RIFF headers into DAC.
+    if (!reader_->seek(header_.dataOffset)) return fail(Error::Io);
+    bytesRemaining_ = header_.dataBytes;
+  }
+  const size_t request = bytesRemaining_ < sizeof(pcm_)
+                             ? static_cast<size_t>(bytesRemaining_)
+                             : sizeof(pcm_);
+  if (!readExactly(*reader_, pcm_, request)) return fail(Error::Io);
+  bytesRemaining_ -= static_cast<uint32_t>(request);
+  pending_ = request / 2;
+  submitted_ = 0;
+  for (size_t i = 0; i < pending_; ++i) {
+    dac_[i] = toDacSampleRatio(static_cast<int16_t>(
+        static_cast<uint16_t>(pcm_[2 * i]) |
+        (static_cast<uint16_t>(pcm_[2 * i + 1]) << 8)),
+        gainNumerator_, gainDenominator_);
+  }
+  return true;
+}
+
+bool Player::pump() {
+  if (!playing_) return false;
+  if (submitted_ == pending_ && !loadNext()) return false;
+  const size_t needed = pending_ - submitted_;
+  const size_t wrote = sink_->write(dac_ + submitted_, needed);
+  if (wrote > needed || !sink_->healthy()) return fail(Error::SinkWrite);
+  submitted_ += wrote;
+  return true;
+}
+
+void Player::stop() {
+  if (sink_) sink_->end();
+  reader_ = nullptr;
+  sink_ = nullptr;
+  playing_ = false;
+  bytesRemaining_ = 0;
+  pending_ = 0;
+  submitted_ = 0;
+  header_ = Header{};
+}
+}  // namespace tinywav

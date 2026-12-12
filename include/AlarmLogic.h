@@ -42,8 +42,8 @@ struct ClockSample {
   ClockSample();
   ClockSample(bool validValue, std::int64_t epochSecondsValue,
               int localYearValue, int localYdayValue, int tmWdayValue,
-              int localMonthValue, int localDayValue, int hourValue,
-              int minuteValue);
+                            int localMonthValue, int localDayValue, int hourValue,
+              int minuteValue, std::uint64_t monotonicMsValue = 0);
 
   bool valid;
   std::int64_t epochSeconds;
@@ -54,7 +54,10 @@ struct ClockSample {
   int localDay;
   int hour;
   int minute;
+  std::uint64_t monotonicMs;
 };
+
+constexpr std::int64_t kMissedAlarmGraceSeconds = 600;
 
 int nextEligibleDaysOffset(int tmWday, std::uint8_t daysMask);
 std::int64_t makeOccurrenceKey(int localYear, int localMonth, int localDay,
@@ -67,6 +70,8 @@ class AlarmEngine {
 
   const AlarmConfig& config() const;
   bool setConfig(const AlarmConfig& config);
+  void suppressOverdueConfigChange(const AlarmConfig& previous,
+                                  const ClockSample& sample);
   bool hardwareAllowed() const;
   void setHardwareAllowed(bool allowed);
   AlarmState state() const;
@@ -74,7 +79,8 @@ class AlarmEngine {
   std::int64_t activeOccurrenceKey() const;
   std::int64_t lastHandledOccurrenceKey() const;
   void restoreLastHandledOccurrenceKey(std::int64_t occurrenceKey);
-  std::int64_t snoozeDeadline() const;
+  std::uint64_t snoozeDeadlineMs() const;
+  std::int64_t eligibleOccurrence(const ClockSample& sample);
 
   bool update(const ClockSample& sample);
   bool snooze(const ClockSample& sample);
@@ -82,13 +88,17 @@ class AlarmEngine {
   void testRing(const ClockSample& sample);
 
  private:
+  void findOccurrence(std::int64_t epochMinute);
   AlarmConfig config_;
   bool hardwareAllowed_;
   AlarmState state_;
   AlarmOrigin origin_;
   std::int64_t activeOccurrenceKey_;
   std::int64_t lastHandledOccurrenceKey_;
-  std::int64_t snoozeDeadline_;
+  std::uint64_t snoozeDeadlineMs_ = 0;
+  std::int64_t occurrenceSearchMinute_ = -1;
+  std::int64_t candidateKey_ = 0;
+  std::int64_t candidateEpoch_ = 0;
 };
 
 enum class AlarmSerialCommandType {

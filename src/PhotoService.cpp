@@ -4,15 +4,23 @@
 #include <SD.h>
 #include <TJpg_Decoder.h>
 
+#include <cstring>
+
 #include "hardware_pins.h"
 #include "HomeLogic.h"
+#include "SdArbiter.h"
 
 namespace {
 
 constexpr char kManifestPath[] = "/clock/manifest.json";
+#if defined(MATEJA_SD_DIAGNOSTIC_FREQUENCY)
+constexpr uint32_t kSdFrequency = MATEJA_SD_DIAGNOSTIC_FREQUENCY;
+#else
 constexpr uint32_t kSdFrequency = 10000000;
+#endif
 constexpr uint16_t kExpectedWidth = 320;
 constexpr uint16_t kExpectedHeight = 240;
+constexpr uint32_t kSdWaitMs = 25;
 
 bool insideRoundedRect(int16_t px, int16_t py, int16_t x, int16_t y,
                        int16_t width, int16_t height, int16_t radius) {
@@ -43,29 +51,80 @@ PhotoService* PhotoService::activeInstance_ = nullptr;
 PhotoService::PhotoService(Adafruit_SPITFT& display, SPIClass& sdSpi)
     : display_(display), sdSpi_(sdSpi) {}
 
-PhotoService::StartResult PhotoService::begin() {
+PhotoService::StartResult PhotoService::begin(bool (*recoverStorage)()) {
   sdSpi_.begin(pins::kSdClock, pins::kSdMiso, pins::kSdMosi,
                pins::kSdChipSelect);
   if (!SD.begin(pins::kSdChipSelect, sdSpi_, kSdFrequency)) {
     Serial.println("[PHOTO] SD mount failed");
     return StartResult::kSdUnavailable;
   }
-  Serial.printf("[PHOTO] SD mounted card_mb=%llu\n",
-                SD.cardSize() / (1024ULL * 1024ULL));
+  // Arduino-ESP32's legacy SD driver persists this requested frequency and
+  // creates every runtime SPI transaction with it. There is no public API for
+  // the post-divider hardware clock, so report the exact request explicitly.
+  Serial.printf("[PHOTO] SD mounted card_mb=%llu spi_request_hz=%lu\n",
+                SD.cardSize() / (1024ULL * 1024ULL),
+                static_cast<unsigned long>(kSdFrequency));
+
+  if (recoverStorage != nullptr && !recoverStorage()) {
+    Serial.println("[PHOTO] sync recovery failed");
+  }
 
   if (!loadManifest(kManifestPath, true)) {
     return StartResult::kInvalidManifest;
   }
 
-  activeInstance_ = this;
-  TJpgDec.setJpgScale(1);
-  TJpgDec.setSwapBytes(false);
-  TJpgDec.setCallback(jpegBlock);
+  restoreJpegRenderer();
   recordHeap();
   return StartResult::kReady;
 }
 
+bool PhotoService::reloadManifest() {
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+
+  const uint16_t oldCount = photoCount_;
+  const uint16_t oldIndex = currentIndex_;
+  if (!loadManifest(kManifestPath, false)) return false;
+
+  StaticJsonDocument<64> filter;
+  filter["count"] = true;
+  StaticJsonDocument<64> manifest;
+  File file = SD.open(kManifestPath, FILE_READ);
+  if (!file || deserializeJson(manifest, file,
+                               DeserializationOption::Filter(filter))) {
+    if (file) file.close();
+    return false;
+  }
+  file.close();
+  const uint32_t count = manifest["count"] | 0U;
+  if (count == 0 || count > 9999) return false;
+  photoCount_ = static_cast<uint16_t>(count);
+  if (oldIndex == kNoPhoto) {
+    currentIndex_ = kNoPhoto;
+  } else {
+    currentIndex_ = min<uint16_t>(oldIndex, photoCount_ - 1);
+  }
+  restoreJpegRenderer();
+  if (!renderCurrent()) {
+    photoCount_ = oldCount;
+    currentIndex_ = oldIndex;
+    restoreJpegRenderer();
+    return false;
+  }
+  return true;
+}
+
+void PhotoService::restoreJpegRenderer() {
+  activeInstance_ = this;
+  TJpgDec.setJpgScale(1);
+  TJpgDec.setSwapBytes(false);
+  TJpgDec.setCallback(jpegBlock);
+}
+
 bool PhotoService::loadManifest(const char* path, bool apply) {
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+
   File file = SD.open(path, FILE_READ);
   if (!file) {
     Serial.printf("[PHOTO] manifest open failed path=%s\n", path);
@@ -169,6 +228,9 @@ bool PhotoService::jpegBlock(int16_t x, int16_t y, uint16_t width,
 }
 
 bool PhotoService::renderIndex(uint16_t index) {
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+
   char path[48];
   snprintf(path, sizeof(path), "/clock/photos/photo_%04u.jpg", index + 1);
 
@@ -221,7 +283,70 @@ bool PhotoService::renderIndex(uint16_t index) {
   return true;
 }
 
+bool PhotoService::renderTemporaryJpeg(const char* path) {
+  if (path == nullptr || path[0] == '\0') return false;
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  if (!SD.exists(path) ||
+      TJpgDec.getFsJpgSize(&width, &height, path, SD) != JDR_OK ||
+      width != kExpectedWidth || height != kExpectedHeight) {
+    Serial.printf("[PHOTO_TEST] render rejected path=%s size=%ux%u\n", path,
+                  width, height);
+    return false;
+  }
+  const uint32_t startedAt = millis();
+  display_.startWrite();
+  const JRESULT result = TJpgDec.drawFsJpg(0, 0, path, SD);
+  display_.endWrite();
+  recordHeap();
+  Serial.printf("[PHOTO_TEST] render path=%s result=%u render_ms=%u heap=%u\n",
+                path, static_cast<unsigned>(result), millis() - startedAt,
+                ESP.getFreeHeap());
+  return result == JDR_OK;
+}
+
+bool PhotoService::renderAssetId(const char* assetId) {
+  if (!assetId || !assetId[0]) return false;
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+  File state = SD.open("/clock/immich_sync.json", FILE_READ);
+  if (!state) return false;
+  StaticJsonDocument<256> doc;
+  if (deserializeJson(doc, state)) { state.close(); return false; }
+  while (state.available()) {
+    doc.clear();
+    if (deserializeJson(doc, state) || !doc["id"].is<const char*>() ||
+        !doc["filename"].is<const char*>()) {
+      state.close();
+      return false;
+    }
+    if (std::strcmp(doc["id"].as<const char*>(), assetId) == 0) {
+      char path[96];
+      std::snprintf(path, sizeof(path), "/clock/photos/%s",
+                    doc["filename"].as<const char*>());
+      state.close();
+      uint16_t width = 0;
+      uint16_t height = 0;
+      if (TJpgDec.getFsJpgSize(&width, &height, path, SD) != JDR_OK ||
+          width != kExpectedWidth || height != kExpectedHeight) return false;
+      const uint32_t startedAt = millis();
+      display_.startWrite();
+      const JRESULT result = TJpgDec.drawFsJpg(0, 0, path, SD);
+      display_.endWrite();
+      stats_.lastRenderMs = millis() - startedAt;
+      return result == JDR_OK;
+    }
+  }
+  state.close();
+  return false;
+}
+
 bool PhotoService::renderFrom(uint16_t firstIndex, int8_t direction) {
+  SdArbiter::Guard sd(kSdWaitMs);
+  if (!sd) return false;
+
   if (photoCount_ == 0) {
     return false;
   }

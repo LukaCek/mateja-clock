@@ -63,8 +63,9 @@ class RingingScreen {
   RingingScreen(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text);
 
   void draw(bool timeValid, int currentHour, int currentMinute,
-            uint8_t snoozeMinutes, bool photoAvailable);
-  void refreshCurrentTime(bool timeValid, int currentHour, int currentMinute);
+            uint8_t snoozeMinutes, void (*serviceAudio)());
+  void refreshCurrentTime(bool timeValid, int currentHour, int currentMinute,
+                          bool redraw = false);
   Action handleTap(int16_t x, int16_t y) const;
 
   static AlarmScreenRect snoozeTarget();
