@@ -148,6 +148,8 @@ class PhotoProcessingWorker {
 
   bool begin();
   bool begin(const StartOptions& options);
+  using Fetch = bool (*)(void*);
+  bool submitFetch(Fetch fetch, void* context, uint32_t& token);
   bool submit(const char* inputPath, const char* outputPath,
               const char* rasterPath, uint32_t& token,
               DevelopmentStage stage = DevelopmentStage::kComplete);
@@ -179,6 +181,8 @@ class PhotoProcessingWorker {
 
  private:
   struct Job {
+    Fetch fetch = nullptr;
+    void* context = nullptr;
     uint32_t token;
     uint32_t submittedMs;
     char inputPath[kPathCapacity];
@@ -187,6 +191,7 @@ class PhotoProcessingWorker {
     DevelopmentStage stage = DevelopmentStage::kComplete;
   };
 
+  bool enqueue(Job& job, uint32_t& token);
   static void taskEntry(void* argument);
   void taskLoop();
   Result process(const Job& job);

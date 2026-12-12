@@ -190,20 +190,26 @@ bool copyFileChunked(const char* source, const char* destination) {
 }
 
 bool saveHttpBody(HTTPClient& http, WiFiClient* stream, const char* path,
-                  uint32_t maximumBytes) {
+                  uint32_t maximumBytes, PhotoProcessingWorker& worker) {
   const int length = http.getSize();
   const bool knownLength = length >= 0;
   if (stream == nullptr || (knownLength && length == 0) ||
       (knownLength && static_cast<uint32_t>(length) > maximumBytes)) {
     return false;
   }
-  SD.remove(path);
-  File output = SD.open(path, FILE_WRITE);
+  File output;
+  {
+    SdArbiter::Guard sd(kWorkerSdRetryMs);
+    if (!sd) return false;
+    SD.remove(path);
+    output = SD.open(path, FILE_WRITE);
+  }
   if (!output) return false;
   uint32_t received = 0;
   uint32_t lastData = millis();
   uint8_t buffer[kNetworkSlice];
   while (!knownLength || received < static_cast<uint32_t>(length)) {
+    if (worker.cancelRequested()) break;
     const int available = stream->available();
     if (available <= 0) {
       if (!stream->connected()) break;
@@ -219,11 +225,16 @@ bool saveHttpBody(HTTPClient& http, WiFiClient* stream, const char* path,
                                       remaining);
     const int count = stream->read(buffer, amount);
     if (count <= 0) continue;
-    if (output.write(buffer, count) != static_cast<size_t>(count)) break;
+    {
+      SdArbiter::Guard sd(kWorkerSdRetryMs);
+      if (!sd || output.write(buffer, count) != static_cast<size_t>(count)) break;
+    }
     received += static_cast<uint32_t>(count);
     lastData = millis();
     delay(1);
   }
+  SdArbiter::Guard sd(kWorkerSdRetryMs);
+  if (!sd) return false;
   output.close();
   const bool complete = knownLength
       ? received == static_cast<uint32_t>(length)
@@ -715,9 +726,7 @@ void ImmichSyncService::begin(bool sdMounted) {
   hooks.afterAccess = workerAfterSd;
   hooks.context = &processingWorker_;
   processingWorker_.setSdHooks(hooks);
-  // Create the persistent worker lazily after the first source download has
-  // closed TLS. Its 12 KiB stack otherwise fragments the heap needed by the
-  // initial Immich handshake. Once created, the task remains alive.
+  // Network fetch and JPEG conversion use separate turns of the same worker.
 
   #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
   maintenanceIsolation_ = true;
@@ -1058,6 +1067,7 @@ bool ImmichSyncService::openGet(const char* path, const char* expectedType) {
   closeHttp();
   if (!tls_.acquire()) return false;
   tls_->setCACert(kMATEJA_NTFY_CA_CERT);
+  tls_->setHandshakeTimeout(5);
   http_.setReuse(false);
   http_.useHTTP10(true);
   http_.setConnectTimeout(5000);
@@ -1090,6 +1100,7 @@ bool ImmichSyncService::postJson(const char* path, const char* body) {
   closeHttp();
   if (!tls_.acquire()) return false;
   tls_->setCACert(kMATEJA_NTFY_CA_CERT);
+  tls_->setHandshakeTimeout(5);
   http_.setReuse(false);
   http_.useHTTP10(true);
   http_.setConnectTimeout(5000);
@@ -1127,24 +1138,26 @@ bool ImmichSyncService::fetchAlbum() {
       const char* id = album["id"];
       if (std::strlen(id) >= sizeof(albumId_)) return false;
       std::strcpy(albumId_, id);
-      remoteCount_ = album["assetCount"].as<uint16_t>();
+      fetchedCount_ = album["assetCount"].as<uint16_t>();
       ++matches;
     }
   }
-  return matches == 1 && remoteCount_ >= 2;
+  return matches == 1 && fetchedCount_ >= 2;
 }
 
 bool ImmichSyncService::fetchEditDigest(const char* assetId, char digest[65]) {
   char path[96];
   std::snprintf(path, sizeof(path), "/api/assets/%s/edits", assetId);
   if (!openGet(path)) return false;
-  const bool saved = saveHttpBody(http_, stream_, kJsonResponsePath, 16384);
+  const bool saved = saveHttpBody(http_, stream_, kJsonResponsePath, 16384, processingWorker_);
   closeHttp();
   if (!saved) {
     Serial.println("[PHOTO_SYNC] edits body failed");
     return false;
   }
-  StaticJsonDocument<4096> doc;
+  DynamicJsonDocument doc(4096);
+  SdArbiter::Guard sd(kWorkerSdRetryMs);
+  if (!sd) return false;
   File response = SD.open(kJsonResponsePath, FILE_READ);
   const DeserializationError error = response
       ? deserializeJson(doc, response)
@@ -1206,7 +1219,7 @@ bool ImmichSyncService::fetchEditDigest(const char* assetId, char digest[65]) {
 
 bool ImmichSyncService::fetchMetadataPage() {
   const auto reject = [this](const char* reason) {
-    std::snprintf(lastError_, sizeof(lastError_), "%s", reason);
+    std::snprintf(fetchError_, sizeof(fetchError_), "%s", reason);
     return false;
   };
   char body[128];
@@ -1214,7 +1227,7 @@ bool ImmichSyncService::fetchMetadataPage() {
                 "{\"albumIds\":[\"%s\"],\"page\":%u,\"size\":5}",
                 albumId_, static_cast<unsigned>(page_));
   if (!postJson("/api/search/metadata", body)) return reject("metadata_http");
-  const bool saved = saveHttpBody(http_, stream_, kJsonResponsePath, 32768);
+  const bool saved = saveHttpBody(http_, stream_, kJsonResponsePath, 32768, processingWorker_);
   closeHttp();
   if (!saved) return reject("metadata_body");
   struct PageAsset {
@@ -1229,6 +1242,8 @@ bool ImmichSyncService::fetchMetadataPage() {
     // Release this document before any /edits TLS handshake. Keeping it alive
     // fragmented enough heap to make mbedTLS allocation fail on the ESP32.
     DynamicJsonDocument doc(12288);
+    SdArbiter::Guard sd(kWorkerSdRetryMs);
+    if (!sd) return reject("metadata_busy");
     File response = SD.open(kJsonResponsePath, FILE_READ);
     const DeserializationError error = response
         ? deserializeJson(doc, response)
@@ -1291,8 +1306,15 @@ bool ImmichSyncService::fetchMetadataPage() {
     }
   }
   for (size_t itemIndex = 0; itemIndex < itemCount; ++itemIndex) {
+    if (processingWorker_.cancelRequested()) return false;
     const PageAsset& asset = pageAssets[itemIndex];
     const char* id = asset.id;
+    char editDigest[65] = {0};
+    if (asset.edited && !fetchEditDigest(id, editDigest)) {
+      return reject("metadata_edits");
+    }
+    SdArbiter::Guard sd(kWorkerSdRetryMs);
+    if (!sd) return reject("metadata_busy");
     File duplicate = SD.open(kRemotePath, FILE_READ);
     char line[256];
     while (duplicate && readLine(duplicate, line, sizeof(line))) {
@@ -1302,10 +1324,6 @@ bool ImmichSyncService::fetchMetadataPage() {
       }
     }
     if (duplicate) duplicate.close();
-    char editDigest[65] = {0};
-    if (asset.edited && !fetchEditDigest(id, editDigest)) {
-      return reject("metadata_edits");
-    }
     char version[65];
     if (!digestAsset(asset.updatedAt, asset.checksum,
                      asset.edited, editDigest, version)) {
@@ -1353,23 +1371,28 @@ bool ImmichSyncService::prepareStage() {
         "[PHOTO_SYNC] pipeline migration local=%u target=%u: full rebuild staged\n",
         localPipelineVersion, kPhotoPipelineVersion);
   }
-  uint16_t remoteRecords = 0;
-  File remote = SD.open(kRemotePath, FILE_READ);
+  compared_ = 0;
+  comparison_ = SD.open(kRemotePath, FILE_READ);
+  return bool(comparison_);
+}
+
+// Each lookup scans the local manifest. Return to the scheduler between IDs.
+bool ImmichSyncService::compareNextRecord() {
   char line[256];
-  while (remote && readLine(remote, line, sizeof(line))) {
+  if (readLine(comparison_, line, sizeof(line))) {
     Record item, local;
-    if (!parseRecord(line, item, false)) { remote.close(); return false; }
-    ++remoteRecords;
+    if (!parseRecord(line, item, false)) return false;
+    ++compared_;
     const bool known = findStateRecord(item.id, local);
     if (!known && transactionNewCount_ < immichsync::kMaxAssets &&
         std::strlen(item.id) < immichsync::kMaxAssetIdBytes) {
       if (!transactionNewIds_.put(transactionNewCount_, item.id)) {
-        remote.close(); std::strcpy(lastError_, "new_ids_capacity"); return false;
+        std::strcpy(lastError_, "new_ids_capacity"); return false;
       }
       ++transactionNewCount_;
     }
     const bool fileOk = known && activeRecordFileValid(local.filename);
-    if (pipelineMigration || !known ||
+    if (pipelineMigration_ || !known ||
         std::strcmp(item.version, local.version) != 0 || !fileOk) {
       ++changed_;
       Serial.printf(
@@ -1378,12 +1401,13 @@ bool ImmichSyncService::prepareStage() {
           item.id, item.version, known ? local.version : "-",
           known ? "yes" : "no", fileOk ? "ok" : "bad");
     }
+    return true;
   }
-  if (remote) remote.close();
-  if (remoteRecords != remoteCount_ || remoteRecords != accumulated_) {
+  comparison_.close();
+  if (compared_ != remoteCount_ || compared_ != accumulated_) {
     Serial.printf(
         "[PHOTO_SYNC] remote_record_count file=%u accumulated=%u expected=%u\n",
-        remoteRecords, accumulated_, remoteCount_);
+        compared_, accumulated_, remoteCount_);
     std::strcpy(lastError_, "remote_record_count");
     return false;
   }
@@ -1395,7 +1419,7 @@ bool ImmichSyncService::prepareStage() {
     state.close();
   }
   if (localCount_ > remoteCount_) changed_ += localCount_ - remoteCount_;
-  if (!pipelineMigration && changed_ == 0 && localCount_ == remoteCount_) {
+  if (!pipelineMigration_ && changed_ == 0 && localCount_ == remoteCount_) {
     completeNoChange();
     return true;
   }
@@ -1468,11 +1492,10 @@ bool ImmichSyncService::beginNextRecord() {
     return true;
   }
 
-  char path[112];
-  std::snprintf(path, sizeof(path),
-                "/api/assets/%s/thumbnail?size=preview&edited=true", currentId_);
-  Serial.printf("[PHOTO_SYNC] downloading asset=%.8s\n", currentId_);
-  if (!openGet(path, "image/jpeg")) return false;
+  return startFetch();
+}
+
+bool ImmichSyncService::startDownload() {
   const int length = http_.getSize();
   if (length <= 0 || static_cast<uint32_t>(length) > kMaxRenditionBytes) {
     closeHttp(); return false;
@@ -1631,7 +1654,8 @@ bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
     workerResultAvailable_ = true;
     processingResultPending_ = true;
     lastProcessingMs_ = result.durationMs;
-    workerStackMinimumBytes_ = result.stackHighWaterBytes;
+    if (!workerStackMinimumBytes_ || result.stackHighWaterBytes < workerStackMinimumBytes_)
+      workerStackMinimumBytes_ = result.stackHighWaterBytes;
   }
 
   // takeResult transitions the worker to idle. Only then may the main task
@@ -1859,6 +1883,7 @@ void ImmichSyncService::fail(const char* error) {
     return;
   }
   closeHttp();
+  if (comparison_) comparison_.close();
   if (downloadFile_) downloadFile_.close();
   delete validator_;
   validator_ = nullptr;
@@ -1897,6 +1922,56 @@ void ImmichSyncService::deferActive(const char* reason) {
   requestPending_ = true;
 }
 
+// The job/result queues transfer exclusive use of http_, tls_, stream_ and
+// page scratch. Main retains phase, visible counts, errors and generation state.
+bool ImmichSyncService::startFetch() {
+  if (processingWorker_.running() || !processingWorker_.begin()) return false;
+  auto fetch = [](void* context) {
+    auto& sync = *static_cast<ImmichSyncService*>(context);
+    if (sync.phase_ == Phase::kAlbum) return sync.fetchAlbum();
+    if (sync.phase_ == Phase::kMetadata) return sync.fetchMetadataPage();
+    char path[112];
+    std::snprintf(path, sizeof(path),
+                  "/api/assets/%s/thumbnail?size=preview&edited=true", sync.currentId_);
+    return sync.openGet(path, "image/jpeg");
+  };
+  if (!processingWorker_.submitFetch(fetch, this, processingJobToken_)) return false;
+  lastSubmittedWorkerToken_ = processingJobToken_;
+  processingCancelPending_ = false;
+  fetching_ = true;
+  return true;
+}
+
+void ImmichSyncService::finishFetch() {
+  if (processingWorker_.running()) return;
+  PhotoProcessingWorker::Result result;
+  if (!processingWorker_.takeResult(result)) return;
+  const bool ok = result.token == processingJobToken_ &&
+                  result.state == PhotoProcessingWorker::State::kComplete;
+  processingJobToken_ = 0;
+  fetching_ = false;
+  if (!workerStackMinimumBytes_ || result.stackHighWaterBytes < workerStackMinimumBytes_)
+    workerStackMinimumBytes_ = result.stackHighWaterBytes;
+  if (processingCancelPending_) {
+    processingCancelPending_ = false;
+    if (!std::strcmp(processingCancelReason_, "reset_abort")) fail("reset_abort");
+    else deferActive(processingCancelReason_);
+    return;
+  }
+  if (phase_ == Phase::kAlbum) {
+    if (!ok) { fail("album_failed"); return; }
+    remoteCount_ = fetchedCount_;
+    SD.remove(kRemotePath);
+    page_ = 1; accumulated_ = 0; terminalPage_ = false;
+    phase_ = Phase::kMetadata;
+  } else if (phase_ == Phase::kMetadata) {
+    if (!ok) fail(fetchError_);
+    else if (terminalPage_) phase_ = Phase::kPrepare;
+  } else if (!ok || !startDownload()) {
+    fail("record_failed");
+  }
+}
+
 void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) {
   const char* unsafeReason = conditions.abortNow ? "unsafe_abort"
       : otaExclusive ? "ota_priority"
@@ -1904,6 +1979,10 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
       : nullptr;
   if (processingActive() && unsafeReason != nullptr) {
     requestProcessingCancel(unsafeReason);
+  }
+  if (fetching_) {
+    finishFetch();
+    return;
   }
   if (diagnosticCancelArmed_ && workerSelfTestActive_ &&
       workerState() == diagnosticCancelPhase_) {
@@ -2140,24 +2219,16 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
     if (!processDownloaded(conditions)) fail("process_failed");
     return;
   }
-  if (phase_ == Phase::kAlbum) {
-    if (!fetchAlbum()) { fail("album_failed"); return; }
-    SD.remove(kRemotePath);
-    page_ = 1; accumulated_ = 0; terminalPage_ = false;
-    phase_ = Phase::kMetadata;
-    return;
-  }
-  if (phase_ == Phase::kMetadata) {
-    if (!fetchMetadataPage()) {
-      char reason[sizeof(lastError_)];
-      std::snprintf(reason, sizeof(reason), "%s", lastError_);
-      fail(reason);
-      return;
-    }
-    if (terminalPage_) phase_ = Phase::kPrepare;
+  if (phase_ == Phase::kAlbum || phase_ == Phase::kMetadata) {
+    if (!startFetch()) fail("fetch_start_failed");
     return;
   }
   if (phase_ == Phase::kPrepare) {
+    if (comparison_) {
+      if (!compareNextRecord()) fail("compare_failed");
+      if (!comparison_) pipelineMigration_ = false;
+      return;
+    }
     if (recordIndex_ == 0 && accumulated_ != 0 &&
         (changed_ == 0 || pipelineMigration_)) {
       // A complete exact-name album with at least two validated assets is an
@@ -2168,12 +2239,6 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
         char reason[sizeof(lastError_)];
         std::snprintf(reason, sizeof(reason), "%s", lastError_);
         fail(std::strcmp(reason, "none") == 0 ? "prepare_failed" : reason);
-      } else {
-        // prepareStage() has consumed the migration condition and constructed
-        // the new staging manifest/state. Do not re-enter it on the next main
-        // loop tick; advance through records while retaining all per-record
-        // validation and the final activation validation.
-        pipelineMigration_ = false;
       }
       return;
     }

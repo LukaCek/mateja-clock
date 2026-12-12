@@ -598,6 +598,22 @@ bool PhotoProcessingWorker::submit(const char* inputPath, const char* outputPath
   }
 
   Job job{};
+  std::strcpy(job.inputPath, inputPath);
+  std::strcpy(job.outputPath, outputPath);
+  std::strcpy(job.rasterPath, rasterPath);
+  job.stage = stage;
+  return enqueue(job, token);
+}
+
+bool PhotoProcessingWorker::submitFetch(Fetch fetch, void* context, uint32_t& token) {
+  if (!fetch || !running()) return false;
+  Job job{};
+  job.fetch = fetch;
+  job.context = context;
+  return enqueue(job, token);
+}
+
+bool PhotoProcessingWorker::enqueue(Job& job, uint32_t& token) {
   portENTER_CRITICAL(&lock_);
   if (state_ != State::kIdle) {
     portEXIT_CRITICAL(&lock_);
@@ -614,10 +630,6 @@ bool PhotoProcessingWorker::submit(const char* inputPath, const char* outputPath
   progress_.token = job.token;
   state_ = State::kQueued;
   portEXIT_CRITICAL(&lock_);
-  std::strcpy(job.inputPath, inputPath);
-  std::strcpy(job.outputPath, outputPath);
-  std::strcpy(job.rasterPath, rasterPath);
-  job.stage = stage;
   if (xQueueSend(jobQueue_, &job, 0) != pdTRUE) {
     portENTER_CRITICAL(&lock_);
     state_ = State::kIdle;
@@ -739,7 +751,16 @@ void PhotoProcessingWorker::taskLoop() {
   for (;;) {
     Job job;
     if (xQueueReceive(jobQueue_, &job, portMAX_DELAY) != pdTRUE) continue;
-    Result result = process(job);
+    Result result{};
+    if (job.fetch) {
+      result.token = job.token;
+      const bool ok = !cancelRequested() && job.fetch(job.context);
+      result.state = cancelRequested() ? State::kCancelled :
+                     ok ? State::kComplete : State::kError;
+      result.stackHighWaterBytes = uxTaskGetStackHighWaterMark(nullptr);
+    } else {
+      result = process(job);
+    }
     setState(result.state);
     xQueueOverwrite(resultQueue_, &result);
     // Per-job lifecycle: the task is torn down as soon as its result is

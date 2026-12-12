@@ -120,10 +120,19 @@ class ImmichSyncService {
   };
 
   bool loadConfig();
+  bool startFetch();
+  void finishFetch();
+  bool startDownload();
+  bool fetching_ = false;
+  uint16_t fetchedCount_ = 0;
+  char fetchError_[64] = "none";
   bool fetchAlbum();
   bool fetchMetadataPage();
   bool fetchEditDigest(const char* assetId, char digest[65]);
   bool prepareStage();
+  bool compareNextRecord();
+  File comparison_;
+  uint16_t compared_ = 0;
   bool beginNextRecord();
   void pumpDownload(const Conditions& conditions);
   bool finishDownload();
