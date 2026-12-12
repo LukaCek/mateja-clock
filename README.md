@@ -26,7 +26,9 @@ of 18 older SOF1 previews. Immich publishes a complete generation; one
 unsupported preview can block new photos while the previous slideshow stays
 available. See the [JPEG compatibility audit](docs/IMMICH-PREVIEW-AUDIT.md)
 and [device results](docs/BETA-1.md#complete-80-photo-sync--2026-12-12).
-Final activation blocked input dispatch for 24.515 s in this run.
+The [incremental publication follow-up](docs/BETA-1.md#incremental-gallery-publication)
+addresses the original 24.515 s dispatch stall. Use `!d` to check both
+scheduler and touch dispatch gaps.
 
 * **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
   handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,

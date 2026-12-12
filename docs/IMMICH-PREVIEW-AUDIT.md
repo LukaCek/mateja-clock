@@ -147,4 +147,5 @@ cleared. Successful host decoding and device publication are distinct checks.
 records, reused four, converted 76 and activated the full generation.
 All 80 active photos rendered in one sequential wrap after reboot. See
 [device results](BETA-1.md#complete-80-photo-sync--2026-12-12) for the
-timings, recovered SD errors and remaining activation stall.
+timings and recovered SD errors, and the [publication follow-up](BETA-1.md#incremental-gallery-publication)
+for the subsequent activation timing fix.

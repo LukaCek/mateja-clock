@@ -1,7 +1,9 @@
 # First normal CYD beta — 2026-12-12
 
 Branch `feature/storage-v2-qualification`, version **1.1.1** (unchanged OTA
-semantic version), firmware commit `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
+semantic version), original firmware `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
+See [incremental gallery publication](#incremental-gallery-publication)
+for the subsequent firmware and device results.
 Use the full `[BETA]` revision and local SHA-256, not the version alone.
 No release or tag. No hardware runs in CI.
 
@@ -287,6 +289,143 @@ before its next scheduler and input pass. This is a separate, measured
 limitation from the earlier 2.615 s event. No speculative fix was applied.
 The later serial directory listing and render sweep had a separate 1.941 s
 peak; these operations were outside the timed sync.
+
+## Incremental gallery publication
+
+The 24.515 s dispatch interval above is the baseline from `ce5d154`.
+Firmware `744851a55c7eb7a03972defb6e0d8538ac823544` keeps the same task
+layout. The main loop owns the shared TJpg decoder and display. Between
+images it releases SD ownership and runs the scheduler and input dispatch.
+
+* Each staged file must open, pass the baseline validator, end in FF D9,
+  rewind and independently report 320×240 through TJpg. Both manifests
+  must match the expected count. The promoted files are checked again,
+  then the selected image is decoded without painting over the UI.
+* The existing prepared → old_moved → new_moved → promoted journal now
+  separates short turns. From the old move until successful reload, numbered
+  photo reads, stable-ID reads and anniversary baseline reads use the prior
+  directory and prior state together. Retire one old file per turn.
+* Before journal preparation the normal safety gate can defer the sync.
+  Once prepared, pause for alarm/audio and resume local work without
+  dropping the journal or waiting for the network. OTA and ntfy still wait
+  for the transaction to finish. A storage retry also rechecks one image
+  per turn before the existing retry decision and backoff.
+* Anniversary persistence runs on a separate turn. The same NDJSON records,
+  temporary-file verification, rename and reload now use buffered reads.
+  `!d` reports scheduler evaluation intervals separately from touch dispatch.
+
+### Test method
+
+An offline build of the existing CYD grace diagnostic used a private SD
+directory, copying all 80 actual JPEGs twice (active and staged), both
+sync states, manifest and unviewed anniversary state. Setup copies were
+outside the timing window. The fixture entered the real activation code
+directly, without network fetch or conversion. Wi-Fi and advance alarm
+margin were simulated as admissible; alarm state and audio guards remained
+live. The fixture used RAM scheduling, no production store access or audit
+writes. No user photographs or fixture data are part of this report.
+
+Counters reset at activation entry and included the first scheduler and
+dispatch calls after anniversary completion. SD timing covered outermost
+arbiter take through final give, including nested guards. Heap was sampled
+at loop boundaries; stack figures are high-water margins. These are service
+intervals, not physical tap latency. The offline fixture has more free
+memory than the connected beta.
+
+The first incremental prototype measured 619.096 ms peak dispatch and
+615.764 ms longest SD hold. Its combined promotion took 618 ms, so the
+final version split that turn at the journal boundaries. It also avoids
+reopening the same JPEG for each check.
+
+### Final 80-photo fixture without alarm
+
+| CYD measurement | Result |
+|---|---:|
+| Staging, including manifest | 4.428 s |
+| Journal and promotion | 0.682 s |
+| Active validation | 4.142 s |
+| Reload and retirement of 80 prior files | 10.423 s |
+| Activation total | 19.675 s |
+| Additional anniversary persistence | 360 ms |
+| Touch dispatch, mean / maximum | 81.018 / 491.210 ms |
+| Scheduler evaluation, mean / maximum | 81.331 / 491.135 ms |
+| Longest uninterrupted SD ownership | 360.452 ms |
+| Sampled minimum free heap / largest block | 207,104 / 110,580 B |
+| Loop / touch stack margins | 8,664 / 2,516 B |
+
+Peak dispatch was **98.0% lower** than the 24.515 s field observation.
+This compares a real four-to-80 sync with a local 80-to-80 activation,
+not two identical network runs. Two of 249 dispatch and two of 248
+scheduler intervals exceeded 250 ms. The final cleanup turn took
+267.770 ms; the completion turn also includes anniversary persistence
+and invitation drawing. The ordinary target was met for most intervals,
+not as a hard bound. Both active checks and the verified anniversary
+save succeeded. The fixture reported 80/76 unviewed and cleanup succeeded.
+
+### Scheduled alarm during verification
+
+On the CYD, after `promoted` and before `verified`, the harness set a
+RAM-only daily schedule and injected an eligible time into the diagnostic
+scheduler clock. The physical enable gate was open. The actual engine
+logged `origin=scheduled action=RING`. The WAV connected at volume zero
+and proved playback at 422 ms. This was a scheduler test, not an acoustic
+test. The two-second timed stop was followed by the duplicate-occurrence
+block, successful verification, activation and a verified anniversary save.
+The copied baseline/reveal remained 80/76, unviewed.
+
+Including alarm UI and stop, peak dispatch/scheduler gaps were
+552.570/549.770 ms (four intervals over 250 ms each). The longest SD
+ownership was 1,980.800 ms: audio deliberately owns the card for WAV
+playback. At WAV startup, internal default-capability free heap was
+154,440 B, largest block 110,580 B. Loop/touch margins were 8,664/2,516 B.
+This exercised a time jump after admission, not ordinary scheduling inside
+the advance sync exclusion window.
+The four journal turns in this run took 134.588, 231.253, 131.933 and
+166.768 ms, respectively. All completed before the clock injection.
+
+The host's alarm matcher encountered a Python name collision after sending
+the due time. Serial capture continued through the ring, stop and completed
+publication. The early fixture cleanup request was ignored while active;
+a separate idle status check confirmed 80/76 unviewed and cleanup succeeded.
+There is no calibrated host-command-to-ring latency from this run.
+
+### Checks and limits
+
+* 263 native tests, 45 Python tests, 26,100 Tiny core and 455 adapter
+  assertions and 16 companion source tests passed locally. Tiny and legacy
+  builds passed. [Firmware CI](https://github.com/LukaCek/mateja-clock/actions/runs/49010393169)
+  passed. The host fixture runs the production activation method against
+  simulated SD names and injected lock contention, final staged failure,
+  active failure and reload failure. It checks prior-generation visibility,
+  rollback, journal sequence and bounded image/deletion counts.
+* The successful path was measured, not every exceptional path. Boot and
+  exceptional recovery after failed filesystem moves or verification can
+  still scan whole generations synchronously. No power cut or SD failure
+  was induced. Recovered short writes remain unresolved. The old 2.615 s
+  dispatch sample still cannot distinguish stale-stage removal from other
+  comparison/copy work; this isolated fixture starts after that interval.
+  No driver changes, full album redownload or repeat hour-long observation.
+
+### Installed normal beta
+
+Normal Tiny `744851a55c7eb7a03972defb6e0d8538ac823544`, version 1.1.1,
+1,405,520 bytes, SHA-256
+`f52bbd2068579a1e6783545b56bdfcf63b437e8a5a739bbab85afa5c8cf30c94`.
+PlatformIO reports 74,612 B static RAM and 1,398,941 B flash. Only OTA0
+was written. Both the image and unchanged OTA selection passed digest
+verification. Boot reported this revision, running and selected OTA0.
+
+All 80 numbered file sizes matched the previous gallery inventory. No
+fixture or swap journal remained. The active count was 80, sync idle,
+baseline 80, reveal 76, viewed no. The disabled 06:55 alarm, days 127,
+snooze 10, volume 100 and handled occurrence `202611090655` were preserved.
+NTP was valid and ntfy returned HTTP 200. Next and automatic random Home
+renders took 254 and 285 ms; six renders, no failures at the final sample.
+The installed build's since-boot counters, **including serial directory
+listings** outside activation, peaked at 1.888 s for dispatch and scheduler.
+The exact cause was not separately timed. Final free heap was 100,700 B;
+loop/touch stack margins were 8,644/2,284 B. No activation was forced on
+the live generation. The normal beta was left installed.
 
 ## Recovery
 
