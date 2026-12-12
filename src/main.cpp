@@ -9,12 +9,19 @@
 #endif
 
 #include <cerrno>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <new>
 #include <memory>
 
 #include "AlarmAudit.h"
+#if defined(MATEJA_BETA_REVISION) && (!defined(MATEJA_TINY_PCM_WAV) || \
+    defined(MATEJA_WORKER_DIAGNOSTIC_MODE) || defined(MATEJA_GRACE_DIAGNOSTIC) || \
+    defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_NTFY_OWNER_DIAGNOSTIC) || \
+    defined(MATEJA_NTFY_ARCH_BENCHMARK))
+#error Beta must use normal Tiny firmware
+#endif
 #include "AlarmAudio.h"
 #include "AlarmLogic.h"
 #include "AlarmScreens.h"
@@ -154,6 +161,25 @@ volatile bool touchIsStable = false;
 volatile uint16_t touchDownX = 0;
 volatile uint16_t touchDownY = 0;
 TaskHandle_t touchTaskHandle = nullptr;
+// Since-boot service opportunities, not a substitute for physical tap latency.
+// Only the sampler writes these two counters. Main owns all dispatch stats.
+std::atomic<uint32_t> samplePeakUs{0}, sampleCount{0};
+struct GapStats {
+  uint64_t total = 0;
+  uint32_t count = 0, peak = 0, over250 = 0;
+  void record(uint32_t us) {
+    total += us;
+    ++count;
+    if (us > peak) peak = us;
+    if (us > 250000) ++over250;
+  }
+  void print(const char* label) const {
+    if (count) Serial.printf("[UI] %s n=%u mean_us=%u max_us=%u over250=%u\n",
+                             label, count, uint32_t(total / count), peak, over250);
+  }
+};
+GapStats dispatchGap, ringingGap, tlsGap, immichGap, photoGap;
+bool photoRenderedSinceDispatch = false;
 uint32_t lastPhotoChangeAt = 0;
 PhotoService::StartResult photoStartResult =
     PhotoService::StartResult::kInvalidManifest;
@@ -256,7 +282,13 @@ bool readTouchPoint(uint16_t& screenX, uint16_t& screenY) {
 
 void touchTask(void*) {
   touchlogic::Debouncer debounce;
+  uint32_t last = micros();
   for (;;) {
+    const uint32_t sampled = micros();
+    const uint32_t gap = sampled - last;
+    last = sampled;
+    if (gap > samplePeakUs.load()) samplePeakUs.store(gap);
+    ++sampleCount;
     uint16_t x = 0;
     uint16_t y = 0;
     touchlogic::Event event;
@@ -1022,6 +1054,19 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
 }
 
 void handleTouch() {
+  static uint32_t last = 0;
+  const uint32_t now = micros();
+  if (last) {
+    const uint32_t gap = now - last;
+    dispatchGap.record(gap);
+    if (photoRenderedSinceDispatch) photoGap.record(gap);
+    if (screenMode == ScreenMode::Ringing) ringingGap.record(gap);
+    if (ntfyClient.streamState() == NtfyClient::StreamState::kConnecting)
+      tlsGap.record(gap);
+    if (immichSync && immichSync->processingActive()) immichGap.record(gap);
+  }
+  last = now;
+  photoRenderedSinceDispatch = false;
   QueuedTouchTap tap;
   if (touchTapQueue == nullptr || xQueueReceive(touchTapQueue, &tap, 0) != pdPASS) {
     return;
@@ -1856,6 +1901,15 @@ void executeCommand(const char* command) {
         return;
       case 'd':
       case 'D':
+        Serial.printf("[UI] uptime_ms=%lu samples=%u sample_max_us=%u loop_stack=%u touch_stack=%u\n",
+                      millis(), sampleCount.load(), samplePeakUs.load(),
+                      unsigned(uxTaskGetStackHighWaterMark(nullptr)),
+                      touchTaskHandle ? unsigned(uxTaskGetStackHighWaterMark(touchTaskHandle)) : 0U);
+        dispatchGap.print("dispatch");
+        photoGap.print("photo");
+        tlsGap.print("tls");
+        immichGap.print("immich");
+        ringingGap.print("ring");
         photos.printStats();
         printSdInfo();
         clockTime.printStatus();
@@ -2875,6 +2929,10 @@ void setup() {
   delay(500);
   Serial.println("\nMateja Clock - Phase 4 Messages");
   Serial.printf("[BOOT] free_heap=%u\n", ESP.getFreeHeap());
+#ifdef MATEJA_BETA_REVISION
+  Serial.printf("[BETA] version=%s backend=tiny storage=2 git=%s\n",
+                MATEJA_CLOCK_VERSION, MATEJA_BETA_REVISION);
+#endif
 #ifdef MATEJA_GRACE_DIAGNOSTIC
   storageStats();
 #endif
@@ -3403,8 +3461,10 @@ void loop() {
     if (photoStartResult == PhotoService::StartResult::kReady &&
         now - lastPhotoChangeAt >= kSlideshowIntervalMs) {
       markPhotoChanged();
+      photoRenderedSinceDispatch = true;
       homeScreen.randomPhoto();
     } else if (minuteChanged) {
+      photoRenderedSinceDispatch = photoStartResult == PhotoService::StartResult::kReady;
       homeScreen.refresh();
     } else if (messagePopup.active()) {
       messagePopup.draw();
