@@ -31,6 +31,9 @@ constexpr char kDownloadPath[] = "/clock/immich_download.tmp";
 constexpr char kJsonResponsePath[] = "/clock/immich_response.tmp";
 constexpr uint32_t kMaxRenditionBytes = 8U * 1024U * 1024U;
 constexpr uint32_t kReadTimeoutMs = 15000;
+// Core 0 at idle priority shares CPU with Wi-Fi; five seconds repeatedly
+// expired even on a healthy local connection. TCP and body limits are separate.
+constexpr uint32_t kFetchHandshakeSeconds = 10;
 constexpr size_t kNetworkSlice = 1024;
 constexpr uint32_t kWorkerSdAttemptMs = 5;
 constexpr uint32_t kWorkerSdRetryMs = 1000;
@@ -1067,7 +1070,7 @@ bool ImmichSyncService::openGet(const char* path, const char* expectedType) {
   closeHttp();
   if (!tls_.acquire()) return false;
   tls_->setCACert(kMATEJA_NTFY_CA_CERT);
-  tls_->setHandshakeTimeout(5);
+  tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);
   http_.useHTTP10(true);
   http_.setConnectTimeout(5000);
@@ -1100,7 +1103,7 @@ bool ImmichSyncService::postJson(const char* path, const char* body) {
   closeHttp();
   if (!tls_.acquire()) return false;
   tls_->setCACert(kMATEJA_NTFY_CA_CERT);
-  tls_->setHandshakeTimeout(5);
+  tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);
   http_.useHTTP10(true);
   http_.setConnectTimeout(5000);

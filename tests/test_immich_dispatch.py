@@ -30,3 +30,19 @@ def test_incompatible_revision_is_checked_before_staging():
     assert "item.id, incompatibleSourceId_" in guard
     assert "item.version, incompatibleSourceVersion_" in guard
     assert "removeTree(kStagePath)" in rest
+
+
+def test_fetch_deadline_covers_core_zero_handshake():
+    source = (ROOT / "src/ImmichSyncService.cpp").read_text()
+    assert "kFetchHandshakeSeconds = 10;" in source
+    for method in ("openGet", "postJson"):
+        body = source.split(f"bool ImmichSyncService::{method}(")[1].split("\n}")[0]
+        assert "setHandshakeTimeout(kFetchHandshakeSeconds)" in body
+        assert "setCACert(" in body
+
+
+def test_beta_ringing_status_returns_before_verbose_uart_output():
+    source = (ROOT / "src/main.cpp").read_text()
+    status = source.split("case alarmclock::AlarmSerialCommandType::Status:")[1]
+    guard = status.split("alarmService.printStatus();")[0]
+    assert "AlarmState::Ringing" in guard and "return;" in guard

@@ -1496,6 +1496,13 @@ void executeAlarmCommand(const char* command) {
   bool saved = true;
   switch (parsed.type) {
     case alarmclock::AlarmSerialCommandType::Status: {
+#ifdef MATEJA_BETA_REVISION
+      // The full audit exceeds the DAC buffer duration at 115200 baud.
+      if (alarmService.state() == alarmclock::AlarmState::Ringing) {
+        Serial.println("[ALARM_STATUS] state=ringing audit=deferred");
+        return;
+      }
+#endif
       alarmService.printStatus();
       alarmAudio.printStatus();
       char audit[alarmaudit::kMaxRecordBytes];
