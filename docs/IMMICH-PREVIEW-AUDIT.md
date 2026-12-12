@@ -1,10 +1,10 @@
 # Immich preview compatibility — 2026-12-12
 
-**A genuine extended sequential JPEG blocked the album.** With the existing
-Immich v3.4.2 settings, regenerating **only the failing asset** replaced its
-older SOF1 preview with a baseline SOF0 image. The installed decoder accepted
-the replacement. **17 other previews still need attention.** No firmware,
-original files, membership or global settings changed during this audit.
+**All 80 current previews now decode with JPEGDEC 1.8.4.** A genuine extended
+sequential JPEG blocked the album. Regenerating one bad preview and then the
+17 other confirmed incompatible assets on Immich v3.4.2 produced baseline
+SOF0 images. No firmware, original files, membership or global settings
+changed during this audit.
 
 ## What was measured
 
@@ -106,11 +106,9 @@ was activated; status returned to idle with 80 remote and four local.
 This confirms both the cache miss for the new revision and the next
 independently predicted rejection. No additional job was requested.
 
-**Current audit: 63/80 compatible.** The 17 outstanding snapshot positions
-are 40, 45, 48, 54, 55, 57, 58, 59, 61, 62, 66, 69, 70, 71, 73, 74 and 75.
-Use verified IDs, not ordinals, for any future jobs. With authorization,
-regenerate just those previews and recheck actual bytes, versions and
-JPEGDEC results before declaring the album ready. One rejection still
+**After the first job: 63/80 compatible.** The 17 outstanding snapshot positions
+were 40, 45, 48, 54, 55, 57, 58, 59, 61, 62, 66, 69, 70, 71, 73, 74 and 75.
+Use verified IDs, not ordinals, for any future jobs. One rejection still
 prevents [whole-generation publication](BETA-1.md#can-one-sof1-image-block-the-rest-yes).
 
 As a local fallback experiment, `jpegtran -copy none -optimize -outfile
@@ -120,3 +118,27 @@ identical to each input in Pillow. This rewrites entropy coding without
 requantizing the photo. These private test files were not uploaded or installed.
 If targeted regeneration ever leaves an SOF1, this is a demonstrated host
 normalization option, not an automatic server or clock fix.
+
+## Authorized follow-up: remaining 17 (2026-12-12)
+
+Before submitting, matched all 80 original checksums, verified 17 distinct
+IDs from the private audit, then re-downloaded those 17 previews and
+confirmed each was byte-identical to its archived SOF1 input. Sent one
+`regenerate-thumbnail` job request listing just those IDs (HTTP 204 at
+15:43:28 UTC). No album edit, original write or system configuration change.
+
+Downloaded all 80 current edited-preview endpoint responses again. All 17
+target previews changed; the other 63 were byte-identical to the preceding
+audit (including item 27's first regeneration). All 80 were complete SOF0
+JPEGs, within the 8 MiB limit, with valid HTTP lengths, successful firmware
+validation and complete JPEGDEC output using the clock scale and callback
+geometry (8 at 1/2, 65 at 1/4, 7 at 1/8). No incompatible preview remained.
+
+Rechecked ordered membership, source checksums, metadata results and the
+configuration digest. Only server-managed `thumbhash` and `updatedAt` changed,
+both on 13 assets. **Four regenerated previews retained the same version**
+(40, 62, 71, 74), including the currently cached rejection at 40. After the
+in-flight attempt returned to idle, verified the installed OTA0 binary in
+place and reset once to discard the RAM-only rejection. The same normal
+`ce5d154` beta restarted the pending anniversary sync. No settings were
+cleared. Successful host decoding and device publication are distinct checks.

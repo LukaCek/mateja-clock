@@ -82,8 +82,8 @@ pending invitations return to Home. Metadata failures before the JPEG
 download are separate from this format rejection.
 
 The [subsequent host audit](IMMICH-PREVIEW-AUDIT.md) checked all 80 previews
-and all 80 thumbnails. Targeted regeneration fixed the first rejection;
-17 other SOF1 previews still prevent publication. No original was removed.
+and all 80 thumbnails. Targeted regeneration fixed the first rejection
+and then the other 17 SOF1 previews. No original was removed.
 
 ## Installed-device observations
 
@@ -176,6 +176,29 @@ is **not** established.
   remained pending, and scheduled alarm configuration and handled key
   remained intact. Physical controls, live message delivery/ack and an
   actual HTTPS OTA install were not exercised in this window.
+
+### Follow-up on the 2.615 s gap and 14 retries
+
+The maximum first appeared between the five-minute readings at 1,065,569
+and 1,154,018 dispatches. This interval included completion of metadata,
+comparison, removal of an earlier partial staging directory, copies of the
+first three unchanged images and the first conversions. The worker-active
+maximum remained 406.694 ms. `compareNextRecord()` calls recursive
+`removeTree()` on the main loop at the end of comparison; `beginNextRecord()`
+also copies each unchanged file synchronously. The first three destination
+log stamps were 365 and 434 ms apart. Clearing the previous partial stage is
+a plausible longer stall; none of those operations had individual timing
+around the 2.615 s event. A cumulative maximum cannot prove attribution.
+
+In the original window, all 13 failing raster traces had `err=0`,
+`rasterWriteFail=1`, `sdWaitFail=0`. `writeFile()` counts this after
+`File.write` returns less than requested, separately from lock acquisition
+failures. The encoder trace showed 13,954 requested versus 12,800 written
+and reopened, with invalid position. More than 7.9 GB was reported free.
+The eight retry chains all subsequently completed; no more than three retries
+were used in any chain. The evidence supports short writes rather than JPEG
+format errors, insufficient capacity or a recorded arbiter timeout. It
+doesn't distinguish card, bus, driver or filesystem causes. No tuning applied.
 
 ## Recovery
 
