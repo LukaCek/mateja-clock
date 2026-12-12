@@ -1,0 +1,26 @@
+#pragma once
+
+#include "SetupPolicy.h"
+#include <Adafruit_GFX.h>
+#include <U8g2_for_Adafruit_GFX.h>
+
+class TimeService;
+
+class SetupPortal {
+ public:
+  void menu(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text, bool busy);
+  bool request(bool ota, bool alarm);
+  bool active() const { return session_.state != setupportal::Step::Idle; }
+  void cancel() { cancel_ = true; }
+  void preempt();
+  // Returns true once on ordinary closure, for the caller to redraw Home.
+  bool update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
+              Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text);
+ private:
+  struct Server;
+  Server* server_ = nullptr;
+  setupportal::Session session_;
+  bool cancel_ = false, resume_ = false;
+  uint32_t lastSeconds_ = 0;
+  void stop();
+};

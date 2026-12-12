@@ -2,7 +2,7 @@
 #include <atomic>
 #include <cstdint>
 
-enum class NetworkOwner : uint8_t { None, Ntfy, Ota, Immich };
+enum class NetworkOwner : uint8_t { None, Ntfy, Ota, Immich, Setup };
 
 // Nonblocking admission token. It is not a client mutex: only the successful
 // owner may use/destroy its client, and destruction precedes token release.

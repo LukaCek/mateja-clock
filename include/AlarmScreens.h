@@ -16,7 +16,7 @@ struct AlarmScreenRect {
 
 class AlarmSettingsScreen {
  public:
-  enum class Action { None, Save, Cancel };
+  enum class Action { None, Save, Cancel, Settings };
 
   AlarmSettingsScreen(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text);
 

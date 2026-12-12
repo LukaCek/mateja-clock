@@ -1,0 +1,321 @@
+#include "SetupPortal.h"
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include <lwip/sockets.h>
+#include <mbedtls/platform_util.h>
+#include <new>
+#include <qrcode.h>
+
+#include "NetworkLease.h"
+#include "TimeService.h"
+
+namespace {
+using setupportal::Step;
+using setupportal::Route;
+constexpr char ssid[] = "MatejaClock-Setup";
+constexpr uint16_t bg = 0x1082, warm = 0xFF7B, coral = 0xEBAC;
+constexpr uint32_t apAddress = 0xc0a80401;
+constexpr char headers[] =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+    "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+constexpr char page[] = R"HTML(<!doctype html><html lang="sl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mateja Clock · Nastavitve</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:32px 20px;max-width:520px;
+background:#191615;color:#fff4e6;font:16px/1.5 system-ui,sans-serif}
+h1,h2,p{margin:0 0 12px}h1{font-size:30px}h2{font-size:18px}
+small{color:#ffa48c;letter-spacing:2px}section{border:1px solid #493932;
+border-radius:18px;padding:18px;background:#28211f;margin:18px 0}
+div{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid #493932}
+p,span{color:#dcc6b9}button{width:100%;padding:14px;border:0;border-radius:14px;
+background:#ffa48c;color:#271a16;font:inherit;font-weight:bold}
+</style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
+<p>Začasna povezava z uro. Sejo lahko zapreš tukaj ali na uri.</p>
+<section><h2>Stanje naprave</h2><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
+    "</b></div><div>Fotografije na uri<b>";
+constexpr char footer[] = R"HTML(</b></div></section>
+<section><h2>V pripravi</h2><span>Wi-Fi · Immich · NTFY · Obletnica · Posodobitve</span></section>
+<form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
+constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
+                            "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+constexpr char closed[] = "<meta charset=utf-8><title>Mateja Clock</title>Seja je zaprta.";
+constexpr char reject[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+
+void memory(const char* stage) {
+  Serial.printf("[SETUP] %s heap=%u largest=%u loop=%u\n", stage,
+                ESP.getFreeHeap(), ESP.getMaxAllocHeap(),
+                unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
+
+void label(U8G2_FOR_ADAFRUIT_GFX& text, const char* value, int x, int y,
+           const uint8_t* font = u8g2_font_helvB12_te, uint16_t color = warm) {
+  text.setFontMode(1);
+  text.setFont(font);
+  text.setForegroundColor(color);
+  text.drawUTF8(x - text.getUTF8Width(value) / 2, y, value);
+}
+
+void cancelButton(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
+  d.fillRoundRect(181, 190, 130, 42, 9, coral);
+  label(t, "Prekliči", 246, 217, u8g2_font_helvB12_te, bg);
+}
+
+// The SDK callback runs synchronously on the caller's stack. Never use
+// the default console callback: the QR encodes the one-session password.
+Adafruit_GFX* qrDisplay = nullptr;
+void paintQr(esp_qrcode_handle_t qr) {
+  const int n = esp_qrcode_get_size(qr);
+  const int scale = 164 / (n + 8);
+  const int side = (n + 8) * scale;
+  const int x = 89 - side / 2, y = 135 - side / 2;
+  qrDisplay->fillRect(x, y, side, side, 0xffff);
+  for (int j = 0; j < n; ++j)
+    for (int i = 0; i < n; ++i)
+      if (esp_qrcode_get_module(qr, i, j))
+        qrDisplay->fillRect(x + (4+i)*scale, y + (4+j)*scale, scale, scale, 0);
+}
+
+bool startAp(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
+  // Initialize the Arduino network interfaces and RF entropy source in
+  // STA mode. Configure WPA2 *before* starting the AP, even on first boot.
+  if (!WiFi.mode(WIFI_STA)) return false;
+  wifi_config_t config{};
+  auto& ap = config.ap;
+  std::memcpy(ap.ssid, ssid, sizeof(ssid));
+  ap.ssid_len = sizeof(ssid)-1;
+  ap.channel = 6;
+  ap.max_connection = 1;
+  ap.authmode = WIFI_AUTH_WPA2_PSK;
+  ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;
+  ap.beacon_interval = 100;
+  constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  esp_fill_random(ap.password, 16);
+  for (int i = 0; i < 16; ++i) ap.password[i] = alphabet[ap.password[i] & 31];
+  const bool started = esp_wifi_stop() == ESP_OK &&
+      esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
+      esp_wifi_set_mode(WIFI_MODE_AP) == ESP_OK &&
+      esp_wifi_set_config(WIFI_IF_AP, &config) == ESP_OK &&
+      esp_wifi_start() == ESP_OK;
+  bool ok = false;
+  if (started) {
+    memory("ap");
+    d.fillScreen(bg);
+    label(t, "Poveži telefon", 160, 30, u8g2_font_helvB14_te);
+    label(t, "Omrežje Wi-Fi", 246, 62, u8g2_font_6x12_te, coral);
+    label(t, ssid, 246, 79, u8g2_font_6x12_te);
+    label(t, "Geslo", 246, 102, u8g2_font_6x12_te, coral);
+    const char* password = reinterpret_cast<const char*>(ap.password);
+    label(t, password, 246, 119, u8g2_font_7x13B_tf);
+    label(t, "http://192.168.4.1", 246, 145, u8g2_font_6x12_te);
+    cancelButton(d, t);
+    char wifi[80];
+    snprintf(wifi, sizeof(wifi), "WIFI:T:WPA;S:%s;P:%.16s;;", ssid, password);
+    esp_qrcode_config_t options{paintQr, 4, ESP_QRCODE_ECC_MED};
+    qrDisplay = &d;
+    ok = esp_qrcode_generate(&options, wifi) == ESP_OK;
+    qrDisplay = nullptr;
+    mbedtls_platform_zeroize(wifi, sizeof(wifi));
+  }
+  mbedtls_platform_zeroize(&config, sizeof(config));
+  return ok;
+}
+
+void drop(int& fd) {
+  if (fd >= 0) ::close(fd);
+  fd = -1;
+}
+
+bool bindAp(int& fd, int type, uint16_t port) {
+  fd = socket(AF_INET, type, 0);
+  if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) return false;
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(port);
+  address.sin_addr.s_addr = htonl(apAddress);
+  int yes = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  return bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0;
+}
+}  // namespace
+
+struct SetupPortal::Server {
+  int listener = -1, dns = -1, client = -1;
+  uint32_t accepted = 0;
+  size_t used = 0, offset = 0;
+  char request[2049]{}, count[8]{};
+  const char* chunks[5]{};
+  unsigned chunk = 0;
+  bool closing = false;
+
+  ~Server() {
+    drop(client);
+    drop(listener);
+    drop(dns);
+    mbedtls_platform_zeroize(request, sizeof(request));
+  }
+  bool begin(uint16_t photos) {
+    snprintf(count, sizeof(count), "%u", unsigned(photos));
+    if (!bindAp(listener, SOCK_STREAM, 80) || listen(listener, 1)) return false;
+    if (!bindAp(dns, SOCK_DGRAM, 53)) drop(dns); // Manual URL always works.
+    memory(dns >= 0 ? "http_dns" : "http");
+    return true;
+  }
+  void discovery() {
+    if (dns < 0) return;
+    uint8_t data[320];
+    sockaddr_in peer{};
+    socklen_t len = sizeof(peer);
+    const int n = recvfrom(dns, data, 300, 0, reinterpret_cast<sockaddr*>(&peer), &len);
+    if (n < 17 || (data[2] & 0xf8) || data[4] || data[5] != 1) return;
+    int i = 12;
+    while (i < n && data[i] && data[i] <= 63) i += data[i] + 1;
+    if (i + 5 > n || data[i] || data[i+3] || data[i+4] != 1) return;
+    const bool ipv4 = !data[i+1] && data[i+2] == 1;
+    data[2] = 0x81;
+    data[3] = 0x80;
+    memset(data+6, 0, 6);
+    i += 5;
+    if (ipv4) {
+      constexpr uint8_t answer[] = {192,12,0,1,0,1,0,0,0,0,0,4,192,168,4,1};
+      data[7] = 1;
+      memcpy(data+i, answer, sizeof(answer));
+      i += sizeof(answer);
+    }
+    sendto(dns, data, i, 0, reinterpret_cast<sockaddr*>(&peer), len);
+  }
+  // At most one DNS datagram and one nonblocking HTTP operation per turn.
+  bool serve(uint32_t now) {
+    discovery();
+    if (client < 0) {
+      if (closing) return false;
+      client = accept(listener, nullptr, nullptr);
+      if (client < 0) return errno == EAGAIN || errno == EWOULDBLOCK;
+      if (fcntl(client, F_SETFL, O_NONBLOCK) < 0) { drop(client); return true; }
+      accepted = now;
+      used = chunk = offset = 0;
+      chunks[0] = nullptr;
+      return true;
+    }
+    if (now - accepted >= 3000) { drop(client); return !closing; }
+    if (!chunks[chunk]) {
+      const int n = recv(client, request + used, sizeof(request)-1-used, 0);
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+      if (n <= 0 || memchr(request + used, 0, n)) { drop(client); return true; }
+      used += n;
+      request[used] = 0;
+      if (!strstr(request, "\r\n\r\n")) {
+        if (used == sizeof(request)-1) drop(client);
+        return true;
+      }
+      const auto route = setupportal::route(request);
+      closing = route == Route::Close;
+      chunks[0] = route == Route::Redirect ? redirect : route == Route::Reject ? reject : headers;
+      chunks[1] = closing ? closed : route == Route::Status ? page : nullptr;
+      chunks[2] = route == Route::Status ? count : nullptr;
+      chunks[3] = footer;
+      if (route == Route::Status) memory("serving");
+      return true;
+    }
+    const char* data = chunks[chunk] + offset;
+    const size_t size = strlen(data);
+    const int n = send(client, data, std::min<size_t>(size, 1024), 0);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    if (n <= 0) drop(client);
+    else if (size_t(n) == size) {
+      offset = 0;
+      if (!chunks[++chunk]) drop(client);
+    } else offset += n;
+    return true;
+  }
+};
+
+void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
+  d.fillScreen(bg);
+  label(t, "<", 24, 31);
+  label(t, "Nastavitve", 160, 31, u8g2_font_helvB14_te);
+  d.fillRoundRect(16, 54, 288, 54, 10, coral);
+  label(t, "Nastavi prek telefona", 160, 87, u8g2_font_helvB12_te, bg);
+  label(t, "Stanje naprave · kmalu", 160, 147, u8g2_font_helvR12_te, 0xad55);
+  label(t, "Posodobitev · kmalu", 160, 184, u8g2_font_helvR12_te, 0xad55);
+  if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
+}
+
+bool SetupPortal::request(bool ota, bool alarm) {
+  if (resume_ || !session_.request(millis(), ota, alarm)) return false;
+  memory("requested");
+  return true;
+}
+
+void SetupPortal::stop() {
+  delete server_;
+  server_ = nullptr;
+  if (networkLease().owner() == NetworkOwner::Setup) {
+    // Power down rather than resetting an active AP to open authentication.
+    if (!WiFi.mode(WIFI_OFF)) esp_wifi_stop();
+    networkLease().release(NetworkOwner::Setup);
+    resume_ = true;
+  }
+  Serial.printf("[SETUP] closed elapsed_ms=%u\n", unsigned(millis()-session_.started));
+  session_.finish();
+  cancel_ = false;
+  lastSeconds_ = 0;
+  memory("cleanup");
+}
+
+void SetupPortal::preempt() {
+  if (active()) stop();
+}
+
+bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
+                         Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
+  if (resume_ && !alarm) {
+    clock.resumeStation();
+    resume_ = false;
+    memory("station");
+  }
+  const uint32_t now = millis();
+  switch (session_.next(now, ready, alarm, cancel_)) {
+    case Step::Idle: return false;
+    case Step::Wait:
+      if (!lastSeconds_) {
+        d.fillScreen(bg);
+        label(t, "Pripravljam povezavo...", 160, 100);
+        cancelButton(d, t);
+      }
+      break;
+    case Step::Start:
+      if (!networkLease().acquire(NetworkOwner::Setup)) break;
+      clock.suspendStation();
+      if (!startAp(d, t) || !(server_ = new (std::nothrow) Server) ||
+          !server_->begin(photos)) {
+        stop();
+        return true;
+      }
+      session_.state = Step::Serve;
+      lastSeconds_ = 0;
+      break;
+    case Step::Serve:
+      if (WiFi.getMode() != WIFI_AP || !server_->serve(now)) {
+        stop();
+        return true;
+      }
+      break;
+    case Step::Close:
+      stop();
+      return true;
+  }
+  const uint32_t seconds = session_.seconds(millis());
+  if (seconds != lastSeconds_) {
+    lastSeconds_ = seconds;
+    char value[12];
+    snprintf(value, sizeof(value), "%02u:%02u", unsigned(seconds/60), unsigned(seconds%60));
+    d.fillRect(188, 151, 118, 34, bg);
+    label(t, value, 246, 176);
+  }
+  return false;
+}

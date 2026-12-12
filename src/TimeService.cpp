@@ -59,6 +59,21 @@ void TimeService::startConnection() {
                 password_ == nullptr ? 0U : strlen(password_));
 }
 
+void TimeService::suspendStation() {
+  radioOff_ = true;
+  connecting_ = false;
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+}
+
+void TimeService::resumeStation() {
+  radioOff_ = false;
+  if (!credentialsAvailable_) return;
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  startConnection();
+}
+
 void TimeService::setRadioOff(bool off) {
   if (radioOff_ == off) {
     Serial.printf("[TIME] Wi-Fi radio already %s\n", off ? "off" : "on");
@@ -83,7 +98,7 @@ void TimeService::setRadioOff(bool off) {
 
 bool TimeService::update() {
   const uint32_t nowMs = millis();
-  if (credentialsAvailable_ && WiFi.status() == WL_CONNECTED) {
+  if (credentialsAvailable_ && wifiConnected()) {
     connecting_ = false;
     if (!ntpConfigured_) {
       configTzTime(kTimezone, kNtpPrimary, kNtpSecondary);
@@ -147,7 +162,7 @@ bool TimeService::update() {
 }
 
 bool TimeService::wifiConnected() const {
-  return WiFi.status() == WL_CONNECTED;
+  return !radioOff_ && WiFi.status() == WL_CONNECTED;
 }
 
 std::int32_t TimeService::utcOffsetSeconds() const {

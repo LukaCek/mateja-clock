@@ -121,6 +121,16 @@ void AlarmSettingsScreen::draw() {
   setFont(text_, u8g2_font_helvB14_te, kWarmWhite);
   text_.drawUTF8(54, 30, u8"Budilka");
 
+  // Keep the existing back and enable targets untouched.
+  for (int16_t i = -1; i <= 1; ++i) {
+    display_.drawLine(195, 24 + i, 221, 24 + i, kWarmWhite);
+    display_.drawLine(208 + i, 11, 208 + i, 37, kWarmWhite);
+    display_.drawLine(199 + i, 15, 217 + i, 33, kWarmWhite);
+    display_.drawLine(199 + i, 33, 217 + i, 15, kWarmWhite);
+  }
+  display_.fillCircle(208, 24, 10, kWarmWhite);
+  display_.fillCircle(208, 24, 5, kPanel);
+
   const AlarmScreenRect toggle = enabledTarget();
   display_.fillRoundRect(toggle.x, toggle.y, toggle.width, toggle.height, 16,
                          edit_.softwareEnabled ? kCoral : kPanelRaised);
@@ -183,6 +193,7 @@ AlarmSettingsScreen::Action AlarmSettingsScreen::handleTap(int16_t x,
   saveError_ = false;
   repeatTarget_ = RepeatTarget::None;
   if (backTarget().contains(x, y)) return Action::Cancel;
+  if (AlarmScreenRect{184, 0, 48, 48}.contains(x, y)) return Action::Settings;
   if (enabledTarget().contains(x, y)) {
     edit_.softwareEnabled = !edit_.softwareEnabled;
     return Action::None;

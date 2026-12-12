@@ -29,6 +29,7 @@
 #include "AlarmSwitchGuard.h"
 #include "AnniversaryLogic.h"
 #include "AnniversaryState.h"
+#include "SetupPortal.h"
 #include "BrightnessService.h"
 #include "StorageStats.h"
 #include "DeviceStore.h"
@@ -113,6 +114,7 @@ uint32_t pendingResetRequestedAtMs = 0;
 HomeScreen homeScreen(display, unicodeText, photos, clockTime, messageService,
                       alarmService);
 AlarmSettingsScreen alarmSettings(display, unicodeText);
+SetupPortal setupPortal;
 RingingScreen ringingScreen(display, unicodeText);
 MessagePopup messagePopup(display, unicodeText, messageService);
 MessagesListScreen messagesListScreen(display, unicodeText, messageService,
@@ -131,6 +133,8 @@ enum class ScreenMode : uint8_t {
   AnniversaryGallery,
   AnniversarySync,
   AnniversaryOpening,
+  Settings,
+  PhoneSetup,
 };
 ScreenMode screenMode = ScreenMode::Home;
 
@@ -643,6 +647,7 @@ bool tinyWavCanOverlapNtfy(NetworkOwner owner) {
 
 void showRinging() {
   const uint32_t recognizedAtMs = millis();
+  setupPortal.preempt();
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   if (rtcTestSchedule && alarmService.origin() == alarmclock::AlarmOrigin::Scheduled) {
     rtcTestRingStartedMs = recognizedAtMs;
@@ -968,16 +973,38 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     }
     return;
   }
+  if (screenMode == ScreenMode::PhoneSetup) {
+    if (x >= 175 && y >= 184) setupPortal.cancel();
+    return;
+  }
+  if (screenMode == ScreenMode::Settings) {
+    if (x < 48 && y < 48) {
+      screenMode = ScreenMode::AlarmSettings;
+      alarmSettings.setHardwareAllowed(alarmService.hardwareAllowed());
+      alarmSettings.draw();
+    } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
+      const bool ota = otaService && (otaService->needsNetworkExclusivity() ||
+                                      otaService->rebootPending());
+      const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
+                         alarmAudio.isPlaying();
+      if (setupPortal.request(ota, alarm)) screenMode = ScreenMode::PhoneSetup;
+      else setupPortal.menu(display, unicodeText, true);
+    }
+    return;
+  }
   if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
-      anniversaryState.invitationReady()) {
+      anniversaryState.invitationReady() && !(x >= 210 && y >= 155)) {
     drawAnniversaryInvitation();
     return;
   }
 
   if (screenMode == ScreenMode::AlarmSettings) {
     const AlarmSettingsScreen::Action action = alarmSettings.handleTap(x, y);
-    if (action == AlarmSettingsScreen::Action::Cancel) {
+    if (action == AlarmSettingsScreen::Action::Settings) {
+      screenMode = ScreenMode::Settings;
+      setupPortal.menu(display, unicodeText, false);
+    } else if (action == AlarmSettingsScreen::Action::Cancel) {
       showHome();
     } else if (action == AlarmSettingsScreen::Action::Save) {
       if (alarmService.applyConfig(alarmSettings.editConfig())) {
@@ -1265,6 +1292,8 @@ void handlePhysicalInputs() {
   for (std::uint32_t index = 0; index < snoozeCount; ++index) {
     if (screenMode == ScreenMode::Ringing) {
       snoozeAlarm(alarmaudit::SnoozeSource::PhysicalButton);
+    } else if (setupPortal.active()) {
+      setupPortal.cancel();
     } else {
       showHome();
       Serial.println("[INPUT] button dismiss");
@@ -1619,6 +1648,12 @@ void executeAlarmCommand(const char* command) {
 }
 
 void executeCommand(const char* command) {
+  if (setupPortal.active() && strcmp(command, "d") && strcmp(command, "alarm") &&
+      strcmp(command, "alarm test") && strcmp(command, "photos status") &&
+      strcmp(command, "ntfy") && strcmp(command, "wifi status")) {
+    Serial.println("[SETUP] busy");
+    return;
+  }
   if (command[0] == '\0') {
     return;
   }
@@ -3337,7 +3372,8 @@ void loop() {
 
   if (!ringing) updateMessagePopup();
   const TimeService::Snapshot& anniversaryNow = clockTime.snapshot();
-  if (!ringing && !browsingMemories() && anniversaryStateReady && anniversaryNow.valid) {
+  if (!ringing && !setupPortal.active() && !browsingMemories() &&
+      anniversaryStateReady && anniversaryNow.valid) {
     const anniversary::Date localDate = anniversary::fromLocalSnapshot(
         true, anniversaryNow.year, anniversaryNow.month, anniversaryNow.day,
         anniversaryNow.hour, anniversaryNow.minute);
@@ -3372,7 +3408,7 @@ void loop() {
                                       !brightness.screenBlanked();
   immichConditions.wifiConnected = clockTime.wifiConnected();
   immichConditions.sdMounted = sdIsMounted;
-  immichConditions.otaClear = !otaExclusive;
+  immichConditions.otaClear = !otaExclusive && !setupPortal.active();
   immichConditions.resetClear = true;
   immichConditions.alarmArmed =
       alarmService.state() == alarmclock::AlarmState::Armed;
@@ -3394,7 +3430,7 @@ void loop() {
       (immichCanStart || immichSync->needsProcessingMemoryExclusivity() ||
        immichSync->ownsNetwork() ||
        (immichSync->pending() && immichsync::safeToSync(immichConditions)));
-  if (immichDemand || otaExclusive) {
+  if (immichDemand || otaExclusive || setupPortal.active()) {
     ntfyClient.setPaused(true);
   }
   // setPaused is a request, not synchronous destruction. Do not enter another
@@ -3404,6 +3440,11 @@ void loop() {
   }
   const bool workerQuiescent = immichSync == nullptr ||
                                immichSync->processingQuiescent();
+  const bool setupReady = !otaExclusive && workerQuiescent && ntfyClient.quiescent() &&
+      (!immichSync || !immichSync->ownsNetwork()) &&
+      networkLease().owner() == NetworkOwner::None;
+  if (setupPortal.update(setupReady, ringing || alarmAudio.isPlaying(), clockTime,
+                         photos.count(), display, unicodeText) && !ringing) showHome();
   if (ringing) {
     // Let existing owners cancel, but don't start photo/UI/background work.
     if (otaService != nullptr) {
@@ -3465,7 +3506,8 @@ void loop() {
   if (otaService != nullptr) {
     const bool immichReleased = immichSync == nullptr ||
         (!immichSync->ownsNetwork() && !immichSync->needsProcessingMemoryExclusivity());
-    if ((!otaExclusive || (workerQuiescent && immichReleased)) && ntfyClient.quiescent()) {
+    if (!setupPortal.active() && (!otaExclusive || (workerQuiescent && immichReleased)) &&
+        ntfyClient.quiescent()) {
       otaService->update(otaConditions);
     } else {
       // OTA rollback/first-boot health is local and must never await networking.
@@ -3481,7 +3523,7 @@ void loop() {
   #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
       !diagnosticNtfyAuthorized ||
   #endif
-      otaExclusive || immichDemand || networkExclusive ||
+      setupPortal.active() || otaExclusive || immichDemand || networkExclusive ||
       ntfyowner::alarmGuard(clockTime.snapshot().valid,
           alarmService.state()!=alarmclock::AlarmState::Armed,minutesUntilNextScheduledAlarm()) ||
       (immichSync != nullptr && (immichSync->ownsNetwork() ||
@@ -3495,7 +3537,7 @@ void loop() {
   ntfyClient.setPaused(ntfyPaused);
   ntfyClient.update(clockTime.wifiConnected(),!alarmAudio.isPlaying() &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
-      !otaExclusive && !networkExclusive &&
+      !setupPortal.active() && !otaExclusive && !networkExclusive &&
       (immichSync==nullptr || (!immichSync->ownsNetwork() &&
                                !immichSync->needsProcessingMemoryExclusivity())));
   anniversary::PollConditions pollConditions;
@@ -3524,7 +3566,7 @@ void loop() {
       else galleryError();
     }
   }
-  if (monthlySyncActive() && !brightness.screenBlanked()) {
+  if (!setupPortal.active() && monthlySyncActive() && !brightness.screenBlanked()) {
     if (screenMode != ScreenMode::AnniversarySync ||
         anniversaryProgressIndex != immichSync->progressAssetIndex() ||
         anniversaryProgressStage != immichSync->workerState()) {
