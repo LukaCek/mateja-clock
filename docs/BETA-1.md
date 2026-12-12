@@ -2,8 +2,9 @@
 
 Branch `feature/storage-v2-qualification`, version **1.1.1** (unchanged OTA
 semantic version), original firmware `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
-See [incremental gallery publication](#incremental-gallery-publication)
-for the subsequent firmware and device results.
+See [anniversary interaction](#anniversary-interaction) for the current
+installed build and [incremental gallery publication](#incremental-gallery-publication)
+for the preceding activation work.
 Use the full `[BETA]` revision and local SHA-256, not the version alone.
 No release or tag. No hardware runs in CI.
 
@@ -406,7 +407,7 @@ There is no calibrated host-command-to-ring latency from this run.
   comparison/copy work; this isolated fixture starts after that interval.
   No driver changes, full album redownload or repeat hour-long observation.
 
-### Installed normal beta
+### Publication build (superseded)
 
 Normal Tiny `744851a55c7eb7a03972defb6e0d8538ac823544`, version 1.1.1,
 1,405,520 bytes, SHA-256
@@ -426,6 +427,90 @@ listings** outside activation, peaked at 1.888 s for dispatch and scheduler.
 The exact cause was not separately timed. Final free heap was 100,700 B;
 loop/touch stack margins were 8,644/2,284 B. No activation was forced on
 the live generation. The normal beta was left installed.
+
+## Anniversary interaction
+
+### Reproduction on the previous revision
+
+`744851a` reported mode 5, ready, baseline 80, reveal 76, viewed no and
+an active metadata refresh on the installed clock. A host replay of its
+actual invitation branch with the same central tap (150, 130) entered the
+gallery when idle, but returned without a screen change when active. This
+was a handler replay, not a reconstruction of the user's physical touch.
+
+The old poll timer started at request time. On the CYD a no-change sync
+completed, saved anniversary state and immediately scheduled another
+refresh before the next status query. A long refresh could therefore keep
+the handler's `!active()` gate closed almost continuously. A separate
+issue was the progress overlay: it also covered background conversions.
+
+### Policy
+
+* Eligibility remains the 11th at local midnight and later catch-up.
+  An offline/pending request does not lock the UI. Only an **active initial
+  monthly sync** takes over the awake screen, including metadata, staging
+  and activation. Touch navigation and ordinary slides wait; the existing
+  scheduler, alarm controls, worker cancellation and journal turns remain.
+  Failed monthly work returns to Home with the existing retry and terminal
+  storage-fault gates.
+* Invitation taps show `Odpiram...` immediately. An unstarted refresh is
+  discarded; pre-journal work is cancelled through the current owner.
+  While HTTPS unwinds, committed reads can proceed under the SD arbiter.
+  Conversion must release the decoder before rendering. Once journal
+  preparation has succeeded, publication pauses while browsing instead of
+  abandoning the swap. Navigation uses the reader-visible generation only.
+* Opening reconciles reveal IDs with the committed record count and IDs.
+  Failed reads or renders return to a retry prompt. Back preserves viewed
+  state. The visible invitation can poll again after 30 seconds; the
+  deadline resets at completion (60 seconds after failure) rather than
+  immediately restarting overdue work. No refresh progress takeover.
+
+### CYD interaction results
+
+The temporary test build used the existing grace diagnostic, a separate
+SD directory with copies of all 80 photos, state and invitation, and
+read-only access to the Wi-Fi and Immich configuration. It injected tap
+coordinates into the real input queue. Times below are individual host
+command-to-render-log observations, not physical touch measurements or
+worst-case guarantees. The log is emitted after successful JPEG rendering,
+before the footer. The feedback handler took 19–20 ms.
+
+| Case | Observed on CYD |
+|---|---|
+| Idle invitation | First memory 397 ms; next and previous rendered 2/76 and 1/76 |
+| Pending refresh | Same-turn tap opened 1/76; request cleared without starting |
+| Authenticated background metadata | 398 ms to 1/76 while worker still cancelling; gallery remained open after teardown |
+| Background conversion | Injected a copied JPEG into the normal processing phase; worker was decoding. Cancellation 53 ms, SD release 52 ms, 643 ms to 1/76 |
+| Back | Invitation again, 76 unviewed |
+| Initial failure | Staged count 81 with 80 files: stayed blank until wake, progress visible after wake, ordinary navigation suppressed, failed validation returned to Home |
+| Initial success | Entered monthly publication with 80 staged photos and 76 supplied reveal IDs. Activation 22.100 s including alarm; state save 423 ms; invitation 76, viewed no |
+| Scheduled alarm | Injected eligible time after promotion, scheduled RING, muted WAV proved at 421 ms, timed STOP, active verification resumed |
+| Explicit completion | Opened 1/76, tapped Končaj, returned Home; fixture reboot reloaded 80/76 viewed yes |
+
+Two host checks initially sampled before Back and the failure-screen redraw
+finished; subsequent status and navigation verified the transitions. The
+test supplied monthly work at activation, not a calendar wait or full
+redownload. The retry was requested explicitly. No physical touch,
+new acoustic test or new power-loss injection. The journal-pause rule was
+tested natively. The isolated directory was removed before installation.
+
+### Installed Phase 1 beta
+
+Normal Tiny 1.1.1 `de0548f13bb8cbe08b254565fe5cedbd0b1af579`,
+1,406,864 bytes, SHA-256
+`c4ff2f80e40756e165e701d6982a58e65c8dde7196ed5e30cb85127b0c3f4733`.
+265 native and 46 Python tests, 26,100 PCM and 455 adapter assertions,
+16 companion source tests and both Tiny and legacy builds passed.
+[Firmware CI](https://github.com/LukaCek/mateja-clock/actions/runs/49020434967)
+passed. Only CYD OTA0 was flashed. The installed binary and unchanged
+OTA selection matched by digest; boot revision and selected slot agreed.
+
+After reboot: all 80 numbered file sizes matched the prior inventory,
+no swap journal or fixture, baseline 80, reveal **76 unviewed**. Disabled
+06:55, days 127, snooze 10, volume 100 and the handled key were unchanged.
+Home next and automatic random renders took 283 and 273 ms respectively;
+six renders, zero failures at final status, NTP valid. The live invitation
+was not completed. No NVS erase, settings migration or SD reformat.
 
 ## Recovery
 

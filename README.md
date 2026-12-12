@@ -30,6 +30,12 @@ The [incremental publication follow-up](docs/BETA-1.md#incremental-gallery-publi
 addresses the original 24.515 s dispatch stall. Use `!d` to check both
 scheduler and touch dispatch gaps.
 
+The monthly anniversary sync becomes eligible on the 11th at local
+midnight. When the clock can sync, an awake display shows progress.
+Once the invitation is ready, tap it to open the saved memories even
+during a refresh. **Nazaj** returns to the invitation; **Končaj** marks
+the set viewed. See the [interaction checks](docs/BETA-1.md#anniversary-interaction).
+
 * **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
   handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,
   Immich and OTA repository. Each group uses versioned CRC-checked A/B blobs.
