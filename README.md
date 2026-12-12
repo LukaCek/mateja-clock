@@ -21,6 +21,11 @@ below also covers development targets: the normal Tiny beta excludes test
 fixtures, failure injection, worker probes, synthetic messages and handled-day
 reset. Use `!d` for service gaps and `!alarm test` for a manual audition.
 
+Immich publishes a complete album generation. One unsupported preview can
+block all new photos while the previous slideshow stays available. See the
+[JPEG compatibility audit](docs/IMMICH-PREVIEW-AUDIT.md) for the tested
+single-asset regeneration procedure and remaining limitations.
+
 * **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
   handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,
   Immich and OTA repository. Each group uses versioned CRC-checked A/B blobs.

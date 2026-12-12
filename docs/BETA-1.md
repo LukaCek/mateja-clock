@@ -58,9 +58,32 @@ subsequent readout confirmed valid storage. Backup verified (59.782 ms peak).
 * Immich returned 80 records with 76 changes. A 344,151-byte HTTP 200
   preview used SOF1, outside the baseline JPEG contract. Validation stopped
   the transaction after 23 conversion jobs. The four active photos survived;
-  no partial generation was promoted. The in-memory incompatible ID/version
-  check now precedes restaging, and a failed pending invitation returns to
-  Home. A compatible server rendition is needed to complete this album.
+  no partial generation was promoted.
+
+### Can one SOF1 image block the rest? Yes.
+
+The unit of publication is the **whole album generation**. On the first
+live attempt, the 23 preceding conversion jobs did not add any photos to
+the slideshow. Processing stopped at the incompatible preview. Later assets
+were not tried in that transaction. The four
+previously published photos remained available. Even compatible new images
+cannot become visible from this failed transaction.
+
+The installed code retains this policy. `JpegValidation.cpp` rejects marker
+`0xC1`. In `ImmichSyncService.cpp`, `pumpDownload()` records the ID/version
+in RAM and calls `fail()`, which reports zero new IDs and returns to idle.
+`activate()` requires all records and a validated staged generation. On a
+retry in the same boot, `compareNextRecord()` rejects the same changed
+ID/version before restaging. This avoids repeating the conversion work;
+it **does not skip the bad image and continue**. A reboot loses that cache.
+A compatible replacement with a new revision or an album without the
+offending asset can be retried. No remote album changes were made. Failed
+pending invitations return to Home. Metadata failures before the JPEG
+download are separate from this format rejection.
+
+The [subsequent host audit](IMMICH-PREVIEW-AUDIT.md) checked all 80 previews
+and all 80 thumbnails. Targeted regeneration fixed the first rejection;
+17 other SOF1 previews still prevent publication. No original was removed.
 
 ## Installed-device observations
 
