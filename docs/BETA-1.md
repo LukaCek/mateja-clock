@@ -126,6 +126,57 @@ schedule, date injection or switch changes. Scheduled RTC, +600/+601 s,
 snooze, fallback and replay results are prior [qualification](STORAGE-V2.md)
 evidence. Battery retention through full power loss remains untested.
 
+## Final mixed workload — 60 min 6.302 s
+
+Left normal Tiny `ce5d154` installed. Observed the post-verification boot
+while the ordinary slideshow, anniversary retry, Immich metadata, rendition
+download/conversion and ntfy reconnects ran. Sampled `!ntfy`, `!photos
+status`, `!rtc` and `!d` every five minutes; read storage, alarm, OTA and
+anniversary status at the end. No test schedule or synthetic input. The
+single authorized server-side rendition regeneration occurred near the end.
+The manual ring and OTA checks above are separate from this timed window.
+
+| Service opportunity | Mean | Maximum | Gaps >250 ms / intervals |
+|---|---:|---:|---:|
+| All main-loop touch dispatch | 3.152 ms | 2,615.118 ms | 142 / 1,142,878 |
+| Immich worker active | ~3.124 ms | 406.694 ms | 85 / 835,050 |
+| Automatic photo/refresh | ~283.421 ms | 424.587 ms | 114 / 119 |
+| ntfy connecting | 3.033 ms | 313.039 ms | 4 / 37,337 |
+
+Counts are differences between first and last `!d` readings; means derived
+from integer cumulative means are approximate. ntfy had no readings at
+the start. Maxima are since boot. Categories overlap and are sampled at
+dispatch; they do not prove which function consumed a gap. The **21.901 s
+stall did not recur**. The all-loop maximum rose from 488 ms to 2.615 s
+in the last sampling interval, during the transition from metadata to
+asset processing. Exact cause unmeasured. The independent sampler's
+since-boot peak was 109.397 ms. There were no actual taps or queue drops
+in this hour. Ordinary dispatch improved, but a 250 ms worst-case response
+is **not** established.
+
+* **Stability:** no observed reboot, watchdog, panic, allocation failure,
+  mount failure or terminal storage fault. All 26 time readings were valid and
+  connected. Photo renders rose from 4 to 119, zero render failures; the
+  final render average/maximum was 227/250 ms.
+* **SD reliability remains partial.** The photo worker reported **14 write
+  failures** (13 raster, one encoder) across eight retry sequences. The
+  existing fresh-attempt recovery ran after 750 ms, up to three retries;
+  no five-attempt exhaustion. Separately, SDK VFS warnings concerned
+  missing paths on temporary-file cleanup/open. The evidence does not
+  isolate the hardware, filesystem or driver as the cause.
+* **Margins:** sampled free heap / largest block lows 32,792 / 28,660 B;
+  final status 55,932 / 45,044 B during processing. Stack watermarks
+  loop 8,644, touch 2,284, photo worker 2,328 and ntfy 5,864 B. Fifteen
+  authenticated HTTP 200 stream openings; ntfy connect minima 46,372 /
+  42,996 B. No steady-state leak conclusion from mixed phases.
+* **Sync incomplete:** 10 `metadata_edits`, 3 `metadata_body`, one
+  `not_baseline_jpeg` and one `source_incompatible_cached` failure. The
+  metadata/body failure cause is unresolved; do not attribute all retries
+  to SOF1. No promotion. Four photos stayed active, the anniversary reveal
+  remained pending, and scheduled alarm configuration and handled key
+  remained intact. Physical controls, live message delivery/ack and an
+  actual HTTPS OTA install were not exercised in this window.
+
 ## Recovery
 
 Preserve live NVS, SD, partition table, OTA selection and coredump. Verify
