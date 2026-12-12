@@ -142,3 +142,9 @@ in-flight attempt returned to idle, verified the installed OTA0 binary in
 place and reset once to discard the RAM-only rejection. The same normal
 `ce5d154` beta restarted the pending anniversary sync. No settings were
 cleared. Successful host decoding and device publication are distinct checks.
+
+**Device follow-up: PASS.** The installed beta matched the 80 audited
+records, reused four, converted 76 and activated the full generation.
+All 80 active photos rendered in one sequential wrap after reboot. See
+[device results](BETA-1.md#complete-80-photo-sync--2026-12-12) for the
+timings, recovered SD errors and remaining activation stall.

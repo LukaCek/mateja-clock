@@ -21,10 +21,12 @@ below also covers development targets: the normal Tiny beta excludes test
 fixtures, failure injection, worker probes, synthetic messages and handled-day
 reset. Use `!d` for service gaps and `!alarm test` for a manual audition.
 
-Immich publishes a complete album generation. One unsupported preview can
-block all new photos while the previous slideshow stays available. See the
-[JPEG compatibility audit](docs/IMMICH-PREVIEW-AUDIT.md) for the tested
-single-asset regeneration procedure and remaining limitations.
+**80/80 photos synced and rendered on the CYD** after targeted regeneration
+of 18 older SOF1 previews. Immich publishes a complete generation; one
+unsupported preview can block new photos while the previous slideshow stays
+available. See the [JPEG compatibility audit](docs/IMMICH-PREVIEW-AUDIT.md)
+and [device results](docs/BETA-1.md#complete-80-photo-sync--2026-12-12).
+Final activation blocked input dispatch for 24.515 s in this run.
 
 * **Internal NVS:** the alarm (enable, local time, weekdays, snooze, volume,
   handled occurrence), brightness, anniversary start date, Wi-Fi, ntfy,

@@ -200,6 +200,94 @@ were used in any chain. The evidence supports short writes rather than JPEG
 format errors, insufficient capacity or a recorded arbiter timeout. It
 doesn't distinguish card, bus, driver or filesystem causes. No tuning applied.
 
+## Complete 80-photo sync — 2026-12-12
+
+**PASS for complete album publication and rendering; PARTIAL for
+responsiveness and SD reliability.** This follow-up supersedes the earlier
+four-photo sync outcome, not the measurements from the separate hour above.
+Only the authorized [rendition regenerations](IMMICH-PREVIEW-AUDIT.md) were
+needed. No firmware, decoder, partition, alarm or global server setting
+changes. Normal `ce5d154` stayed installed. `verify_flash` matched the
+1,403,520-byte Tiny file before the cache-clearing reset and again after
+promotion. Boot reported the same revision, OTA0 running and selected.
+
+### Ordinary anniversary sync
+
+The pending anniversary scheduled the normal path. Serial capture used
+host monotonic timestamps and `!photos status` / `!d` samples approximately
+once per minute. Times are between log events, not instrumented CPU time.
+
+* **36 min 43.419 s** from the first post-reset sync start through completion,
+  including two `metadata_edits` failures after 29.716 s and 269.871 s
+  and normal retry delays. No manual adoption or repeated generation.
+* **29 min 43.564 s** for the successful third attempt. Metadata and
+  comparison reached `remote=80 local=4 changed=76` at 312.251 s.
+  The 80 remote record prefixes were unique and matched the full host
+  inventory in order. Positions 1, 2, 3 and 56 were reused. All 76 changed
+  IDs had successful worker results, no missing or extra IDs, and equal
+  nonzero claimed/actual byte counts. The clock reported `complete remote=80
+  changed=76 downloaded=76 processed=76`.
+* **12 recovered write failures** in 88 worker attempts: 10 raster short
+  writes and two encoder mismatches. Ten items needed a retry, two of them
+  a second retry. No five-attempt exhaustion, watchdog, unexpected reset,
+  panic or reported allocation failure. Root cause of the writes and the
+  two metadata failures remains unresolved.
+* Of 31 photo-status samples during the successful attempt and immediate
+  follow-up, minimum free heap was **32,020 B**, minimum largest block
+  **26,612 B**; after sync 54,308 / 49,140 B. Watermarks: loop 8,644 B,
+  touch 2,300 B, photo worker including network 2,320 B, conversion jobs
+  alone 8,000 B. These are sampled margins, not exhaustive allocation traces.
+
+### Publication, anniversary and slideshow
+
+The active count stayed four throughout processing. Staging validation
+completed at 1,774.271 s, followed by the manifest-ready message for 80,
+the first render and `activated count=80` at 1,783.516 s. This matches the
+journaled path in `ImmichSyncService::activate()`: check all 80 staged
+320×240 baseline files and EOI, move old and new generations, promote
+manifest and state, validate again and reload before removing the previous
+generation. No intermediate mixed count was observed. This verifies a
+successful atomic publication by the application, not power-loss injection
+at each filesystem operation.
+
+* Status returned idle, `remote=80 local=80 error=none`. The invitation
+  appeared on camera; anniversary state became ready, baseline 80, reveal
+  76, viewed **no**. The invitation refresh scheduled normally. The reset
+  for persistence verification interrupted that refresh before a result.
+  The baseline, reveal and unviewed state survived. The anniversary gallery
+  contains the **76 new** photos by design; the main album has all 80.
+  The private invitation was not marked viewed or stepped through by touch.
+* After reboot the active manifest loaded with count 80. `!ls /clock` showed
+  the 77-byte manifest and 12,168-byte sync state with no swap journal.
+  `!ls /clock/photos` returned exactly 80 nonempty files, 1,917,558 B total.
+  The active sizes of all 76 converted files matched their worker outputs.
+  The manifest is count-based; ID coverage was checked against the remote
+  records, conversion logs and numbered files, not a raw SD state dump.
+* `!n` 80 times rendered every active number in sequence, wrapping once,
+  zero skips or decode failures. Median/max Home render 279.5/329 ms.
+  Automatic random renders occurred before and after the sweep. Final
+  boot counters: 87 successful renders, zero failures, Home active, valid
+  NTP time, ntfy HTTP 200, disabled 06:55 alarm and handled key preserved.
+
+### Remaining responsiveness issue
+
+The original HTTPS stall was absent during worker activity, but **final
+publication blocked main-loop dispatch for 24.515 s**. Between the first
+successful-attempt sample and the closing status, 463,356 dispatch intervals
+averaged approximately 3.88 ms, 107 exceeded 250 ms. Worker-active intervals
+averaged about 3.49 ms, maximum 406.633 ms. Independent touch sampling
+peaked at 106.201 ms. No physical latency is inferred.
+
+The overall peak rose from 842.877 ms immediately before promotion to
+24,515.476 ms afterward. The final worker finished 14.406 s before the
+staging-complete log. From the temporary manifest cleanup to staging
+completion was 13.791 s, then another 9.245 s to activation. The main
+loop runs the whole activation and anniversary completion synchronously
+before its next scheduler and input pass. This is a separate, measured
+limitation from the earlier 2.615 s event. No speculative fix was applied.
+The later serial directory listing and render sweep had a separate 1.941 s
+peak; these operations were outside the timed sync.
+
 ## Recovery
 
 Preserve live NVS, SD, partition table, OTA selection and coredump. Verify
