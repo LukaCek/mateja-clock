@@ -8,26 +8,40 @@
 #include <new>
 
 #include "SdArbiter.h"
+#include "PhotoService.h"
 
 namespace {
 constexpr char kPath[] = "/clock/anniversary.json";
 constexpr char kTempPath[] = "/clock/anniversary.tmp";
 constexpr char kPreviousPath[] = "/clock/anniversary.prev";
-constexpr char kImmichStatePath[] = "/clock/immich_sync.json";
 constexpr uint32_t kSdWaitMs = 25;
 
-bool readLine(File& file, char* output, size_t capacity) {
-  size_t used = 0;
-  while (file.available()) {
-    const int value = file.read();
-    if (value == '\n') break;
-    if (value == '\r') continue;
-    if (used + 1 >= capacity) return false;
-    output[used++] = static_cast<char>(value);
+// Avoid an SD available()/read() pair per byte on each verification pass.
+class Lines {
+ public:
+  explicit Lines(File& file) : file_(file) {}
+  bool next(char* output, size_t capacity) {
+    size_t used = 0;
+    for (;;) {
+      if (pos_ == end_) {
+        pos_ = 0;
+        end_ = file_.read(buffer_, sizeof(buffer_));
+        if (!end_ || end_ > sizeof(buffer_)) break;
+      }
+      const char value = buffer_[pos_++];
+      if (value == '\n') break;
+      if (value == '\r') continue;
+      if (used + 1 >= capacity) return false;
+      output[used++] = value;
+    }
+    output[used] = '\0';
+    return used != 0;
   }
-  output[used] = '\0';
-  return used != 0;
-}
+ private:
+  File& file_;
+  uint8_t buffer_[512];
+  size_t pos_ = 0, end_ = 0;
+};
 
 const char* statusName(AnniversaryState::MonthStatus status) {
   switch (status) {
@@ -86,8 +100,9 @@ bool AnniversaryState::recover() {
 
 bool AnniversaryState::load(const char* path) {
   File file = SD.open(path, FILE_READ);
+  Lines lines(file);
   char line[256];
-  if (!file || !readLine(file, line, sizeof(line))) {
+  if (!file || !lines.next(line, sizeof(line))) {
     if (file) file.close();
     return false;
   }
@@ -125,7 +140,7 @@ bool AnniversaryState::load(const char* path) {
   }
   uint16_t baseline = 0;
   uint16_t reveal = 0;
-  while (readLine(file, line, sizeof(line))) {
+  while (lines.next(line, sizeof(line))) {
     StaticJsonDocument<128> item;
     if (deserializeJson(item, line) || item.overflowed() ||
         !item["kind"].is<const char*>() || !item["id"].is<const char*>()) {
@@ -177,15 +192,16 @@ bool AnniversaryState::write(const char* path) const {
               relationshipDate_.year, relationshipDate_.month,
               relationshipDate_.day, monthKey_, statusName(status_),
               viewed_ ? "true" : "false", baselineCount_, revealCount_);
-  File committed = SD.open(kImmichStatePath, FILE_READ);
+  File committed = SD.open(PhotoService::committedStatePath(), FILE_READ);
+  Lines lines(committed);
   char line[256];
   uint16_t writtenBaseline = 0;
-  if (!committed || !readLine(committed, line, sizeof(line))) {
+  if (!committed || !lines.next(line, sizeof(line))) {
     if (committed) committed.close();
     file.close();
     return false;
   }
-  while (readLine(committed, line, sizeof(line))) {
+  while (lines.next(line, sizeof(line))) {
     StaticJsonDocument<256> item;
     if (deserializeJson(item, line) || !item["id"].is<const char*>()) {
       committed.close(); file.close(); return false;
@@ -228,11 +244,12 @@ bool AnniversaryState::save() {
 
 bool AnniversaryState::refreshBaselineFromCommittedState() {
   baselineCount_ = 0;
-  File file = SD.open(kImmichStatePath, FILE_READ);
+  File file = SD.open(PhotoService::committedStatePath(), FILE_READ);
+  Lines lines(file);
   char line[256];
   if (!file) return false;
-  if (!readLine(file, line, sizeof(line))) { file.close(); return false; }
-  while (readLine(file, line, sizeof(line))) {
+  if (!lines.next(line, sizeof(line))) { file.close(); return false; }
+  while (lines.next(line, sizeof(line))) {
     StaticJsonDocument<256> item;
     if (deserializeJson(item, line) || !item["id"].is<const char*>()) {
       file.close(); return false;

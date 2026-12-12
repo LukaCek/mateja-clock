@@ -25,6 +25,9 @@ class PhotoService {
 
   StartResult begin(bool (*recoverStorage)() = nullptr);
   bool reloadManifest();
+  // Keep the last published generation visible across verification turns.
+  static void usePrevious(bool previous) { previous_ = previous; }
+  static const char* committedStatePath();
   void restoreJpegRenderer();
   bool next();
   bool previous();
@@ -46,6 +49,8 @@ class PhotoService {
   uint32_t lastRenderMs() const { return stats_.lastRenderMs; }
 
  private:
+  static bool previous_;
+  bool verifying_ = false;
   static constexpr uint16_t kNoPhoto = UINT16_MAX;
 
   static bool jpegBlock(int16_t x, int16_t y, uint16_t width,

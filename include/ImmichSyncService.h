@@ -140,7 +140,14 @@ class ImmichSyncService {
   bool submitProcessing();
   bool startWorkerSelfTest();
   void cleanupProcessingFiles(bool removeDownload = true);
-  bool storageReadableForRetry();
+  uint16_t retryCheckCount_ = 0;
+  photoretry::Failure retryCheck_;
+  enum class Publication : uint8_t {
+    Manifest, Staged, Prepare, MoveOld, MoveNew, Promote, Active, Reload, Cleanup, Done
+  };
+  Publication publication_ = Publication::Manifest;
+  uint16_t checked_ = 0;
+  uint32_t publicationStart_ = 0;
   bool activate();
   void completeNoChange();
   void deferActive(const char* reason);

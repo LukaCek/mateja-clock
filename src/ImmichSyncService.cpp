@@ -250,6 +250,7 @@ bool saveHttpBody(HTTPClient& http, WiFiClient* stream, const char* path,
 }
 
 bool validateBaselineFile(const char* path);
+bool validateBaselineFile(File& file);
 
 // True only when the stream really ends in an EOI marker (FF D9). Every other
 // check in this file stops at the SOF header: a JPEG truncated by a lost write
@@ -257,19 +258,14 @@ bool validateBaselineFile(const char* path);
 // header validator while refusing to decode (JDR_INP). 0xFF is escaped as
 // 0xFF 0x00 inside entropy-coded data and FF D9 is never emitted mid-scan, so
 // FF D9 as the final two bytes can only be a genuine end of image.
-bool jpegFileComplete(const char* path) {
-  File file = SD.open(path, FILE_READ);
-  if (!file) return false;
+bool jpegFileComplete(File& file) {
   const uint32_t size = static_cast<uint32_t>(file.size());
-  const bool ok = size >= 4 && file.seek(size - 2) && file.read() == 0xFF &&
-                  file.read() == 0xD9;
-  file.close();
-  return ok;
+  return size >= 4 && file.seek(size - 2) && file.read() == 0xFF &&
+         file.read() == 0xD9;
 }
 
-bool validateGeneration(const char* directory, const char* manifestPath,
-                         uint16_t* countOut = nullptr,
-                         bool requireDimensions = false) {
+bool validateManifest(const char* manifestPath, uint16_t& countOut,
+                      bool requireDimensions) {
   File file = SD.open(manifestPath, FILE_READ);
   StaticJsonDocument<128> filter;
   filter["version"] = true;
@@ -298,24 +294,30 @@ bool validateGeneration(const char* directory, const char* manifestPath,
       (!manifest["photo_pipeline_version"].is<uint16_t>() ||
        manifest["photo_pipeline_version"].as<uint16_t>() !=
            kPhotoPipelineVersion)) return false;
-  for (uint32_t index = 1; index <= count; ++index) {
-    char path[96];
-    std::snprintf(path, sizeof(path), "%s/photo_%04u.jpg", directory,
-                  static_cast<unsigned>(index));
-    uint16_t width = 0, height = 0;
-    if (!SD.exists(path) ||
-        TJpgDec.getFsJpgSize(&width, &height, path, SD) != JDR_OK ||
-        width != 320 || height != 240) return false;
-    // getFsJpgSize only reads the SOF header, so a file truncated after the
-    // header (an encoder write that was silently lost still leaves a valid
-    // header) passes this check. Before a generation is ACTIVATED, require both
-    // a header-valid baseline JPEG and a real EOI marker, so a truncated file
-    // can never become the live generation. Boot and recovery keep the cheap
-    // check: the self-heal path in prepareStage repairs an already-live
-    // truncated file instead.
-    if (requireDimensions &&
-        (!validateBaselineFile(path) || !jpegFileComplete(path)))
-      return false;
+  countOut = static_cast<uint16_t>(count);
+  return true;
+}
+
+bool validateImage(const char* directory, uint16_t index, bool staged) {
+  char path[96];
+  std::snprintf(path, sizeof(path), "%s/photo_%04u.jpg", directory, unsigned(index));
+  File file = SD.open(path, FILE_READ);
+  if (!file) return false;
+  // A valid header alone does not detect a truncated scan.
+  if (staged && (!validateBaselineFile(file) || !jpegFileComplete(file) ||
+                 !file.seek(0))) return false;
+  // TJpgDec closes its File argument. Run this independent check last.
+  uint16_t width = 0, height = 0;
+  return TJpgDec.getFsJpgSize(&width, &height, file) == JDR_OK &&
+         width == 320 && height == 240;
+}
+
+bool validateGeneration(const char* directory, const char* manifestPath,
+                        uint16_t* countOut = nullptr) {
+  uint16_t count;
+  if (!validateManifest(manifestPath, count, false)) return false;
+  for (uint16_t index = 1; index <= count; ++index) {
+    if (!validateImage(directory, index, false)) return false;
   }
   if (countOut) *countOut = static_cast<uint16_t>(count);
   return true;
@@ -323,7 +325,10 @@ bool validateGeneration(const char* directory, const char* manifestPath,
 
 bool validateBaselineFile(const char* path) {
   File file = SD.open(path, FILE_READ);
-  if (!file) return false;
+  return file && validateBaselineFile(file);
+}
+
+bool validateBaselineFile(File& file) {
   jpegvalidation::Validator validator;
   uint8_t buffer[256];
   while (file.available() &&
@@ -332,7 +337,6 @@ bool validateBaselineFile(const char* path) {
     if (amount == 0) break;
     validator.consume(buffer, amount);
   }
-  file.close();
   const jpegvalidation::Result result =
       validator.result() == jpegvalidation::Result::kNeedMoreData
           ? validator.finish()
@@ -393,7 +397,8 @@ bool activeRecordFileValid(const char* filename) {
   if (filename == nullptr || filename[0] == '\0') return false;
   char path[96];
   std::snprintf(path, sizeof(path), "%s/%s", kActivePath, filename);
-  return validateBaselineFile(path) && jpegFileComplete(path);
+  File file = SD.open(path, FILE_READ);
+  return file && validateBaselineFile(file) && jpegFileComplete(file);
 }
 
 bool validateState(const char* statePath, uint16_t expectedCount) {
@@ -1635,16 +1640,28 @@ void ImmichSyncService::cleanupProcessingFiles(bool removeDownload) {
   processingRasterPath_[0] = '\0';
 }
 
-bool ImmichSyncService::storageReadableForRetry() {
-  // This is intentionally read-only. A successful full validation proves that
-  // the active generation and manifest remain readable before we create fresh
-  // per-attempt temporary paths. It cannot prove future writes will succeed.
-  if (SD.cardType() == CARD_NONE) return false;
-  return validateGeneration(kActivePath, kManifestPath);
-}
-
 bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
   if (!processingActive()) {
+    if (retryCheckCount_) {
+      // The write-retry gate also checks the entire live generation. Never
+      // start another worker until every file passes, one per scheduler turn.
+      SdArbiter::Guard sd(kMainSdWaitMs);
+      if (!sd) return true;
+      retryCheck_.filesystemReadable = validateImage(kActivePath, ++checked_, false);
+      if (retryCheck_.filesystemReadable && checked_ < retryCheckCount_) return true;
+      retryCheckCount_ = 0;
+      retryCheck_.alarmSafe = !conditions.abortNow && immichsync::safeToSync(conditions);
+      if (photoretry::decide(retryCheck_) != photoretry::Decision::kRetryFreshAttempt) {
+        storageFaultThisSession_ = true;
+        fail("storage_fault");
+        return true;
+      }
+      processingRetryAtMs_ = millis() + photoretry::kBackoffMs;
+      Serial.printf("[PHOTO_SYNC] storage write failure attempt=%u/%u; fresh retry in %lu ms\n",
+                    processingAttempts_, photoretry::kMaximumAttempts,
+                    static_cast<unsigned long>(photoretry::kBackoffMs));
+      return true;
+    }
     if (processingRetryAtMs_ != 0) {
       if (static_cast<int32_t>(millis() - processingRetryAtMs_) < 0) return true;
       processingRetryAtMs_ = 0;
@@ -1736,17 +1753,12 @@ bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
     // Never retry an unproven filesystem after a write error. The read-only
     // validation happens only after all failed handles were closed/deleted.
     if (photoretry::isStorageWriteFailure(retry)) {
-      retry.filesystemReadable = storageReadableForRetry();
-    }
-    const photoretry::Decision decision = photoretry::decide(retry);
-    if (decision == photoretry::Decision::kRetryFreshAttempt) {
-      processingRetryAtMs_ = millis() + photoretry::kBackoffMs;
-      Serial.printf("[PHOTO_SYNC] storage write failure attempt=%u/%u; fresh retry in %lu ms\n",
-                    processingAttempts_, photoretry::kMaximumAttempts,
-                    static_cast<unsigned long>(photoretry::kBackoffMs));
-      return true;
-    }
-    if (decision == photoretry::Decision::kStorageFault) {
+      if (SD.cardType() != CARD_NONE &&
+          validateManifest(kManifestPath, retryCheckCount_, false)) {
+        checked_ = 0;
+        retryCheck_ = retry;
+        return true;
+      }
       storageFaultThisSession_ = true;
       fail("storage_fault");
       return true;
@@ -1802,39 +1814,94 @@ bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
 
 bool ImmichSyncService::activate() {
   SdArbiter::Guard sd(kMainSdWaitMs);
-  if (!sd) return false;
+  if (!sd) return true;  // Retry this turn without advancing the cursor.
 
-  SD.remove(kManifestStagePath);
-  File manifest = SD.open(kManifestStagePath, FILE_WRITE);
-  if (!manifest) return false;
-  manifest.printf("{\"version\":1,\"count\":%u,\"width\":320,"
-                  "\"height\":240,\"photo_pipeline_version\":%u}\n",
-                  remoteCount_, kPhotoPipelineVersion);
-  manifest.flush();
-  manifest.close();
-  if (!validateGeneration(kStagePath, kManifestStagePath, nullptr, true)) return false;
-  Serial.printf("[PHOTO_SYNC] staging complete count=%u\n", remoteCount_);
-  if (!writeJournal("prepared")) return false;
-  removeTree(kPreviousPath);
-  SD.remove(kManifestPreviousPath);
-  SD.remove(kStatePreviousPath);
-  if (SD.exists(kActivePath) && !SD.rename(kActivePath, kPreviousPath)) return false;
-  if (SD.exists(kManifestPath) && !SD.rename(kManifestPath, kManifestPreviousPath)) {
-    recoverStorage();
-    return false;
+  uint16_t count = 0;
+  if (publication_ == Publication::Manifest) {
+    publicationStart_ = millis();
+    SD.remove(kManifestStagePath);
+    File manifest = SD.open(kManifestStagePath, FILE_WRITE);
+    if (!manifest) return false;
+    manifest.printf("{\"version\":1,\"count\":%u,\"width\":320,"
+                    "\"height\":240,\"photo_pipeline_version\":%u}\n",
+                    remoteCount_, kPhotoPipelineVersion);
+    manifest.flush();
+    manifest.close();
+    if (!validateManifest(kManifestStagePath, count, true) || count != remoteCount_)
+      return false;
+    checked_ = 0;
+    publication_ = Publication::Staged;
+    return true;
   }
-  if (SD.exists(kStatePath) && !SD.rename(kStatePath, kStatePreviousPath)) {
-    recoverStorage();
-    return false;
+  if (publication_ == Publication::Staged) {
+    if (!validateImage(kStagePath, ++checked_, true)) return false;
+    if (checked_ == remoteCount_) {
+      Serial.printf("[PHOTO_SYNC] staging complete count=%u elapsed_ms=%u\n",
+                    remoteCount_, unsigned(millis() - publicationStart_));
+      publication_ = Publication::Prepare;
+    }
+    return true;
   }
-  if (!writeJournal("old_moved") || !SD.rename(kStagePath, kActivePath) ||
-      !writeJournal("new_moved") ||
-      !SD.rename(kManifestStagePath, kManifestPath) ||
-      !SD.rename(kStateStagePath, kStatePath) || !writeJournal("promoted")) {
-    recoverStorage();
-    return false;
+  if (publication_ == Publication::Prepare) {
+    // Never overwrite a retained rollback set. Boot recovery owns it.
+    if (SD.exists(kPreviousPath) || SD.exists(kJournalPath) ||
+        !writeJournal("prepared")) return false;
+    SD.remove(kManifestPreviousPath);
+    SD.remove(kStatePreviousPath);
+    publication_ = Publication::MoveOld;
+    return true;
   }
-  if (!validateGeneration(kActivePath, kManifestPath) || !photos_.reloadManifest()) {
+  if (publication_ == Publication::MoveOld) {
+    if ((SD.exists(kActivePath) && !SD.rename(kActivePath, kPreviousPath)) ||
+        (SD.exists(kManifestPath) && !SD.rename(kManifestPath, kManifestPreviousPath)) ||
+        (SD.exists(kStatePath) && !SD.rename(kStatePath, kStatePreviousPath)) ||
+        !writeJournal("old_moved")) {
+      recoverStorage();
+      return false;
+    }
+    photos_.usePrevious(true);
+    publication_ = Publication::MoveNew;
+    return true;
+  }
+  if (publication_ == Publication::MoveNew) {
+    if (!SD.rename(kStagePath, kActivePath) || !writeJournal("new_moved")) {
+      photos_.usePrevious(false);
+      recoverStorage();
+      return false;
+    }
+    publication_ = Publication::Promote;
+    return true;
+  }
+  if (publication_ == Publication::Promote) {
+    if (!SD.rename(kManifestStagePath, kManifestPath) ||
+        !SD.rename(kStateStagePath, kStatePath) || !writeJournal("promoted")) {
+      photos_.usePrevious(false);
+      recoverStorage();
+      return false;
+    }
+    checked_ = 0;
+    publication_ = Publication::Active;
+    Serial.printf("[PHOTO_SYNC] promoted elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
+    return true;
+  }
+  if (publication_ == Publication::Active &&
+      (checked_ || (validateManifest(kManifestPath, count, false) && count == remoteCount_)) &&
+      validateImage(kActivePath, ++checked_, false)) {
+    if (checked_ == remoteCount_) {
+      publication_ = Publication::Reload;
+      Serial.printf("[PHOTO_SYNC] verified elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
+    }
+    return true;
+  }
+  if (publication_ == Publication::Reload) {
+    photos_.usePrevious(false);
+    if (photos_.reloadManifest()) {
+      publication_ = Publication::Cleanup;
+      return true;
+    }
+  }
+  if (publication_ != Publication::Cleanup) {
+    photos_.usePrevious(false);
     // Restore the prior generation only when one exists. On a first install,
     // retain the complete replacement rather than deleting the only set.
     if (validateGeneration(kPreviousPath, kManifestPreviousPath)) {
@@ -1849,11 +1916,28 @@ bool ImmichSyncService::activate() {
     }
     return false;
   }
-  removeTree(kPreviousPath);
+  // The retired photo directory is flat. Remove only one entry per turn.
+  File directory = SD.open(kPreviousPath, FILE_READ);
+  if (directory) {
+    File entry = directory.openNextFile();
+    if (entry) {
+      char path[128];
+      std::snprintf(path, sizeof(path), "%s/%s", kPreviousPath, entry.name());
+      entry.close();
+      directory.close();
+      if (SD.remove(path)) return true;
+      Serial.println("[PHOTO_SYNC] retired file cleanup deferred to boot");
+    } else {
+      directory.close();
+      SD.rmdir(kPreviousPath);
+    }
+  }
   SD.remove(kManifestPreviousPath);
   SD.remove(kStatePreviousPath);
   SD.remove(kJournalPath);
-  Serial.printf("[PHOTO_SYNC] activated count=%u\n", remoteCount_);
+  publication_ = Publication::Done;
+  Serial.printf("[PHOTO_SYNC] activated count=%u elapsed_ms=%u\n", remoteCount_,
+                unsigned(millis() - publicationStart_));
   return true;
 }
 
@@ -1883,6 +1967,7 @@ void ImmichSyncService::completeNoChange() {
 }
 
 void ImmichSyncService::fail(const char* error) {
+  retryCheckCount_ = 0;
   if (processingActive()) {
     requestProcessingCancel(error);
     return;
@@ -2215,7 +2300,12 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
     processDownloaded(conditions);
     return;
   }
-  if (active() && unsafeReason != nullptr) {
+  // After preparing the journal the transaction cannot be abandoned. Pause
+  // for alarms; finish local verification/cleanup even if Wi-Fi goes away
+  // or OTA is waiting for us to release exclusivity.
+  if (phase_ == Phase::kActivate && publication_ >= Publication::MoveOld) {
+    if (conditions.abortNow || !conditions.sdMounted) return;
+  } else if (active() && unsafeReason != nullptr) {
     deferActive(unsafeReason);
     return;
   }
@@ -2247,12 +2337,19 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
       }
       return;
     }
-    if (recordIndex_ >= remoteCount_) { phase_ = Phase::kActivate; return; }
+    if (recordIndex_ >= remoteCount_) {
+      publication_ = Publication::Manifest;
+      phase_ = Phase::kActivate;
+      return;
+    }
     if (!beginNextRecord()) fail("record_failed");
     return;
   }
   if (phase_ == Phase::kActivate) {
-    if (!activate()) { fail("activation_failed"); return; }
+    if (publication_ != Publication::Done) {
+      if (!activate()) fail("activation_failed");
+      return;  // Anniversary persistence gets a separate scheduler turn.
+    }
     const bool completedAdopt = adoptMode_;
     adoptMode_ = false;
     lastSuccessfulRemoteCount_ = remoteCount_;

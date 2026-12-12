@@ -178,7 +178,7 @@ struct GapStats {
                              label, count, uint32_t(total / count), peak, over250);
   }
 };
-GapStats dispatchGap, ringingGap, tlsGap, immichGap, photoGap;
+GapStats dispatchGap, schedulerGap, ringingGap, tlsGap, immichGap, photoGap;
 bool photoRenderedSinceDispatch = false;
 uint32_t lastPhotoChangeAt = 0;
 PhotoService::StartResult photoStartResult =
@@ -882,7 +882,8 @@ void drawAnniversarySync() {
   unicodeText.print("Nalagam nove spomine...");
   char progress[40];
   std::snprintf(progress, sizeof(progress), "Fotografija %u od %u",
-                immichSync ? immichSync->progressAssetIndex() + 1 : 0,
+                immichSync ? std::min<unsigned>(immichSync->progressAssetIndex() + 1,
+                                                immichSync->progressAssetCount()) : 0,
                 immichSync ? immichSync->progressAssetCount() : 0);
   unicodeText.setFont(u8g2_font_helvR12_tf);
   unicodeText.setCursor(72, 120);
@@ -890,7 +891,8 @@ void drawAnniversarySync() {
   const char* stage = "Preverjam...";
   if (immichSync && immichSync->workerState() != PhotoProcessingWorker::State::kIdle) {
     stage = "Obdelujem...";
-  } else if (immichSync && immichSync->active()) {
+  } else if (immichSync && immichSync->active() &&
+             immichSync->progressAssetIndex() < immichSync->progressAssetCount()) {
     stage = "Prenašam...";
   }
   unicodeText.setCursor(105, 164);
@@ -1931,6 +1933,7 @@ void executeCommand(const char* command) {
                       unsigned(uxTaskGetStackHighWaterMark(nullptr)),
                       touchTaskHandle ? unsigned(uxTaskGetStackHighWaterMark(touchTaskHandle)) : 0U);
         dispatchGap.print("dispatch");
+        schedulerGap.print("scheduler");
         photoGap.print("photo");
         tlsGap.print("tls");
         immichGap.print("immich");
@@ -3188,6 +3191,10 @@ void loop() {
 #if defined(MATEJA_NTFY_ARCH_BENCHMARK)
   ntfybench::evaluate();
 #endif
+  static uint32_t lastEvaluationUs = 0;
+  const uint32_t evaluationUs = micros();
+  if (lastEvaluationUs) schedulerGap.record(evaluationUs - lastEvaluationUs);
+  lastEvaluationUs = evaluationUs;
   if (alarmService.update(schedulerClock())) showRinging();
   ntfyClient.setAudioMemoryRequirement(alarmAudio.additionalWavMemoryEstimate());
   if (ntfyowner::alarmGuard(clockTime.snapshot().valid,
@@ -3386,8 +3393,11 @@ void loop() {
       for (uint16_t i = 0; i < result.newCount; ++i) {
         ids[i] = immichSync->newAssetId(i);
       }
+      const uint32_t started = millis();
       completionIdsConsumed = anniversaryState.completeSync(
           anniversaryState.monthKey(), ids, result.newCount);
+      Serial.printf("[PHOTO_SYNC] anniversary saved=%u ms=%u\n",
+                    unsigned(completionIdsConsumed), unsigned(millis() - started));
       if (!brightness.screenBlanked() &&
           screenMode == ScreenMode::AnniversarySync) {
         drawAnniversaryInvitation();

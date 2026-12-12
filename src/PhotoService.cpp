@@ -47,6 +47,11 @@ bool insideRoundedRect(int16_t px, int16_t py, int16_t x, int16_t y,
 }  // namespace
 
 PhotoService* PhotoService::activeInstance_ = nullptr;
+bool PhotoService::previous_ = false;
+
+const char* PhotoService::committedStatePath() {
+  return previous_ ? "/clock/immich_sync.prev" : "/clock/immich_sync.json";
+}
 
 PhotoService::PhotoService(Adafruit_SPITFT& display, SPIClass& sdSpi)
     : display_(display), sdSpi_(sdSpi) {}
@@ -119,7 +124,12 @@ bool PhotoService::reloadManifest() {
     currentIndex_ = min<uint16_t>(oldIndex, photoCount_ - 1);
   }
   restoreJpegRenderer();
-  if (!renderCurrent()) {
+  // Decode the replacement fully without painting over a live UI while
+  // incremental retirement of the previous directory is still in progress.
+  verifying_ = true;
+  const bool decoded = renderCurrent();
+  verifying_ = false;
+  if (!decoded) {
     photoCount_ = oldCount;
     currentIndex_ = oldIndex;
     restoreJpegRenderer();
@@ -184,6 +194,7 @@ bool PhotoService::jpegBlock(int16_t x, int16_t y, uint16_t width,
       y + height > activeInstance_->display_.height()) {
     return false;
   }
+  if (activeInstance_->verifying_) return true;
   if (activeInstance_->bottomGradientEnabled_) {
     constexpr int16_t kGradientTop = 132;
     constexpr uint16_t kBottomScale = 82;
@@ -246,7 +257,8 @@ bool PhotoService::renderIndex(uint16_t index) {
   if (!sd) return false;
 
   char path[48];
-  snprintf(path, sizeof(path), "/clock/photos/photo_%04u.jpg", index + 1);
+  snprintf(path, sizeof(path), previous_ ? "/clock/photos_prev/photo_%04u.jpg"
+                                         : "/clock/photos/photo_%04u.jpg", index + 1);
 
   if (!SD.exists(path)) {
     ++stats_.failedRenders;
@@ -285,6 +297,7 @@ bool PhotoService::renderIndex(uint16_t index) {
   }
 
   currentIndex_ = index;
+  if (verifying_) return true;
   ++stats_.successfulRenders;
   stats_.lastRenderMs = elapsedMs;
   stats_.totalRenderMs += elapsedMs;
@@ -325,7 +338,7 @@ bool PhotoService::renderAssetId(const char* assetId) {
   if (!assetId || !assetId[0]) return false;
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
-  File state = SD.open("/clock/immich_sync.json", FILE_READ);
+  File state = SD.open(committedStatePath(), FILE_READ);
   if (!state) return false;
   StaticJsonDocument<256> doc;
   if (deserializeJson(doc, state)) { state.close(); return false; }
@@ -338,7 +351,7 @@ bool PhotoService::renderAssetId(const char* assetId) {
     }
     if (std::strcmp(doc["id"].as<const char*>(), assetId) == 0) {
       char path[96];
-      std::snprintf(path, sizeof(path), "/clock/photos/%s",
+      std::snprintf(path, sizeof(path), previous_ ? "/clock/photos_prev/%s" : "/clock/photos/%s",
                     doc["filename"].as<const char*>());
       state.close();
       uint16_t width = 0;
