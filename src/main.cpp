@@ -37,6 +37,7 @@
 #include "EmojiService.h"
 #include "FullReset.h"
 #include "HomeScreen.h"
+#include "ClockUi.h"
 #include "ImmichSyncService.h"
 #include "MessageScreens.h"
 #include "MessageService.h"
@@ -159,6 +160,8 @@ uint32_t volumeChangedAtMs = 0;
 bool volumeOverlayVisible = false;
 uint8_t volumeOverlayPercent = 0;
 uint32_t volumeOverlayStartMs = 0;
+uint32_t volumeOverlayDrawMs = 0;
+bool volumeOverlayDirty = false;
 bool lastSwitchOn = false;
 bool switchKnown = false;
 
@@ -582,6 +585,7 @@ void recordSwitchObservation(bool on, std::uint32_t sequence,
 }
 
 void showHome() {
+  volumeOverlayVisible = volumeOverlayDirty = false;
   screenMode = ScreenMode::Home;
   messagePopup.dismiss();
   homeScreen.refresh();
@@ -617,11 +621,11 @@ const TimeService::Snapshot& schedulerClock() {
   return clockTime.snapshot();
 }
 
-bool tinyWavCanOverlapNtfy(NetworkOwner owner) {
+bool tinyWavCanOverlapTls(NetworkOwner owner) {
 #if defined(MATEJA_TINY_PCM_WAV)
-  // The handshake admission budget includes Tiny WAV. Once pause is requested,
-  // let the existing owner unwind in parallel if current heap also admits WAV.
-  return (owner == NetworkOwner::Ntfy ||
+  // Let a cancelling TLS owner unwind in parallel only if current heap
+  // also admits Tiny WAV. Never stop its socket from the alarm path.
+  return (owner == NetworkOwner::Ntfy || owner == NetworkOwner::Ota ||
           (owner == NetworkOwner::Setup && !setupPortal.active())) && ntfyClient.paused() &&
          tinywav::startupMemoryAvailable();
 #else
@@ -653,6 +657,7 @@ void showRinging() {
     Serial.println("[DISPLAY] wake alarm");
   }
   screenMode = ScreenMode::Ringing;
+  volumeOverlayVisible = volumeOverlayDirty = false;
   messagePopup.dismiss();
   const alarmclock::AlarmConfig& config = alarmService.config();
   const TimeService::Snapshot& now = clockTime.snapshot();
@@ -669,7 +674,7 @@ void showRinging() {
   const bool fullyQuiescent = workerQuiescent && ntfyClient.quiescent() &&
                               networkOwner == NetworkOwner::None;
   alarmAudio.startForWorkerCancellation(
-      volume, fullyQuiescent || (workerQuiescent && tinyWavCanOverlapNtfy(networkOwner)),
+      volume, fullyQuiescent || (workerQuiescent && tinyWavCanOverlapTls(networkOwner)),
       recognizedAtMs);
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   const uint32_t drawStarted = micros();
@@ -808,48 +813,50 @@ void showMessagesList() {
 }
 
 void drawAnniversaryInvitation() {
+  using namespace clockui;
   screenMode = ScreenMode::AnniversaryInvitation;
-  display.fillScreen(0x1082);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x1082);
-  unicodeText.setFont(u8g2_font_helvB14_tf);
-  char text[64];
-  const TimeService::Snapshot& now = clockTime.snapshot();
-  std::snprintf(text, sizeof(text), "11. %s",
-                home::slovenianMonth(now.month));
-  unicodeText.setCursor(78, 42);
-  unicodeText.print(text);
-  const anniversary::Date localDate = anniversary::fromLocalSnapshot(
-      now.valid, now.year, now.month, now.day, now.hour, now.minute);
-  const int months = anniversary::completedCalendarMonths(
-      anniversaryState.relationshipDate(), localDate);
-  std::snprintf(text, sizeof(text), "%d mesecev skupaj", months);
-  unicodeText.setCursor(62, 86);
-  unicodeText.print(text);
-  unicodeText.setFont(u8g2_font_helvR12_tf);
-  if (anniversaryState.revealCount() == 0) {
-    unicodeText.setCursor(46, 128);
-    unicodeText.print("Za zdaj še ni novih spominov");
-    unicodeText.setCursor(35, 157);
-    unicodeText.print("Dodajta fotografije v Mateja CLK");
-  } else {
-    std::snprintf(text, sizeof(text), "%u novi spomini",
-                  anniversaryState.revealCount());
-    unicodeText.setCursor(82, 135);
-    unicodeText.print(text);
+  display.fillScreen(background);
+  button(display,266,8,44,40,panel);
+  envelope(display,277,20);
+  const auto& now = clockTime.snapshot();
+  const char* month=home::slovenianMonth(now.month);
+  char value[64];
+  if(now.valid && month) snprintf(value,sizeof(value),"11. %s",month);
+  else snprintf(value,sizeof(value),"Mesečnica");
+  font(unicodeText,u8g2_font_6x12_te,muted);
+  center(unicodeText,160,29,value);
+  heart(display,160,52,9);
+  font(unicodeText,u8g2_font_helvB18_te);
+  center(unicodeText,160,102,u8"Najini spomini");
+  const auto localDate=anniversary::fromLocalSnapshot(
+      now.valid,now.year,now.month,now.day,now.hour,now.minute);
+  const int months=anniversary::completedCalendarMonths(
+      anniversaryState.relationshipDate(),localDate);
+  font(unicodeText,u8g2_font_helvR12_te,muted);
+  if(months>=0) {
+    snprintf(value,sizeof(value),"%d mesecev skupaj",months);
+    center(unicodeText,160,127,value);
   }
-  unicodeText.setCursor(72, 211);
-  unicodeText.print("Dotakni se za ogled");
-  unicodeText.setCursor(274, 28);
-  unicodeText.print("Spor.");
+  const unsigned count=anniversaryState.revealCount();
+  if(count) {
+    font(unicodeText,u8g2_font_helvB14_te,rose);
+    snprintf(value,sizeof(value),u8"Novih spominov: %u",count);
+    center(unicodeText,160,162,value);
+  } else {
+    center(unicodeText,160,162,u8"Za zdaj še ni novih spominov");
+  }
+  button(display,22,187,276,43,rose);
+  font(unicodeText,u8g2_font_helvB14_te,background,rose);
+  center(unicodeText,160,215,count?u8"Poglej spomine":"V redu");
   anniversaryNextPollMs = millis() + anniversary::kInvitationPollMs;
 }
 
 void galleryError() {
   drawAnniversaryInvitation();
-  display.fillRect(0, 180, 320, 52, 0x1082);
-  unicodeText.setCursor(64, 211);
-  unicodeText.print("Poskusi znova");
+  display.fillRect(0,180,320,60,clockui::background);
+  clockui::button(display,22,187,276,43,clockui::rose);
+  clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::background,clockui::rose);
+  clockui::center(unicodeText,160,215,"Poskusi znova");
   Serial.println("[ANNIVERSARY] gallery unavailable");
 }
 
@@ -877,50 +884,56 @@ void showAnniversaryGallery() {
   screenMode = ScreenMode::AnniversaryGallery;
   Serial.printf("[ANNIVERSARY] rendered=%u count=%u\n",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  display.fillRect(0, 210, 320, 30, 0x0000);
-  unicodeText.setFont(u8g2_font_helvR10_tf);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x0000);
+  using namespace clockui;
+  display.fillRoundRect(121,8,78,25,8,background);
+  font(unicodeText,u8g2_font_helvB10_te,ink);
   char position[24];
   std::snprintf(position, sizeof(position), "%u / %u",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  unicodeText.setCursor(12, 230);
-  unicodeText.print(position);
-  unicodeText.setCursor(92, 230);
-  unicodeText.print("Nazaj");
-  unicodeText.setCursor(242, 230);
-  unicodeText.print("Končaj");
+  center(unicodeText,160,25,position);
+  display.fillRect(0,195,320,45,background);
+  button(display,8,201,58,32,panel);
+  arrow(display,37,216,false,anniversaryGalleryIndex?ink:border);
+  button(display,80,201,88,32,panel);
+  button(display,181,201,46,32,panel);
+  arrow(display,204,216,true,
+        anniversaryGalleryIndex+1<anniversaryState.revealCount()?ink:border);
+  button(display,239,201,73,32,rose);
+  font(unicodeText,u8g2_font_helvB12_te,ink,panel);
+  center(unicodeText,124,222,"Nazaj");
+  font(unicodeText,u8g2_font_helvB12_te,background,rose);
+  center(unicodeText,275,222,u8"Končaj");
 }
 
 void drawAnniversarySync() {
   if (brightness.screenBlanked()) return;
+  using namespace clockui;
   screenMode = ScreenMode::AnniversarySync;
-  display.fillScreen(0x1082);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x1082);
-  unicodeText.setFont(u8g2_font_helvB14_tf);
-  unicodeText.setCursor(38, 72);
-  unicodeText.print("Nalagam nove spomine...");
+  display.fillScreen(background);
+  heart(display,160,34,7);
+  font(unicodeText,u8g2_font_helvB14_te);
+  center(unicodeText,160,78,u8"Novi spomini");
+  font(unicodeText,u8g2_font_helvR12_te,muted);
+  center(unicodeText,160,102,u8"Pripravljam fotografije...");
   char progress[40];
-  if (!immichSync || !immichSync->progressAssetCount()) {
-    std::strcpy(progress, "Preverjam album...");
-  } else {
-    const unsigned count = immichSync->progressAssetCount();
-    std::snprintf(progress, sizeof(progress), "Fotografija %u od %u",
-                  std::min<unsigned>(immichSync->progressAssetIndex() + 1, count), count);
-  }
-  unicodeText.setFont(u8g2_font_helvR12_tf);
-  unicodeText.setCursor(72, 120);
-  unicodeText.print(progress);
-  const char* stage = "Preverjam...";
-  if (immichSync && immichSync->workerState() != PhotoProcessingWorker::State::kIdle) {
-    stage = "Obdelujem...";
-  } else if (immichSync && immichSync->active() &&
-             immichSync->progressAssetIndex() < immichSync->progressAssetCount()) {
-    stage = "Prenašam...";
-  }
-  unicodeText.setCursor(105, 164);
-  unicodeText.print(stage);
+  const unsigned count=immichSync?immichSync->progressAssetCount():0;
+  const unsigned index=immichSync?immichSync->progressAssetIndex():0;
+  if(!count) strcpy(progress,"Preverjam album...");
+  else snprintf(progress,sizeof(progress),"Fotografija %u od %u",
+                std::min<unsigned>(index+1,count),count);
+  font(unicodeText,u8g2_font_helvB12_te,ink);
+  center(unicodeText,160,141,progress);
+  display.fillRoundRect(30,155,260,8,4,panel);
+  if(count && index) display.fillRoundRect(30,155,
+      std::min<unsigned>(260,index*260U/count),8,4,rose);
+  if (!count) return;
+  const char* stage="Preverjam...";
+  if(immichSync && immichSync->workerState()!=PhotoProcessingWorker::State::kIdle)
+    stage="Obdelujem...";
+  else if(immichSync && immichSync->active() && index<count)
+    stage=u8"Prenašam...";
+  font(unicodeText,u8g2_font_6x12_te,muted);
+  center(unicodeText,160,186,stage);
 }
 
 void showMessageDetail(std::size_t index) {
@@ -939,6 +952,7 @@ bool requestSetup(bool restart = false) {
   const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
                      alarmAudio.isPlaying();
   if (!setupPortal.request(ota, alarm, restart)) return false;
+  if (otaService) otaService->cancelPortalRequest();
   PortalServices::capture();
   screenMode = ScreenMode::PhoneSetup;
   return true;
@@ -1038,9 +1052,9 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       showMessagesList();
     } else {
       screenMode = ScreenMode::AnniversaryOpening;
-      display.fillRect(0, 180, 320, 52, 0x1082);
-      unicodeText.setCursor(98, 211);
-      unicodeText.print("Odpiram...");
+      clockui::button(display,22,187,276,43,clockui::rose);
+      clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::background,clockui::rose);
+      clockui::center(unicodeText,160,215,"Odpiram...");
     }
     return;
   }
@@ -1067,10 +1081,14 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     return;
   }
 
-  // Home: the popup (if any) takes precedence.
-  if (messagePopup.active()) {
-    showMessageDetail(messagePopup.messageIndex());
-    return;
+  // Only the visible notification card opens a message. The sleep heart
+  // and alarm controls retain their usual touch behavior.
+  if (messagePopup.active() && messagePopup.contains(x,y)) {
+    const auto index = messagePopup.messageIndex();
+    if (index < messageService.count()) {
+      showMessageDetail(index);
+      return;
+    }
   }
 
   if (home::isSnoozeIndicatorTouch(
@@ -1172,30 +1190,48 @@ void drawVolumeOverlay() {
   const int16_t width = 160;
   const int16_t height = 38;
 
-  display.fillRoundRect(x, y, width, height, 8, bgColor);
-  display.drawRoundRect(x, y, width, height, 8, kCoral);
-
-  char label[8];
-  home::formatVolumePercent(volumeOverlayPercent, label, sizeof(label));
-  unicodeText.setFont(u8g2_font_helvB14_te);
-  unicodeText.setFontMode(1);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.drawUTF8(x + 10, y + 17, label);
-
-  // Progress bar
-  constexpr int16_t barX = x + 10;
-  constexpr int16_t barY = y + 24;
-  constexpr int16_t barWidth = width - 20;
-  constexpr int16_t barHeight = 6;
-  display.fillRoundRect(barX, barY, barWidth, barHeight, 3, 0x2104);
-  const int16_t fillWidth =
-      static_cast<int16_t>(barWidth * volumeOverlayPercent / 100);
-  if (fillWidth > 0) {
-    display.fillRoundRect(barX, barY, fillWidth, barHeight, 3, kCoral);
+  constexpr int16_t w = width - 20, h = 30, barTop = 22;
+  static GFXcanvas1 mask(w, h);
+  if (!mask.getBuffer()) {
+    volumeOverlayDirty = false;
+    return;
+  }
+  volumeOverlayDrawMs = millis();
+  static uint32_t homeRevision = 0;
+  if (!volumeOverlayVisible ||
+      (screenMode == ScreenMode::Home && homeRevision != homeScreen.renderRevision())) {
+    display.fillRoundRect(x, y, width, height, 8, bgColor);
+    display.drawRoundRect(x, y, width, height, 8, kCoral);
+    homeRevision = homeScreen.renderRevision();
   }
 
+  // Compose the changing area in one bit per pixel. Expand one row at a
+  // time so the TFT never shows an erased label or an empty intermediate bar.
+  mask.fillScreen(0);
+  char label[8];
+  home::formatVolumePercent(volumeOverlayPercent, label, sizeof(label));
+  U8G2_FOR_ADAFRUIT_GFX text;
+  text.begin(mask);
+  text.setFont(u8g2_font_helvB14_te);
+  text.setFontMode(1);
+  text.setForegroundColor(1);
+  text.drawUTF8(0, 15, label);
+  mask.fillRoundRect(0, barTop, w, 6, 3, 1);
+  const int16_t filled = w * volumeOverlayPercent / 100;
+  uint16_t row[w];
+  display.startWrite();
+  display.setAddrWindow(x + 10, y + 2, w, h);
+  for (int16_t j = 0; j < h; ++j) {
+    for (int16_t i = 0; i < w; ++i) {
+      const uint16_t ink = j < barTop ? kWarmWhite : (i < filled ? kCoral : 0x2104);
+      row[i] = mask.getPixel(i, j) ? ink : bgColor;
+    }
+    display.writePixels(row, w);
+  }
+  display.endWrite();
+
   volumeOverlayVisible = true;
-  volumeOverlayStartMs = millis();
+  volumeOverlayDirty = false;
 }
 
 void dismissVolumeOverlay() {
@@ -1228,9 +1264,20 @@ void handlePhysicalInputs() {
       if (!brightness.screenBlanked() &&
           (screenMode == ScreenMode::Home || screenMode == ScreenMode::Ringing)) {
         volumeOverlayPercent = volume;
-        drawVolumeOverlay();
+        volumeOverlayStartMs = millis();
+        volumeOverlayDirty = true;
       }
     }
+  }
+
+  // Throttle only the visual update. Flush the last change even if the
+  // potentiometer stops before the next 25 Hz refresh opportunity.
+  if (brightness.screenBlanked() ||
+      (screenMode != ScreenMode::Home && screenMode != ScreenMode::Ringing)) {
+    volumeOverlayVisible = volumeOverlayDirty = false;
+  } else if (volumeOverlayDirty &&
+             (!volumeOverlayVisible || millis() - volumeOverlayDrawMs >= 40)) {
+    drawVolumeOverlay();
   }
 
   if (rtcLink.alarmSwitchKnown()) {
@@ -2417,10 +2464,12 @@ void executeCommand(const char* command) {
       otaService->printStatus();
     } else if (std::strcmp(action, "check") == 0) {
       Serial.printf("[OTA] check request=%s\n",
-                    otaService->requestCheck() ? "accepted" : "rejected");
+                    !setupPortal.stationRestored() ? "rejected" :
+                     otaService->requestCheck() ? "accepted" : "rejected");
     } else if (std::strcmp(action, "update") == 0) {
       Serial.printf("[OTA] update request=%s\n",
-                    otaService->requestUpdate() ? "accepted" : "rejected");
+                    !setupPortal.stationRestored() ? "rejected" :
+                     otaService->requestUpdate() ? "accepted" : "rejected");
     } else {
       Serial.println("[OTA] usage: !ota status|check|update");
     }
@@ -3168,8 +3217,13 @@ void updateMessagePopup() {
     messagePopup.dismiss();
     return;
   }
+  const bool popupWasActive = messagePopup.active();
   messagePopup.update();
-  if (messagePopup.active()) {
+  if (popupWasActive && !messagePopup.active() &&
+      !brightness.screenBlanked() && !volumeOverlayVisible) {
+    homeScreen.refresh();
+  }
+  if (brightness.screenBlanked() || messagePopup.active()) {
     return;
   }
   // A fresh unread message on the Home screen deserves a popup.
@@ -3285,6 +3339,16 @@ void loop() {
   static uint32_t lastEvaluationUs = 0;
   const uint32_t evaluationUs = micros();
   if (lastEvaluationUs) schedulerGap.record(evaluationUs - lastEvaluationUs);
+  // Isolate the actual schedule evaluation gaps during this OTA operation
+  // from setup, boot and previous operations. Include its last pump turn.
+  static GapStats otaGaps;
+  static bool measuringOta = false;
+  if (measuringOta) otaGaps.record(evaluationUs - lastEvaluationUs);
+  if (measuringOta && !otaService->needsNetworkExclusivity()) {
+    otaGaps.print("ota_scheduler");
+    otaGaps = {};
+    measuringOta = false;
+  }
   lastEvaluationUs = evaluationUs;
   if (alarmService.update(schedulerClock())) showRinging();
   if (!setupPortal.active())
@@ -3352,7 +3416,7 @@ void loop() {
   const auto audioNetworkOwner = networkLease().owner();
   if (alarmAudio.externalTakeoverPending() &&
       ((ntfyClient.quiescent() && audioNetworkOwner == NetworkOwner::None) ||
-       tinyWavCanOverlapNtfy(audioNetworkOwner)) &&
+       tinyWavCanOverlapTls(audioNetworkOwner)) &&
       (immichSync == nullptr || immichSync->processingQuiescent())) {
     if (alarmAudio.tryDeferredExternal(true)) {
       Serial.printf("[PHOTO_WORKER] alarm_to_wav_ms=%lu\n",
@@ -3420,8 +3484,11 @@ void loop() {
   otaConditions.rebootSafe =
       !otaConditions.alarmActive && !otaConditions.alarmAudioPlaying &&
       minutesUntilNextScheduledAlarm() > kOtaAlarmSafetyMinutes;
+  if (otaService)
+    otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
   const bool otaExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
+  measuringOta = otaExclusive;
   ImmichSyncService::Conditions immichConditions;
   immichConditions.browsing = browsingMemories();
   immichConditions.invitationVisible = screenMode == ScreenMode::AnniversaryInvitation &&
@@ -3635,12 +3702,14 @@ void loop() {
       markPhotoChanged();
       photoRenderedSinceDispatch = true;
       homeScreen.randomPhoto();
-    } else if (minuteChanged) {
+    } else if (minuteChanged ||
+               (!brightness.screenBlanked() && !volumeOverlayVisible &&
+                homeScreen.wifiIndicatorChanged())) {
       photoRenderedSinceDispatch = photoStartResult == PhotoService::StartResult::kReady;
       homeScreen.refresh();
-    } else if (messagePopup.active()) {
-      messagePopup.draw();
     }
+    if (messagePopup.active() && !brightness.screenBlanked() && !volumeOverlayVisible)
+      messagePopup.draw(homeScreen.renderRevision());
   }
   delay(2);
 }

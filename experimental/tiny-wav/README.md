@@ -70,14 +70,13 @@ Local changes are experimental and opt-in:
 - Heap admission is provisional: 12,288 B extra plus 4,096 B reserve and a
   4,128 B largest-block check. Rechecked on restart; not a measured guarantee.
 
-Current sanitizer tests include the original cases plus 26,100 core assertions
-(including the repository WAV) and 440 adapter/facade model assertions. The
+Sanitizer tests cover the repository WAV, odd-length loops, gain changes,
+partial writes and the adapter/facade model. The
 adapter is also compiled with the **actual pinned ESP32 framework**. Stubs
 are behavioral models, not SDK/DMA/acoustic validation.
 
 Six mono DMA blocks provide ~69.7 ms at 22,050 Hz. Long main-loop render/SD
-gaps can cause dropout. Accepted I2S bytes are **not sound proof**, and sample
-packing/routing, underflow, volume, timing and repeated heap recovery remain
-unverified on the CYD. Do not silently add an audio task or deploy this backend
-to address that risk. See the integration report and approval-gated validation
-plan under `reports/tiny-wav-integration-2026-12-06/`.
+gaps can cause dropout. Accepted I2S bytes are **not sound proof**. See
+[CYD measurements](QUALIFICATION.md) for the mono FIFO correction, acoustic
+comparison, gain ramp and buffer decision. Run `bash tests/run_host_tests.sh`
+from this directory to check the portable core and adapter model.

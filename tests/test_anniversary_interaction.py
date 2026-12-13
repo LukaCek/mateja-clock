@@ -28,6 +28,15 @@ def test_invitation_navigation(tmp_path):
           void print(const char*) { feedback = true; }
           int revealCount() { return 76; }
         } display, unicodeText, anniversaryState;
+        const int u8g2_font_helvB14_te = 1;
+        namespace clockui {
+          const int rose = 2, background = 3;
+          template<class D> void button(D&, int, int, int, int, int) {}
+          template<class T> void font(T&, int, int, int) {}
+          template<class T> void center(T& text, int, int, const char* label) {
+            text.print(label);
+          }
+        }
         void showAnniversaryGallery() { screenMode = ScreenMode::AnniversaryGallery; }
         void showMessagesList() { screenMode = ScreenMode::Messages; }
         void drawAnniversaryInvitation() { screenMode = ScreenMode::AnniversaryInvitation; }

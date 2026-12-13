@@ -14,6 +14,7 @@ constexpr std::size_t kChunkBytes = 1024;
 constexpr std::uint32_t kReadIdleTimeoutMs = 10000;
 constexpr std::uint32_t kConnectTimeoutMs = 10000;
 constexpr unsigned kHandshakeTimeoutSeconds = 10;
+constexpr uint32_t kConnectorStackBytes = 14336;
 constexpr std::uint32_t kHealthDelayMs = 15000;
 constexpr std::uint32_t kHealthLoops = 100;
 constexpr unsigned kMaxRedirects = 5;
@@ -124,15 +125,51 @@ bool OtaService::loadRepository(bool) {
       static_cast<std::size_t>(firmwareLength) < sizeof(firmwareUrl_);
 }
 
+bool OtaService::canQueuePortalRequest() const {
+  return configured_ && !pendingVerify_ && !portalRequest_.active() &&
+         !needsNetworkExclusivity() && !rebootPending();
+}
+
+bool OtaService::queuePortalRequest(portalota::Action action) {
+  if (!canQueuePortalRequest() || !portalRequest_.queue(action, millis())) return false;
+  availableVersion_[0] = lastError_[0] = 0;
+  Serial.printf("[OTA] portal request waiting for station action=%s\n",
+                action == portalota::Action::Install ? "install" : "check");
+  return true;
+}
+
+void OtaService::cancelPortalRequest() {
+  if (!portalRequest_.active()) return;
+  portalRequest_.take();
+  abortDownload("setup reopened", true);
+}
+
+void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
+  const auto decision = portalRequest_.next(millis(), stationRestored,
+      c.wifiConnected, c.timeValid, c.alarmActive || c.alarmAudioPlaying, c.rebootSafe);
+  if (decision == portalota::Decision::Wait) return;
+  const auto action = portalRequest_.take();
+  if (decision == portalota::Decision::Alarm) {
+    abortDownload("alarm safety window active", true);
+  } else if (decision == portalota::Decision::Timeout) {
+    fail("Wi-Fi/time unavailable after setup");
+  } else {
+    const bool accepted = action == portalota::Action::Install ?
+                          requestUpdate() : requestCheck();
+    if (!accepted) fail("portal OTA request rejected");
+  }
+}
+
 bool OtaService::requestCheck() {
-  if (busy() || rebootPending()) return false;
+  if (!canQueuePortalRequest()) return false;
+  availableVersion_[0] = lastError_[0] = 0;
   installRequested_ = false;
   requestPending_ = true;
   return true;
 }
 
 bool OtaService::setRepository(const char* value) {
-  if (!value || needsNetworkExclusivity() || rebootPending() ||
+  if (!value || portalRequest_.active() || needsNetworkExclusivity() || rebootPending() ||
       strlen(value) >= sizeof(repository_) || strchr(value,'"') ||
       value[0]=='.' || strstr(value,"/../") || strstr(value,"//")) return false;
   const char* slash = strchr(value,'/');
@@ -149,7 +186,8 @@ bool OtaService::setRepository(const char* value) {
 }
 
 bool OtaService::requestUpdate() {
-  if (busy() || rebootPending()) return false;
+  if (!canQueuePortalRequest()) return false;
+  availableVersion_[0] = lastError_[0] = 0;
   installRequested_ = true;
   requestPending_ = true;
   return true;
@@ -191,6 +229,10 @@ void OtaService::updateFirstBootHealth() {
 void OtaService::update(const Conditions& conditions) {
   updateFirstBootHealth();
 
+  if (connecting_) {
+    finishConnection(conditions);
+    return;
+  }
   if (conditions.alarmActive && busy()) {
     abortDownload("alarm started", true);
     return;
@@ -205,7 +247,7 @@ void OtaService::update(const Conditions& conditions) {
         !conditions.rebootSafe) {
       fail("alarm safety window active"); return;
     }
-    checkManifest(installRequested_);
+    startConnection(false);
     return;
   }
   if (state_ == otalogic::OtaState::kDownloading) {
@@ -228,9 +270,48 @@ void OtaService::update(const Conditions& conditions) {
   }
 }
 
-bool OtaService::checkManifest(bool installRequested) {
+void OtaService::startConnection(bool firmware) {
   state_ = otalogic::OtaState::kChecking;
-  if (!openUrl(manifestUrl_, 0, false)) return false;
+  firmwareConnection_ = firmware;
+  cancelReason_ = nullptr;
+  cancelConnection_ = false;
+  connectionDone_ = false;
+  connecting_ = true;
+  if (xTaskCreatePinnedToCore(connectTask, "ota_connect", kConnectorStackBytes, this,
+                              1, nullptr, 0) != pdPASS) {
+    connecting_ = false;
+    fail("connector allocation failed");
+  }
+}
+
+void OtaService::connectTask(void* context) {
+  auto& self = *static_cast<OtaService*>(context);
+  self.connectionError_ = self.firmwareConnection_
+      ? self.openUrl(self.firmwareUrl_, self.manifest_.size, true)
+      : self.openUrl(self.manifestUrl_, 0, false);
+  if (self.connectionError_ || self.cancelConnection_) self.closeHttp();
+  self.connectionDone_.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
+void OtaService::finishConnection(const Conditions& c) {
+  // Keep the exclusive reservation until the borrowed socket has been
+  // handed back, even if a short alarm has already been dismissed.
+  if (!cancelReason_) {
+    if (c.alarmActive || c.alarmAudioPlaying) cancelReason_ = "alarm started";
+    else if (!c.rebootSafe) cancelReason_ = "alarm safety window active";
+    else if (!c.wifiConnected || !c.timeValid) cancelReason_ = "Wi-Fi/time lost";
+    if (cancelReason_) cancelConnection_ = true;
+  }
+  if (!connectionDone_.load(std::memory_order_acquire)) return;
+  connecting_ = false;
+  if (cancelReason_) abortDownload(cancelReason_, true);
+  else if (connectionError_) fail(connectionError_);
+  else if (firmwareConnection_) beginFirmwareDownload();
+  else beginManifest();
+}
+
+bool OtaService::beginManifest() {
   const int contentLength = http_.getSize();
   if (contentLength <= 0 || contentLength > static_cast<int>(kMaxManifestBytes)) {
     closeHttp(); fail("manifest size invalid"); return false;
@@ -238,7 +319,6 @@ bool OtaService::checkManifest(bool installRequested) {
   manifestExpected_ = static_cast<std::uint32_t>(contentLength);
   manifestReceived_ = 0;
   lastDataMs_ = millis();
-  installRequested_ = installRequested;
   return true;
 }
 
@@ -281,13 +361,13 @@ void OtaService::processManifest() {
   }
   const otalogic::UpdateDecision decision =
       otalogic::decideUpdate(manifest_, current, target->size);
-  std::snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
   if (decision == otalogic::UpdateDecision::kDowngrade) {
     fail("downgrade rejected"); return;
   }
   if (decision == otalogic::UpdateDecision::kInvalidManifest) {
     fail("manifest rejected"); return;
   }
+  std::snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
   if (decision == otalogic::UpdateDecision::kUpToDate) {
     state_ = otalogic::OtaState::kIdle;
     Serial.println("[OTA] already up to date");
@@ -296,15 +376,14 @@ void OtaService::processManifest() {
   Serial.printf("[OTA] update available version=%s bytes=%u\n",
                 manifest_.version, static_cast<unsigned>(manifest_.size));
   state_ = otalogic::OtaState::kIdle;
-  if (installRequested_) beginFirmwareDownload();
+  if (installRequested_) startConnection(true);
 }
 
 bool OtaService::beginFirmwareDownload() {
   target_ = esp_ota_get_next_update_partition(nullptr);
   if (target_ == nullptr || manifest_.size > target_->size) {
-    fail("inactive slot too small"); return false;
+    closeHttp(); fail("inactive slot too small"); return false;
   }
-  if (!openUrl(firmwareUrl_, manifest_.size, true)) return false;
   if (esp_ota_begin(target_, OTA_WITH_SEQUENTIAL_WRITES, &otaHandle_) != ESP_OK) {
     closeHttp(); fail("esp_ota_begin failed"); return false;
   }
@@ -392,20 +471,21 @@ bool OtaService::allowedUrl(const char* url) const {
           std::strncmp(host, "release-assets.githubusercontent.com", length) == 0);
 }
 
-bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
-                         bool requireLength) {
+const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
+                               bool requireLength) {
   char url[1024];
   std::snprintf(url, sizeof(url), "%s", initialUrl);
   const char* headerKeys[] = {"Location"};
   for (unsigned redirect = 0; redirect <= kMaxRedirects; ++redirect) {
-    if (!allowedUrl(url)) { fail("redirect host rejected"); return false; }
+    if (cancelConnection_) return "cancelled";
+    if (!allowedUrl(url)) return "redirect host rejected";
     char host[64];
     if (!extractHost(url, host, sizeof(host))) {
-      fail("HTTPS host invalid"); return false;
+      return "HTTPS host invalid";
     }
     Serial.printf("[OTA_HTTP] request host=%s hop=%u\n", host, redirect);
     closeHttp();
-    if (!tls_.acquire()) { fail("network admission/allocation failed"); return false; }
+    if (!tls_.acquire()) return "network admission/allocation failed";
     tls_->setCACertBundle(x509_crt_bundle_start);
     tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds);
     tls_->setTimeout(kHandshakeTimeoutSeconds);
@@ -414,7 +494,8 @@ bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
     http_.setTimeout(kConnectTimeoutMs);
     http_.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http_.collectHeaders(headerKeys, 1);
-    if (!http_.begin(*tls_.get(), url)) { closeHttp(); fail("HTTPS begin failed"); return false; }
+    if (!http_.begin(*tls_.get(), url)) return "HTTPS begin failed";
+    if (cancelConnection_) return "cancelled";
     const int status = http_.GET();
     Serial.printf("[OTA_HTTP] result=%d\n", status);
     if (status < 0) {
@@ -429,7 +510,7 @@ bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
       const String location = http_.header("Location");
       http_.end();
       if (location.length() == 0 || location.length() >= sizeof(url)) {
-        closeHttp(); fail("redirect invalid"); return false;
+        return "redirect invalid";
       }
       if (location[0] == '/') {
         std::snprintf(url, sizeof(url), "https://github.com%s", location.c_str());
@@ -437,23 +518,20 @@ bool OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSize,
         std::snprintf(url, sizeof(url), "%s", location.c_str());
       }
       if (!allowedUrl(url) || !extractHost(url, host, sizeof(host))) {
-        closeHttp(); fail("redirect host rejected"); return false;
+        return "redirect host rejected";
       }
       Serial.printf("[OTA_HTTP] redirect host=%s\n", host);
       continue;
     }
-    if (status != HTTP_CODE_OK) { closeHttp(); fail("HTTPS status failed"); return false; }
+    if (status != HTTP_CODE_OK) return "HTTPS status failed";
     const int length = http_.getSize();
     if (requireLength && (length < 0 || static_cast<std::uint32_t>(length) != expectedSize)) {
-      closeHttp(); fail("content length mismatch"); return false;
+      return "content length mismatch";
     }
     stream_ = http_.getStreamPtr();
-    if (!stream_) { closeHttp(); fail("HTTPS stream unavailable"); return false; }
-    return true;
+    return stream_ ? nullptr : "HTTPS stream unavailable";
   }
-  closeHttp();
-  fail("too many redirects");
-  return false;
+  return "too many redirects";
 }
 
 void OtaService::abortDownload(const char* reason, bool cancelled) {
@@ -521,7 +599,7 @@ void OtaService::printStatus() const {
       "[OTA_STATUS] version=%s state=%s configured=%s repository=%s "
       "running=%s boot=%s target=%s image_state=%s slots=%u slot_bytes=%u received=%u "
       "available=%s reboot_pending=%s pending_verify=%s error=%s\n",
-      MATEJA_CLOCK_VERSION, stateName(state_), configured_ ? "yes" : "no",
+      MATEJA_CLOCK_VERSION, status(), configured_ ? "yes" : "no",
       configured_ ? repository_ : "(none)", running ? running->label : "none",
       boot ? boot->label : "none", next ? next->label : "none",
       imageStateName(imageState),

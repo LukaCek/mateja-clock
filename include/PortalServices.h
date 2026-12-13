@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "PortalOtaPolicy.h"
 
 class PortalWifi;
 class TimeService;
@@ -24,7 +25,10 @@ class PortalServices {
   void tick(PortalWifi&, TimeService&, uint32_t now);
   const char* describe(const PortalWifi&);
   bool busy() const;
+  bool otaStaged() const { return otaAction_ != portalota::Action::None; }
+  void commitOtaOnClose();
  private:
+  portalota::Action otaAction_ = portalota::Action::None;
   const char* result_ = "";
   char* response_ = nullptr;
   char* albums_ = nullptr;

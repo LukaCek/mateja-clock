@@ -5,7 +5,7 @@ constexpr char portalScript[] = R"JS(
 const el=id=>document.getElementById(id);
 const form=el('edit'), pass=el('password'), mode=el('mode'), result=el('result');
 let token='', busy=false, timer, serviceBusy=false, initialized=false, page=0;
-let wifiSummary='';
+let wifiSummary='', savedRepo='';
 const messages=['','Preveri ime in geslo (8–63 znakov ali 64 šestnajstiških števk).',
  'To omrežje že obstaja. Izberi Uredi.','Seznam je poln. Najprej odstrani omrežje.',
  'Preizkušam povezavo …','Povezava ni uspela. Preveri omrežje in geslo. Nastavitve niso spremenjene.',
@@ -32,6 +32,8 @@ function edit(item){
 }
 function draw(data){
   token=data.token;
+  el('sessionState').dataset.ready='yes';
+  el('sessionState').textContent='Lokalna povezava z uro';
   busy=data.result===4;
   el('total').textContent=data.items.length+'/10';
   el('connection').textContent=data.connected>=0?'Povezano: '+data.items[data.connected][0]:
@@ -41,8 +43,14 @@ function draw(data){
   list.textContent='';
   data.items.forEach(([ssid,hidden],i)=>{
     const row=document.createElement('div');
-    row.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
-    row.appendChild(document.createElement('br'));
+    row.className='network-row';
+    const name=document.createElement('span');
+    name.className='network-name';
+    name.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
+    row.appendChild(name);
+    const actions=document.createElement('span');
+    actions.className='network-actions';
+    row.appendChild(actions);
     for(const label of ['Uredi','Odstrani']){
       const b=document.createElement('button');
       b.textContent=label;
@@ -52,7 +60,7 @@ function draw(data){
         if(label==='Uredi')edit([ssid,hidden]);
         else if(confirm('Odstranim omrežje »'+ssid+'«?'))send({op:'delete',ssid,confirm:'yes'});
       };
-      row.appendChild(b);
+      actions.appendChild(b);
     }
     list.appendChild(row);
   });
@@ -78,6 +86,8 @@ async function send(values){
     draw(await r.json());
     if(!busy)settings();
   }catch{
+    el('sessionState').dataset.ready='no';
+    el('sessionState').textContent='Povezava ni potrjena';
     result.textContent='Preveri povezavo z uro in osveži stran. Seja je morda zaključena.';
   }
 }
@@ -108,15 +118,35 @@ async function settings(values){
     if(!d.token)throw Error();
     retries=0;
     token=d.token;
+    el('sessionState').dataset.ready='yes';
+    el('sessionState').textContent='Lokalna povezava z uro';
     serviceBusy=d.busy;
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
     el('build').textContent='Nameščena različica: '+d.version+' · revizija: '+(d.revision||'ni podatka');
-    const ota={idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
-    el('update').textContent=(ota[d.ota]||'Ni na voljo')+(d.available?' · Na voljo: '+d.available:'');
+    const ota={waiting_wifi:'Čakam na Wi-Fi in veljavno uro',idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
+    savedRepo=d.repo||'';
+    const otaError={
+      'Wi-Fi/time unavailable after setup':'Po zaprtju seje ni bilo povezave ali veljavne ure.',
+      'setup reopened':'Zahteva preklicana zaradi ponovnega odprtja nastavitev.',
+      'alarm safety window active':'Posodobitev preprečuje varnostno okno budilke.',
+      'alarm started':'Posodobitev preklicana zaradi budilke.',
+      'SHA-256 mismatch':'Preverjanje datoteke ni uspelo.',
+      'HTTPS status failed':'Strežnik ni vrnil veljavnega odgovora.'
+    };
+    el('update').textContent=(ota[d.ota]||'Ni na voljo')+
+      (d.available?' · Preverjena različica: '+d.available:'')+
+      (d.otaError?' · '+(otaError[d.otaError]||d.otaError):'');
+    el('otaCheck').disabled=el('otaInstall').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy;
+    el('saveRepo').disabled=!d.ota||!!d.otaStaged||serviceBusy;
+    el('otaCancel').hidden=!d.otaStaged;
+    el('otaIntent').textContent=d.otaStaged?
+      (d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
+      ' Pritisni Zapri sejo spodaj.': '';
+    if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
+      el('repo').value=savedRepo;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     const metrics=el('metrics');
-    metrics.style.display='block';
     metrics.replaceChildren();
     for(const [label,value] of [
       ['Revizija',d.revision||'Ni podatka'],['Wi-Fi zdaj',d.online?'Povezano':'Ni povezave'],
@@ -128,8 +158,12 @@ async function settings(values){
       ['Zadnje napake',[d.syncError&&d.syncError!=='none'?'Immich: '+d.syncError:'',
         d.notifyError?'NTFY: napaka povezave':'',d.ota==='failed'?'OTA: napaka posodobitve':''].filter(Boolean).join(' · ')||'Ni zabeleženih napak']
     ]){
-      const p=document.createElement('p');
-      p.textContent=label+': '+value;
+      const p=document.createElement('div');
+      p.className='metric';
+      const key=document.createElement('span'), val=document.createElement('b');
+      key.textContent=label;
+      val.textContent=value;
+      p.append(key,val);
       metrics.appendChild(p);
     }
     el('security').textContent=(d.topics?'Temi sta nastavljeni':'Temi nista nastavljeni')+' · '+(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
@@ -137,7 +171,6 @@ async function settings(values){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
       el('repo').value=d.repo||'';
-      el('saveRepo').disabled=!d.ota;
       el('date').value=d.date||'';
       el('saveDate').disabled=!d.date;
       el('server').value=d.server||'';
@@ -163,6 +196,8 @@ async function settings(values){
       operation='';
     }
   }catch{
+    el('sessionState').dataset.ready='no';
+    el('sessionState').textContent='Povezava ni potrjena';
     el('feedback').textContent='Preveri povezavo in osveži stran.';
     if(++retries<=6)poll=setTimeout(()=>settings(),1800);
   }finally{fetching=false}
@@ -181,6 +216,18 @@ el('saveRepo').onclick=()=>{
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
     settings({op:'ota',repo,confirm:'yes'});
 };
+for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico']]){
+  el(id).onclick=()=>{
+    if(!savedRepo||el('repo').value.trim()!==savedRepo){
+      el('feedback').textContent='Najprej shrani repozitorij.';
+      return;
+    }
+    if(confirm(verb+' iz '+savedRepo+' po zaprtju seje?'+
+       (id==='otaInstall'?' Ura se lahko samodejno ponovno zažene.':'')))
+      settings({op:id,repo:savedRepo,confirm:'yes'});
+  };
+}
+el('otaCancel').onclick=()=>settings({op:'otaCancel'});
 el('saveDate').onclick=()=>{
   const date=el('date').value;
   if(date&&confirm('Spremenim začetek zveze na '+date+'? Spomini ostanejo.'))

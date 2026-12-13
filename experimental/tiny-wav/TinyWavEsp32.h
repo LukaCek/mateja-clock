@@ -37,6 +37,7 @@ class BuiltInDacSink final : public Sink {
   BuiltInDacSink(const BuiltInDacSink&) = delete;
   BuiltInDacSink& operator=(const BuiltInDacSink&) = delete;
   bool begin(uint32_t sampleRate) override;
+  void prepare(uint16_t* packedDac, size_t frames) override;
   size_t write(const uint16_t* packedDac, size_t frames) override;
   bool healthy() const override { return !fault_; }
   void end() override;

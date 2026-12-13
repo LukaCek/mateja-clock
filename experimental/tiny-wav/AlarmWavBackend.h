@@ -71,7 +71,7 @@ class AlarmWavBackend {
  private:
   SdReader reader_;
   BuiltInDacSink sink_;
-  Player player_;
+  Player player_{Player::Response::Alarm};
   uint8_t level_ = 0;
   uint32_t lastProgressMs_ = 0;
 };

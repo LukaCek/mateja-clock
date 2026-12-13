@@ -19,25 +19,28 @@ class MessagePopup {
   void show(std::size_t messageIndex);
 
   // Draws the popup if active. Must be called *after* HomeScreen::draw().
-  void draw();
+  void draw(uint32_t backgroundRevision);
+  bool contains(int16_t x, int16_t y) const;
 
   // Auto-dismisses when the timer expires; call each main-loop tick.
   void update();
 
   bool active() const { return active_; }
   void dismiss();
-  std::size_t messageIndex() const { return messageIndex_; }
+  std::size_t messageIndex() const;
 
  private:
   Adafruit_GFX& display_;
   U8G2_FOR_ADAFRUIT_GFX& text_;
   const MessageService& store_;
   bool active_ = false;
-  std::size_t messageIndex_ = 0;
+  char id_[messagelogic::kMaxIdBytes]{};
+  uint32_t channel_ = 0, revision_ = 0;
+  bool dirty_ = true;
   uint32_t shownAtMs_ = 0;
   static constexpr uint16_t kPopupDurationMs = 4500;
-  static constexpr int16_t kPopupHeight = 68;
-  static constexpr int16_t kPopupY = 108;
+  static constexpr int16_t kPopupHeight = 88;
+  static constexpr int16_t kPopupY = 78;
 };
 
 // Scrollable list of recent messages (newest first). Returns an OpenDetail
@@ -57,10 +60,6 @@ class MessagesListScreen {
   std::size_t selectedIndex() const { return selectedIndex_; }
 
  private:
-  void drawStatusBar();
-  void drawRows();
-  void drawEmpty();
-
   Adafruit_GFX& display_;
   U8G2_FOR_ADAFRUIT_GFX& text_;
   const MessageService& store_;
@@ -91,8 +90,8 @@ class MessageDetailScreen {
   U8G2_FOR_ADAFRUIT_GFX& text_;
   MessageService& store_;
   const TimeService& time_;
-  std::size_t messageIndex_ = 0;
+  char id_[messagelogic::kMaxIdBytes]{};
+  uint32_t channel_ = 0;
+  unsigned page_ = 0, pages_ = 1;
   bool opened_ = false;
-  static constexpr int16_t kHeaderHeight = 18;
-  static constexpr int16_t kFooterHeight = 32;
 };

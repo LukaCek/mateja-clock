@@ -22,6 +22,8 @@ class Sink {
  public:
   virtual ~Sink() = default;
   virtual bool begin(uint32_t sampleRate) = 0;
+  // Called once on an even number of frames, before any partial writes.
+  virtual void prepare(uint16_t*, size_t) {}
   virtual size_t write(const uint16_t* packedDac, size_t frames) = 0;
   virtual bool healthy() const = 0;
   virtual void end() = 0;
@@ -50,6 +52,8 @@ bool inspect(Reader& reader, Header& result, Error& error);
 
 class Player {
  public:
+  enum class Response { Flat, Alarm };
+  explicit Player(Response response = Response::Flat) : response_(response) {}
   static constexpr size_t kFrames = 256;
   static constexpr size_t kWorkingBytes = kFrames * 4;  // 512 input + 512 output.
 
@@ -60,8 +64,8 @@ class Player {
   bool pump();
   void stop();
   void setVolume(uint8_t volumePercent);
-  // Exact rational amplitude gain for preserving an application's existing
-  // volume curve. Invalid denominator mutes; amplification above unity clamps.
+  // Exact steady-state ratio. Live changes ramp over 128 frames; initial
+  // gain applies immediately. Invalid denominator mutes; clamp at unity.
   void setGain(uint16_t numerator, uint16_t denominator);
   bool playing() const { return playing_; }
   Error error() const { return error_; }
@@ -73,6 +77,7 @@ class Player {
  private:
   bool loadNext();
   bool fail(Error error);
+  uint16_t render(int16_t sample);
 
   Reader* reader_ = nullptr;
   Sink* sink_ = nullptr;
@@ -82,6 +87,11 @@ class Player {
   size_t submitted_ = 0;
   uint16_t gainNumerator_ = 100;
   uint16_t gainDenominator_ = 100;
+  Response response_;
+  int16_t history_[4]{};
+  bool rendered_ = false;
+  uint16_t rampLeft_ = 0;
+  int32_t gainQ16_ = 0, targetQ16_ = 0;
   bool playing_ = false;
   Error error_ = Error::None;
   uint8_t pcm_[kFrames * 2]{};
