@@ -817,7 +817,8 @@ void drawAnniversaryInvitation() {
   const auto& now = clockTime.snapshot();
   const char* month=home::slovenianMonth(now.month);
   char value[64];
-  snprintf(value,sizeof(value),"11. %s",month?month:"");
+  if(now.valid && month) snprintf(value,sizeof(value),"11. %s",month);
+  else snprintf(value,sizeof(value),"Mesečnica");
   font(unicodeText,u8g2_font_6x12_te,muted);
   center(unicodeText,160,29,value);
   heart(display,160,52,9);
@@ -849,8 +850,8 @@ void drawAnniversaryInvitation() {
 void galleryError() {
   drawAnniversaryInvitation();
   display.fillRect(0,180,320,60,clockui::background);
-  clockui::button(display,22,187,276,43,clockui::panel);
-  clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::rose);
+  clockui::button(display,22,187,276,43,clockui::rose);
+  clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::background,clockui::rose);
   clockui::center(unicodeText,160,215,"Poskusi znova");
   Serial.println("[ANNIVERSARY] gallery unavailable");
 }

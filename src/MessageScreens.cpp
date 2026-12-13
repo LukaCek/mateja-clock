@@ -29,9 +29,20 @@ int glyph(U8G2_FOR_ADAFRUIT_GFX& t, const char* p, size_t n, char (&s)[5]) {
   memcpy(s,p,n);
   s[n]=0;
   if (*p=='\t' || *p=='\r') { s[0]=' '; s[1]=0; }
-  int w=t.getUTF8Width(s);
-  if (!w) { s[0]='?'; s[1]=0; w=t.getUTF8Width(s); }
-  return w+1;
+  // Appending a known glyph makes this measure the advance rather than
+  // the last glyph's ink bounds (notably for spaces).
+  const int anchor=t.getUTF8Width("A");
+  char measure[6]{};
+  const size_t len=strlen(s);
+  memcpy(measure,s,len);
+  measure[len]='A';
+  int w=t.getUTF8Width(measure)-anchor;
+  if (w<=0) {
+    if (*s==' ') return 4;
+    s[0]='?'; s[1]=0;
+    w=t.getUTF8Width("?A")-anchor;
+  }
+  return w>0?w:5;
 }
 struct Line { const char* start; const char* end; };
 
@@ -61,6 +72,7 @@ Line nextLine(U8G2_FOR_ADAFRUIT_GFX& t,const char*& p,int width) {
 }
 void run(Adafruit_GFX& d,U8G2_FOR_ADAFRUIT_GFX& t,int x,int baseline,
          Line line,uint16_t color) {
+  t.setForegroundColor(color);
   for (const char* p=line.start;p<line.end;) {
     char s[5]{};
     const size_t n=unit(p);
@@ -126,7 +138,7 @@ bool MessagePopup::contains(int16_t x,int16_t y) const {
 void MessagePopup::draw(uint32_t backgroundRevision) {
   if(!active_ || (!dirty_ && revision_==backgroundRevision)) return;
   const auto index=messageIndex();
-  if(index>=store_.count()) { dismiss(); return; }
+  if(index>=store_.count()) return; // update() owns dismissal and background restore.
   const auto& msg=store_.at(index);
   const int x=12,y=kPopupY,w=display_.width()-24,h=kPopupHeight;
   display_.fillRoundRect(x,y,w,h,13,panel);
