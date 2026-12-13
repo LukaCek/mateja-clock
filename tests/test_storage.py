@@ -12,7 +12,7 @@ def test_real_device_store_faults(tmp_path):
         "-fsanitize=undefined", "-fno-sanitize-recover=all",
         "-Itests/store", "-Iinclude", "tests/store/test.cpp",
         "src/DeviceStore.cpp", "src/AlarmLogic.cpp", "src/WifiConfig.cpp",
-        "src/NtfyConfig.cpp", "src/ImmichConfig.cpp", "-o", str(exe),
+        "src/NtfyConfig.cpp", "src/ImmichConfig.cpp", "src/AnniversaryLogic.cpp", "-o", str(exe),
     ], check=True, cwd=root)
     subprocess.run([exe], check=True, cwd=tmp_path)
     snapshot = (tmp_path / "snapshot").read_bytes()

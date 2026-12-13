@@ -27,6 +27,7 @@ def test_candidate_lifetime(tmp_path):
           void disconnect(){ link=0; }
           bool mode(int m){ current=m; return true; }
           int status(){return link;}
+          uint32_t localIP(){return link==WL_CONNECTED ? 42 : 0;}
           void begin(const char*,const char*){ ++starts; }
         } WiFi;
         struct TimeService {

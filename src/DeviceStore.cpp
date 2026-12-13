@@ -121,7 +121,8 @@ struct Pair {
   }
   bool put(const void* data, size_t n, bool repair = false) {
     if (resetting || !n || n > limits[group] || !scan() ||
-        (damaged && !repair && !(group == Wifi && newest >= 0)))
+        (damaged && !repair && !(group == Wifi && newest >= 0) &&
+         !(gated() && (newest >= 0 || published == 1))))
       return false;
     if (!repair && newest >= 0 && (group != Alarm || revision == fence) &&
         header().length == n && !memcmp(data, payload(), n))
@@ -132,12 +133,12 @@ struct Pair {
     if (nvs_get_stats(nullptr, &stats) != ESP_OK ||
         stats.free_entries <
             126 + entries * (newest < 0 ? 2 : 1) + (group == Alarm ? 2 : 24) +
-            (group == Wifi ? 1 : 0))
+            (group == Wifi || gated() ? 1 : 0))
       return false;
     const uint32_t started = micros();
     if (group == Alarm && fence > revision) revision = fence;
     if (revision == UINT32_MAX || (gated() && revision >= UINT32_MAX-1)) return false;
-    if (gated() && !published && !publish(revision + 1)) return false;
+    if (gated() && published != revision + 1 && !publish(revision + 1)) return false;
     ++revision;
     if (group == Alarm && fence) {
       if (!number("fence", revision)) return false;
@@ -534,6 +535,11 @@ bool factoryReset() {
   resetting = true;
   // Never erase a namespace: the reset tombstone must survive a power cut.
   for (int g = Alarm; g <= Ota; ++g) {
+    if (g == Date || g >= Ntfy) {
+      char marker[] = {'p', char('0' + g), 0};
+      auto err = nvs_erase_key(handle, marker);
+      if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return false;
+    }
     for (char slot : {'a', 'b'}) {
       char key[] = {char('0' + g), slot, 0};
       auto err = nvs_erase_key(handle, key);

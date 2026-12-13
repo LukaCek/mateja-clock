@@ -125,6 +125,28 @@ int main() {
   assert(profiles.find("old") == 0 && profiles.find("demo") == 1);
   assert(!strcmp(profiles.items[1].password,"fixture-secret"));
   const Flash migrated = flash;
+  const char* photos = "/clock/config/immich.json";
+  const char* oldAlbum = R"({"version":1,"base_url":"https://host","api_key":"fixture","album":"Mateja CLK"})";
+  const char* newAlbum = R"({"version":1,"base_url":"https://host","api_key":"fixture","album":"Trip","album_id":"12345678-1234-1234-1234-123456789012"})";
+  assert(upload(photos, oldAlbum, strlen(oldAlbum)));
+  const Flash configured = flash;
+  for (int fault=1; fault<=5; ++fault) {
+    flash = configured;
+    if (fault<=4) flash.failAt = flash.writes+fault;
+    else flash.corruptWrite = true;
+    assert(!upload(photos,newAlbum,strlen(newAlbum)));
+    assert(boot(false));
+    assert(service(Immich,data,sizeof(data))==strlen(oldAlbum));
+    assert(!memcmp(data,oldAlbum,strlen(oldAlbum)));
+  }
+  flash = configured;
+  assert(upload(photos,newAlbum,strlen(newAlbum)) && boot(false));
+  assert(service(Immich,data,sizeof(data))==strlen(newAlbum));
+  assert(!memcmp(data,newAlbum,strlen(newAlbum)));
+  assert(!saveRelationship({2025,2,29}) && saveRelationship({2024,2,29}));
+  anniversary::RelationshipDate leap;
+  assert(boot(false) && relationship(leap) && leap.year==2024 && leap.day==29);
+  flash = migrated;
   // Start with the exact deployed v2 envelope and legacy JSON payload.
   flash = good;
   std::string blob(sizeof(Header)+wifi.size(), '\0');
