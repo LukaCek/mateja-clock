@@ -719,6 +719,39 @@ photo file sizes matched, baseline 80/reveal 76 remained viewed, and
 the disabled alarm and handled occurrence matched preflight. The normal
 beta logged next and random renders at 309 and 215 ms respectively.
 
+### Phase 2.2.2 — physical portal access verified
+
+The normal Tiny beta tested and restored to OTA0 was `d1446e8e63919de3042e26230d96a38e3e1b1579`
+(1,448,944 bytes, SHA-256 `de01df203a921e6a30128f092c4bb0b8a7f6f145c6489a8294e7395728238a61`).
+The correction is in the connection instructions. No firmware or resource
+change was needed for this qualification.
+
+* **Phone:** the user scanned the QR and tapped the Wi-Fi authentication
+  prompt. The settings and editing controls opened. Browser closure returned
+  the clock to Home. An unsuccessful network test used incorrect credentials.
+* **Samsung tablet:** the user enabled the browser's Nearby devices permission,
+  opened the numeric HTTP URL manually and reported adding a hotspot profile.
+  No automatic sign-in window appeared. The session expired at 600,009 ms;
+  Home, station connectivity, 80 photos, anniversary state and alarm state
+  were checked afterwards.
+* **Controlled comparison:** a temporary read-only build used current storage
+  and station policy with the Phase 2.1 status page, parser and IP-only binding
+  in AP-only mode. On one ASUS adapter association, successive variants restored
+  device binding, current parsing, the full page with JS/JSON, then the current
+  connection queue and idle timeout. DHCP gave `192.168.4.2` with gateway and
+  DNS `192.168.4.1`. Both Android- and Apple-style probes got an empty 302
+  pointing at the numeric root. All 43 TCP exchanges had acknowledged server
+  FINs and no resets. The status and full responses were 1,455 and 3,183 bytes;
+  both browser layouts loaded on every variant. The normal image also passed
+  a separate 11-exchange capture.
+* The tablet had also failed with the old status page. The phone subsequently
+  loaded a minimal read-only page, the original status page and the full UI.
+  No server change was isolated as a cause of the earlier phone failure.
+  Android connectivity probes can fetch `/` without a user-visible navigation.
+  The [ESP-IDF 4.4.7 example](https://github.com/espressif/esp-idf/blob/v4.4.7/examples/protocols/http_server/captive_portal/main/main.c)
+  supplies a redirect body for iOS; both clock versions used an empty redirect.
+  Simulated probe results do not establish automatic opening on iOS.
+
 ## Recovery
 
 Preserve live NVS, SD, partition table, OTA selection and coredump. Verify

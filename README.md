@@ -191,9 +191,16 @@ Tap the bottom-right alarm control to open the Slovenian settings screen. Toggle
 
 Tap the gear beside `Budilka`, then `Nastavi prek telefona`.
 Scan the Wi-Fi QR or join `MatejaClock-Setup` using the password shown on
-the clock. Stay connected even if the phone reports no internet. Open
-`http://192.168.4.1/` if the page doesn't appear. The portal shows firmware
-version, photo count, saved networks and connection status.
+the clock. Stay connected even if the phone reports no internet. If Wi-Fi
+settings show **Sign in** or **Authentication required**, tap that prompt.
+Otherwise open `http://192.168.4.1/` in a browser, including `http://`.
+Some devices never open a sign-in window automatically.
+
+If Android shows a browser permission prompt or the address is unreachable
+despite being connected, check **Settings → Apps → your browser → Permissions**.
+On the tested Samsung tablet, allowing **Nearby devices** and reopening the
+address enabled access. Only one device can join at a time.
+The portal shows firmware version, photo count, saved networks and connection status.
 
 Use **Dodaj Wi-Fi omrežje** to enter an SSID, including a hidden one, or
 **Uredi** to edit that network. Choose a new password, keep the current one
