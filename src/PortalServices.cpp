@@ -352,6 +352,29 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   }
   wifi.renew();
   result_ = invalid;
+  if (!strcmp(op,"otaCancel")) {
+    if (form.count != 1) return;
+    otaAction_ = portalota::Action::None;
+    result_ = "Zahteva za posodobitev je preklicana.";
+    return;
+  }
+  if (otaStaged()) {
+    result_ = "Najprej zapri sejo v brskalniku ali prekliči zahtevo OTA.";
+    return;
+  }
+  if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall")) {
+    const char* confirm = form.get("confirm");
+    const char* repo = form.get("repo");
+    if (form.count != 3 || !confirm || strcmp(confirm,"yes") || !repo ||
+        !ota || !ota->canQueuePortalRequest() || strcmp(repo,ota->repository())) {
+      result_ = "Preveri shranjeni repozitorij in stanje posodobitev.";
+      return;
+    }
+    otaAction_ = !strcmp(op,"otaInstall") ? portalota::Action::Install :
+                                           portalota::Action::Check;
+    result_ = "Zahteva je pripravljena. Za začetek pritisni Zapri sejo v brskalniku.";
+    return;
+  }
   if (!strcmp(op,"ota")) {
     if (ota && form.get("confirm") && !strcmp(form.get("confirm"),"yes") &&
         ota->setRepository(form.get("repo"))) result_ = saved;
@@ -410,6 +433,17 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   pending = job.release();
 }
 
+void PortalServices::commitOtaOnClose() {
+  // Called only after the explicit browser close response was sent in full.
+  // Timeout, physical cancel, alarm preemption, restart and socket failure
+  // destroy this session-local intent without dispatching it.
+  if (!otaStaged()) return;
+  if (ota && ota->queuePortalRequest(otaAction_)) {
+    Serial.println("[SETUP] OTA intent transferred after browser close");
+  } else Serial.println("[SETUP] OTA intent rejected at close");
+  otaAction_ = portalota::Action::None;
+}
+
 void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
   if (!pending) return;
   Job& job = *pending;
@@ -465,6 +499,10 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
     doc["repo"] = ota->repository();
     doc["ota"] = ota->status();
     doc["available"] = ota->available();
+    doc["otaError"] = ota->error();
+    doc["otaAllowed"] = ota->canQueuePortalRequest();
+    doc["otaStaged"] = otaAction_ == portalota::Action::Install ? "install" :
+                       otaAction_ == portalota::Action::Check ? "check" : "";
   }
   if (anniversaryData) {
     const auto& d = anniversaryData->relationshipDate();

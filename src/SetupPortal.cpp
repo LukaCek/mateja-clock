@@ -104,13 +104,19 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <p id="build"></p><p id="update"></p>
 <label>Repozitorij GitHub<input id="repo" placeholder="lastnik/projekt" maxlength="95" autocapitalize="off"></label>
 <p>Uporabi le zaupanja vreden vir. Shranjevanje preveri obliko naslova, ne prenese ali namesti posodobitve.</p>
-<button id="saveRepo">Shrani repozitorij</button></details></section>
+<button id="saveRepo">Shrani repozitorij</button>
+<p>Preverjanje ali namestitev se začne šele, ko zapreš sejo v brskalniku in se ura znova poveže z Wi-Fi. Med budilko se ne začne.</p>
+<button id="otaCheck" class="secondary" disabled>Preveri posodobitve</button>
+<button id="otaInstall" disabled>Namesti najnovejšo posodobitev</button>
+<p id="otaIntent" aria-live="polite"></p>
+<button id="otaCancel" class="secondary" hidden>Prekliči zahtevo OTA</button></details></section>
 <aside><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>
 <script src="/app.js" defer></script>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
                             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 constexpr char closed[] = "<meta charset=utf-8><title>Mateja Clock</title>Seja je zaprta.";
+constexpr char closedOta[] = "<meta charset=utf-8><title>Mateja Clock</title>Seja je zaprta. Ura bo po ponovni povezavi z Wi-Fi poskusila izvesti zahtevo OTA. Za rezultat ponovno odpri nastavitve.";
 constexpr char reject[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
 void memory(const char* stage) {
@@ -230,7 +236,7 @@ struct SetupPortal::Server {
   char request[2049 + setupportal::kSettingsLimit]{}, count[8]{};
   const char* chunks[5]{};
   unsigned chunk = 0;
-  bool closing = false;
+  bool closing = false, closeDelivered = false;
 
   ~Server() {
     drop(client);
@@ -318,7 +324,8 @@ struct SetupPortal::Server {
       mbedtls_platform_zeroize(request, sizeof(request));
       closing = route == Route::Close;
       chunks[0] = route == Route::Redirect ? redirect : route == Route::Reject ? reject : headers;
-      chunks[1] = closing ? closed : route == Route::Status ? page : nullptr;
+      chunks[1] = closing ? (services.otaStaged() ? closedOta : closed) :
+                            route == Route::Status ? page : nullptr;
       chunks[2] = route == Route::Status ? count : nullptr;
       chunks[3] = footer;
       if (route == Route::Wifi || route == Route::Edit) {
@@ -342,7 +349,10 @@ struct SetupPortal::Server {
     if (n <= 0) drop(client);
     else if (size_t(n) == size) {
       offset = 0;
-      if (!chunks[++chunk]) drop(client);
+      if (!chunks[++chunk]) {
+        closeDelivered = closing;
+        drop(client);
+      }
     } else offset += n;
     return true;
   }
@@ -460,7 +470,12 @@ bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t ph
       break;
     }
     case Step::Serve:
-      if (!(WiFi.getMode() & WIFI_AP) || !server_->serve(now, clock)) {
+      if (!(WiFi.getMode() & WIFI_AP)) {
+        stop();
+        return true;
+      }
+      if (!server_->serve(now, clock)) {
+        if (server_->closeDelivered) server_->services.commitOtaOnClose();
         stop();
         return true;
       }

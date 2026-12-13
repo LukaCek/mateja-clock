@@ -36,6 +36,8 @@ def test_setup_socket_lifetime(tmp_path):
           void describe(TimeService&) {}
         };
         struct PortalServices {
+          bool staged = false;
+          bool otaStaged() const { return staged; }
           bool busy() const { return false; }
           void submit(PortalWifi&, char*) {}
           void tick(PortalWifi&, TimeService&, uint32_t) {}

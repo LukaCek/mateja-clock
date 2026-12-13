@@ -948,6 +948,7 @@ bool requestSetup(bool restart = false) {
   const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
                      alarmAudio.isPlaying();
   if (!setupPortal.request(ota, alarm, restart)) return false;
+  if (otaService) otaService->cancelPortalRequest();
   PortalServices::capture();
   screenMode = ScreenMode::PhoneSetup;
   return true;
@@ -2430,10 +2431,12 @@ void executeCommand(const char* command) {
       otaService->printStatus();
     } else if (std::strcmp(action, "check") == 0) {
       Serial.printf("[OTA] check request=%s\n",
-                    otaService->requestCheck() ? "accepted" : "rejected");
+                    !setupPortal.stationRestored() ? "rejected" :
+                     otaService->requestCheck() ? "accepted" : "rejected");
     } else if (std::strcmp(action, "update") == 0) {
       Serial.printf("[OTA] update request=%s\n",
-                    otaService->requestUpdate() ? "accepted" : "rejected");
+                    !setupPortal.stationRestored() ? "rejected" :
+                     otaService->requestUpdate() ? "accepted" : "rejected");
     } else {
       Serial.println("[OTA] usage: !ota status|check|update");
     }
@@ -3438,6 +3441,8 @@ void loop() {
   otaConditions.rebootSafe =
       !otaConditions.alarmActive && !otaConditions.alarmAudioPlaying &&
       minutesUntilNextScheduledAlarm() > kOtaAlarmSafetyMinutes;
+  if (otaService)
+    otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
   const bool otaExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
   ImmichSyncService::Conditions immichConditions;

@@ -14,6 +14,7 @@
 #include <mbedtls/sha256.h>
 
 #include "OtaLogic.h"
+#include "PortalOtaPolicy.h"
 
 class OtaService {
  public:
@@ -33,10 +34,14 @@ class OtaService {
   bool requestCheck();
   bool setRepository(const char* repository);
   const char* repository() const { return configured_ ? repository_ : ""; }
-  const char* status() const { return stateName(state_); }
+  const char* status() const { return portalRequest_.active() ? "waiting_wifi" : stateName(state_); }
   const char* available() const { return availableVersion_; }
   const char* error() const { return lastError_; }
   bool requestUpdate();
+  bool canQueuePortalRequest() const;
+  bool queuePortalRequest(portalota::Action action);
+  void tickPortalRequest(const Conditions&, bool stationRestored);
+  void cancelPortalRequest();
   void printStatus() const;
 
   otalogic::OtaState state() const { return state_; }
@@ -68,6 +73,7 @@ class OtaService {
   bool configured_ = false;
   bool installRequested_ = false;
   bool requestPending_ = false;
+  portalota::Deferred portalRequest_;
   char manifestJson_[2049] = {0};
   std::uint32_t manifestExpected_ = 0;
   std::uint32_t manifestReceived_ = 0;

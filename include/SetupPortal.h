@@ -13,6 +13,7 @@ class SetupPortal {
   void printStatus() const;
   void printCredentials() const;
   bool active() const { return session_.state != setupportal::Step::Idle; }
+  bool stationRestored() const { return !active() && !resume_; }
   void cancel() { cancel_ = true; }
   void preempt();
   // Returns true once on ordinary closure, for the caller to redraw Home.

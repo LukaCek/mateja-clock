@@ -124,15 +124,51 @@ bool OtaService::loadRepository(bool) {
       static_cast<std::size_t>(firmwareLength) < sizeof(firmwareUrl_);
 }
 
+bool OtaService::canQueuePortalRequest() const {
+  return configured_ && !pendingVerify_ && !portalRequest_.active() &&
+         !needsNetworkExclusivity() && !rebootPending();
+}
+
+bool OtaService::queuePortalRequest(portalota::Action action) {
+  if (!canQueuePortalRequest() || !portalRequest_.queue(action, millis())) return false;
+  availableVersion_[0] = lastError_[0] = 0;
+  Serial.printf("[OTA] portal request waiting for station action=%s\n",
+                action == portalota::Action::Install ? "install" : "check");
+  return true;
+}
+
+void OtaService::cancelPortalRequest() {
+  if (!portalRequest_.active()) return;
+  portalRequest_.take();
+  abortDownload("setup reopened", true);
+}
+
+void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
+  const auto decision = portalRequest_.next(millis(), stationRestored,
+      c.wifiConnected, c.timeValid, c.alarmActive || c.alarmAudioPlaying, c.rebootSafe);
+  if (decision == portalota::Decision::Wait) return;
+  const auto action = portalRequest_.take();
+  if (decision == portalota::Decision::Alarm) {
+    abortDownload("alarm safety window active", true);
+  } else if (decision == portalota::Decision::Timeout) {
+    fail("Wi-Fi/time unavailable after setup");
+  } else {
+    const bool accepted = action == portalota::Action::Install ?
+                          requestUpdate() : requestCheck();
+    if (!accepted) fail("portal OTA request rejected");
+  }
+}
+
 bool OtaService::requestCheck() {
-  if (busy() || rebootPending()) return false;
+  if (!canQueuePortalRequest()) return false;
+  availableVersion_[0] = lastError_[0] = 0;
   installRequested_ = false;
   requestPending_ = true;
   return true;
 }
 
 bool OtaService::setRepository(const char* value) {
-  if (!value || needsNetworkExclusivity() || rebootPending() ||
+  if (!value || portalRequest_.active() || needsNetworkExclusivity() || rebootPending() ||
       strlen(value) >= sizeof(repository_) || strchr(value,'"') ||
       value[0]=='.' || strstr(value,"/../") || strstr(value,"//")) return false;
   const char* slash = strchr(value,'/');
@@ -149,7 +185,8 @@ bool OtaService::setRepository(const char* value) {
 }
 
 bool OtaService::requestUpdate() {
-  if (busy() || rebootPending()) return false;
+  if (!canQueuePortalRequest()) return false;
+  availableVersion_[0] = lastError_[0] = 0;
   installRequested_ = true;
   requestPending_ = true;
   return true;
@@ -281,13 +318,13 @@ void OtaService::processManifest() {
   }
   const otalogic::UpdateDecision decision =
       otalogic::decideUpdate(manifest_, current, target->size);
-  std::snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
   if (decision == otalogic::UpdateDecision::kDowngrade) {
     fail("downgrade rejected"); return;
   }
   if (decision == otalogic::UpdateDecision::kInvalidManifest) {
     fail("manifest rejected"); return;
   }
+  std::snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
   if (decision == otalogic::UpdateDecision::kUpToDate) {
     state_ = otalogic::OtaState::kIdle;
     Serial.println("[OTA] already up to date");
@@ -521,7 +558,7 @@ void OtaService::printStatus() const {
       "[OTA_STATUS] version=%s state=%s configured=%s repository=%s "
       "running=%s boot=%s target=%s image_state=%s slots=%u slot_bytes=%u received=%u "
       "available=%s reboot_pending=%s pending_verify=%s error=%s\n",
-      MATEJA_CLOCK_VERSION, stateName(state_), configured_ ? "yes" : "no",
+      MATEJA_CLOCK_VERSION, status(), configured_ ? "yes" : "no",
       configured_ ? repository_ : "(none)", running ? running->label : "none",
       boot ? boot->label : "none", next ? next->label : "none",
       imageStateName(imageState),

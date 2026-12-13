@@ -5,7 +5,7 @@ constexpr char portalScript[] = R"JS(
 const el=id=>document.getElementById(id);
 const form=el('edit'), pass=el('password'), mode=el('mode'), result=el('result');
 let token='', busy=false, timer, serviceBusy=false, initialized=false, page=0;
-let wifiSummary='';
+let wifiSummary='', savedRepo='';
 const messages=['','Preveri ime in geslo (8–63 znakov ali 64 šestnajstiških števk).',
  'To omrežje že obstaja. Izberi Uredi.','Seznam je poln. Najprej odstrani omrežje.',
  'Preizkušam povezavo …','Povezava ni uspela. Preveri omrežje in geslo. Nastavitve niso spremenjene.',
@@ -112,8 +112,27 @@ async function settings(values){
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
     el('build').textContent='Nameščena različica: '+d.version+' · revizija: '+(d.revision||'ni podatka');
-    const ota={idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
-    el('update').textContent=(ota[d.ota]||'Ni na voljo')+(d.available?' · Na voljo: '+d.available:'');
+    const ota={waiting_wifi:'Čakam na Wi-Fi in veljavno uro',idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
+    savedRepo=d.repo||'';
+    const otaError={
+      'Wi-Fi/time unavailable after setup':'Po zaprtju seje ni bilo povezave ali veljavne ure.',
+      'setup reopened':'Zahteva preklicana zaradi ponovnega odprtja nastavitev.',
+      'alarm safety window active':'Posodobitev preprečuje varnostno okno budilke.',
+      'alarm started':'Posodobitev preklicana zaradi budilke.',
+      'SHA-256 mismatch':'Preverjanje datoteke ni uspelo.',
+      'HTTPS status failed':'Strežnik ni vrnil veljavnega odgovora.'
+    };
+    el('update').textContent=(ota[d.ota]||'Ni na voljo')+
+      (d.available?' · Preverjena različica: '+d.available:'')+
+      (d.otaError?' · '+(otaError[d.otaError]||d.otaError):'');
+    el('otaCheck').disabled=el('otaInstall').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy;
+    el('saveRepo').disabled=!d.ota||!!d.otaStaged||serviceBusy;
+    el('otaCancel').hidden=!d.otaStaged;
+    el('otaIntent').textContent=d.otaStaged?
+      (d.otaStaged==='install'?'Namestitev':'Preverjanje')+
+      ' je pripravljeno. Pritisni Zapri sejo spodaj.': '';
+    if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
+      el('repo').value=savedRepo;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     const metrics=el('metrics');
     metrics.style.display='block';
@@ -137,7 +156,6 @@ async function settings(values){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
       el('repo').value=d.repo||'';
-      el('saveRepo').disabled=!d.ota;
       el('date').value=d.date||'';
       el('saveDate').disabled=!d.date;
       el('server').value=d.server||'';
@@ -181,6 +199,18 @@ el('saveRepo').onclick=()=>{
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
     settings({op:'ota',repo,confirm:'yes'});
 };
+for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico']]){
+  el(id).onclick=()=>{
+    if(!savedRepo||el('repo').value.trim()!==savedRepo){
+      el('feedback').textContent='Najprej shrani repozitorij.';
+      return;
+    }
+    if(confirm(verb+' iz '+savedRepo+' po zaprtju seje?'+
+       (id==='otaInstall'?' Ura se lahko samodejno ponovno zažene.':'')))
+      settings({op:id,repo:savedRepo,confirm:'yes'});
+  };
+}
+el('otaCancel').onclick=()=>settings({op:'otaCancel'});
 el('saveDate').onclick=()=>{
   const date=el('date').value;
   if(date&&confirm('Spremenim začetek zveze na '+date+'? Spomini ostanejo.'))
