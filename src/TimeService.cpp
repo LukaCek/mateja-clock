@@ -1,10 +1,12 @@
 #include "TimeService.h"
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <time.h>
 
 #include <utility>
 
+#include "DeviceStore.h"
 #include "MessageLogic.h"
 
 namespace {
@@ -18,60 +20,109 @@ constexpr time_t kMinimumValidEpoch = 1700000000;
 
 }  // namespace
 
-void TimeService::begin(const char* ssid, const char* password) {
-  ssid_ = ssid;
-  password_ = password;
-  credentialsAvailable_ = ssid_ != nullptr && ssid_[0] != '\0';
-
+void TimeService::begin(bool offline) {
   setenv("TZ", kTimezone, 1);
   tzset();
-
-  if (!credentialsAvailable_) {
-    Serial.println("[TIME] Wi-Fi credentials unavailable; staying offline");
-    return;
-  }
-  WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.onEvent([this](WiFiEvent_t event, WiFiEventInfo_t info) {
-    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
-      const uint32_t reason =
-          static_cast<uint32_t>(info.wifi_sta_disconnected.reason);
-      const uint32_t now = millis();
-      if (reason != lastDisconnectReason_ ||
-          now - lastDisconnectLoggedAtMs_ >= 60000) {
-        Serial.printf("[TIME] Wi-Fi disconnected reason=%u\n", reason);
-        lastDisconnectReason_ = reason;
-        lastDisconnectLoggedAtMs_ = now;
-      }
-    }
-  });
-  startConnection();
+  if (offline) return;
+  loaded_ = storage::loadWifi(profiles_);
+  Serial.printf("[WIFI] profiles=%u loaded=%u\n", profiles_.count, loaded_);
+  resumeStation();
 }
 
-void TimeService::startConnection() {
-  const wl_status_t beginStatus = WiFi.begin(ssid_, password_);
+bool TimeService::commitProfiles(const wificonfig::Profiles& next) {
+  if (!loaded_ || !storage::saveWifi(next)) return false;
+  profiles_ = next;
+  return true;
+}
+
+bool TimeService::associated(const wificonfig::Profile& profile) {
+  wifi_ap_record_t info{};
+  return WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP()) &&
+         esp_wifi_sta_get_ap_info(&info) == ESP_OK &&
+         !strcmp(reinterpret_cast<const char*>(info.ssid), profile.ssid) &&
+         (profile.password[0] ? info.authmode >= WIFI_AUTH_WPA2_PSK
+                              : info.authmode == WIFI_AUTH_OPEN);
+}
+
+void TimeService::updateStation(bool alarm) {
+  if (radioOff_ || !profiles_.count) return;
+  const uint32_t elapsed = millis() - connectionStartedAt_;
+  if (station_ == Station::Online) {
+    if (WiFi.status() == WL_CONNECTED) return;
+    ntpConfigured_ = false;
+    station_ = Station::Next;
+    round_ = {};
+  }
+  if (alarm) {
+    if (station_ == Station::Scanning) {
+      esp_wifi_scan_stop();
+      WiFi.scanDelete();
+    }
+    if (station_ == Station::Connecting) WiFi.disconnect();
+    round_ = {};
+    station_ = Station::Next;
+    return;
+  }
+  if (station_ == Station::Connecting) {
+    if (associated(profiles_.items[attempt_])) {
+      station_ = Station::Online;
+      if (profiles_.preferred != attempt_) {
+        profiles_.preferred = attempt_;
+        if (!storage::saveWifi(profiles_)) Serial.println("[WIFI] preference volatile");
+      }
+      return;
+    }
+    if (elapsed < kConnectTimeoutMs) return;
+    WiFi.disconnect();
+    station_ = Station::Next;
+    if (attempt_ == profiles_.preferred && profiles_.count > 1 &&
+        WiFi.scanNetworks(true, true, false, 180) == WIFI_SCAN_RUNNING) {
+      station_ = Station::Scanning;
+    }
+    return;
+  }
+  if (station_ == Station::Scanning) {
+    const int count = WiFi.scanComplete();
+    if (count == WIFI_SCAN_RUNNING) return;
+    for (int i = 0; i < count && i < 255; ++i)
+      round_.observe(profiles_, WiFi.SSID(i).c_str(), WiFi.RSSI(i));
+    WiFi.scanDelete();
+    station_ = Station::Next;
+  }
+  if (station_ == Station::Backoff) {
+    if (elapsed < kReconnectIntervalMs) return;
+    round_ = {};
+  }
   connectionStartedAt_ = millis();
-  lastConnectionAttemptAt_ = connectionStartedAt_;
-  connecting_ = true;
-  Serial.printf("[TIME] Wi-Fi connection started status=%u ssid_len=%u psk_len=%u\n",
-                static_cast<unsigned>(beginStatus), strlen(ssid_),
-                password_ == nullptr ? 0U : strlen(password_));
+  attempt_ = round_.next(profiles_);
+  if (attempt_ < 0) {
+    station_ = Station::Backoff;
+    return;
+  }
+  const auto& item = profiles_.items[attempt_];
+  WiFi.begin(item.ssid, item.password);
+  station_ = Station::Connecting;
 }
 
 void TimeService::suspendStation() {
   radioOff_ = true;
-  connecting_ = false;
+  if (station_ == Station::Scanning) {
+    esp_wifi_scan_stop();
+    WiFi.scanDelete();
+  }
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
 }
 
 void TimeService::resumeStation() {
   radioOff_ = false;
-  if (!credentialsAvailable_) return;
+  ntpConfigured_ = false;
+  station_ = Station::Next;
+  round_ = {};
+  if (!profiles_.count) return;
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  startConnection();
+  WiFi.setAutoReconnect(false);
 }
 
 void TimeService::setRadioOff(bool off) {
@@ -79,43 +130,22 @@ void TimeService::setRadioOff(bool off) {
     Serial.printf("[TIME] Wi-Fi radio already %s\n", off ? "off" : "on");
     return;
   }
-  radioOff_ = off;
   if (off) {
+    suspendStation();
     WiFi.disconnect(true);
-    connecting_ = false;
     Serial.println("[TIME] Wi-Fi radio forced off (dev)");
     return;
   }
-  if (!credentialsAvailable_) {
-    Serial.println("[TIME] Wi-Fi credentials unavailable; staying offline");
-    return;
-  }
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  startConnection();
+  resumeStation();
   Serial.println("[TIME] Wi-Fi radio restored (dev)");
 }
 
 bool TimeService::update() {
-  const uint32_t nowMs = millis();
-  if (credentialsAvailable_ && wifiConnected()) {
-    connecting_ = false;
-    if (!ntpConfigured_) {
-      configTzTime(kTimezone, kNtpPrimary, kNtpSecondary);
-      ntpConfigured_ = true;
-      Serial.printf("[TIME] Wi-Fi connected rssi=%d; NTP configured\n",
-                    WiFi.RSSI());
-    }
-  } else if (credentialsAvailable_ && !radioOff_) {
-    if (connecting_ && nowMs - connectionStartedAt_ >= kConnectTimeoutMs) {
-      connecting_ = false;
-      Serial.printf("[TIME] Wi-Fi connection timed out status=%u; will retry\n",
-                    static_cast<unsigned>(WiFi.status()));
-    }
-    if (!connecting_ && nowMs - lastConnectionAttemptAt_ >=
-                            kReconnectIntervalMs) {
-      startConnection();
-    }
+  if (wifiConnected() && !ntpConfigured_) {
+    configTzTime(kTimezone, kNtpPrimary, kNtpSecondary);
+    ntpConfigured_ = true;
+    Serial.printf("[TIME] Wi-Fi connected rssi=%d; NTP configured\n",
+                  WiFi.RSSI());
   }
 
   const time_t systemNow = time(nullptr);
@@ -162,7 +192,7 @@ bool TimeService::update() {
 }
 
 bool TimeService::wifiConnected() const {
-  return !radioOff_ && WiFi.status() == WL_CONNECTED;
+  return !radioOff_ && station_ == Station::Online && WiFi.status() == WL_CONNECTED;
 }
 
 std::int32_t TimeService::utcOffsetSeconds() const {

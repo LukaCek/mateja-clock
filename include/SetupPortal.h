@@ -21,6 +21,7 @@ class SetupPortal {
   Server* server_ = nullptr;
   setupportal::Session session_;
   bool cancel_ = false, resume_ = false;
+  uint32_t stoppedAt_ = 0;
   uint32_t lastSeconds_ = 0;
   void stop();
 };

@@ -180,4 +180,95 @@ Credentials Parse(const char* data, std::size_t length) {
   return result;
 }
 
+namespace {
+bool printable(const char* value, size_t length) {
+  for (size_t i = 0; i < length; ++i)
+    if (uint8_t(value[i]) < 32 || value[i] == 127) return false;
+  return true;
+}
+}
+
+bool Profile::valid() const {
+  const size_t n = strnlen(ssid, sizeof(ssid));
+  const size_t p = strnlen(password, sizeof(password));
+  if (!n || n > 32 || hidden > 1 || !printable(ssid, n) ||
+      p > 64 || (p && p < 8) || !printable(password, p)) return false;
+  return p != 64 || std::strspn(password, "0123456789abcdefABCDEF") == 64;
+}
+
+int Profiles::find(const char* ssid) const {
+  for (int i = 0; i < count; ++i)
+    if (!std::strcmp(ssid, items[i].ssid)) return i;
+  return -1;
+}
+
+bool Profiles::valid() const {
+  if (std::memcmp(magic, "WF\1", 3) || count > kCapacity ||
+      (count ? preferred >= count : preferred != 0)) return false;
+  for (int i = 0; i < count; ++i) {
+    if (!items[i].valid()) return false;
+    for (int j = 0; j < i; ++j)
+      if (!std::strcmp(items[i].ssid, items[j].ssid)) return false;
+  }
+  return true;
+}
+
+bool Profiles::decode(const void* data, size_t length) {
+  *this = {};
+  if (!data || !length || length > sizeof(*this)) return false;
+  if (*static_cast<const char*>(data) == 'W') {
+    std::memcpy(this, data, length);
+    if (length == bytes() && valid()) return true;
+    *this = {};
+    return false;
+  }
+  const auto old = Parse(static_cast<const char*>(data), length);
+  if (!old.valid || std::strlen(old.ssid) > 32) return false;
+  Profile profile;
+  std::strcpy(profile.ssid, old.ssid);
+  std::strcpy(profile.password, old.password);
+  profile.hidden = 1; // Legacy provisioning also supported unadvertised SSIDs.
+  return put(profile, false);
+}
+
+bool Profiles::put(const Profile& value, bool edit) {
+  if (!value.valid()) return false;
+  int i = find(value.ssid);
+  if (edit != (i >= 0)) return false;
+  if (!edit) {
+    if (count == kCapacity) return false;
+    i = count++;
+  }
+  items[i] = value;
+  preferred = i;
+  return true;
+}
+
+bool Profiles::remove(const char* ssid) {
+  const int i = find(ssid);
+  if (i < 0) return false;
+  if (preferred == i) preferred = 0;
+  else if (preferred > i) --preferred;
+  for (int j = i + 1; j < count; ++j) items[j-1] = items[j];
+  items[--count] = {};
+  return true;
+}
+
+void Round::observe(const Profiles& profiles, const char* ssid, int rssi) {
+  const int i = profiles.find(ssid);
+  if (i >= 0 && rssi < 0 && (!signal[i] || rssi > signal[i])) signal[i] = rssi;
+}
+
+int Round::next(const Profiles& profiles) {
+  int best = -1;
+  for (int i = 0; i < profiles.count; ++i) {
+    if (tried & (1u << i)) continue;
+    if (i == profiles.preferred) { best = i; break; }
+    if (signal[i]) {
+      if (best < 0 || !signal[best] || signal[i] > signal[best]) best = i;
+    } else if (best < 0 && profiles.items[i].hidden) best = i;
+  }
+  if (best >= 0) tried |= 1u << best;
+  return best;
+}
 }  // namespace wificonfig

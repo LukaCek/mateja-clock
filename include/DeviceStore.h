@@ -2,6 +2,7 @@
 #include "AlarmLogic.h"
 #include "AnniversaryLogic.h"
 #include "StorageRecord.h"
+#include "WifiConfig.h"
 
 namespace storage {
 void begin();
@@ -12,6 +13,8 @@ uint8_t brightness();
 bool saveBrightness(uint8_t value);
 bool relationship(anniversary::RelationshipDate& date);
 void migrateServices(bool mounted);
+bool loadWifi(wificonfig::Profiles&);
+bool saveWifi(const wificonfig::Profiles&);
 size_t service(Group group, char* out, size_t capacity);
 bool servicePath(const char* path);
 bool validRepository(const char* data, size_t length);

@@ -7,6 +7,7 @@
 #include <functional>
 
 #include "TimeSource.h"
+#include "WifiConfig.h"
 
 class TimeService {
  public:
@@ -26,7 +27,11 @@ class TimeService {
   // (e.g. the C3 DS1302 coprocessor after a fresh boot without Wi-Fi).
   using EpochProvider = std::function<std::int64_t()>;
 
-  void begin(const char* ssid, const char* password);
+  void begin(bool offline = false);
+  void updateStation(bool alarm);
+  const wificonfig::Profiles& profiles() const { return profiles_; }
+  bool commitProfiles(const wificonfig::Profiles&);
+  static bool associated(const wificonfig::Profile&);
   // Returns true when Home-visible time state changed.
   bool update();
   const Snapshot& snapshot() const { return snapshot_; }
@@ -47,20 +52,17 @@ class TimeService {
   void setRadioOff(bool off);
 
  private:
-  void startConnection();
-
-  const char* ssid_ = nullptr;
-  const char* password_ = nullptr;
+  enum class Station { Next, Connecting, Scanning, Backoff, Online };
+  Station station_ = Station::Next;
+  wificonfig::Profiles profiles_;
+  wificonfig::Round round_;
+  int attempt_ = -1;
+  bool loaded_ = false;
   Snapshot snapshot_;
   EpochProvider fallbackProvider_;
   timesource::Source source_ = timesource::Source::kInvalid;
   uint32_t connectionStartedAt_ = 0;
-  uint32_t lastConnectionAttemptAt_ = 0;
-  uint32_t lastDisconnectLoggedAtMs_ = 0;
-  uint32_t lastDisconnectReason_ = 0;
   time_t displayedMinute_ = 0;
-  bool credentialsAvailable_ = false;
   bool ntpConfigured_ = false;
-  bool connecting_ = false;
   bool radioOff_ = false;
 };

@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_netif.h>
 #include <lwip/sockets.h>
 #include <mbedtls/platform_util.h>
 #include <new>
@@ -10,6 +11,8 @@
 
 #include "NetworkLease.h"
 #include "TimeService.h"
+#include "PortalWifi.h"
+#include "PortalPage.h"
 
 namespace {
 using setupportal::Step;
@@ -21,7 +24,11 @@ constexpr char headers[] =
     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
     "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
     "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
-    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+    "script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+constexpr char jsHeaders[] = "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n"
+    "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n";
+constexpr char jsonHeaders[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
+    "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n";
 constexpr char page[] = R"HTML(<!doctype html><html lang="sl"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mateja Clock · Nastavitve</title>
@@ -34,12 +41,31 @@ border-radius:18px;padding:18px;background:#28211f;margin:18px 0}
 div{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid #493932}
 p,span{color:#dcc6b9}button{width:100%;padding:14px;border:0;border-radius:14px;
 background:#ffa48c;color:#271a16;font:inherit;font-weight:bold}
+input:not([type=checkbox]),select{display:block;width:100%;margin:6px 0 14px;padding:12px;
+background:#191615;border:1px solid #816357;color:inherit;font:inherit;border-radius:10px}
+button{margin:6px 0}button:disabled{opacity:.5}#networks button,#cancel{background:#473632;color:inherit}
+#networks,#networks div{display:block;overflow-wrap:anywhere}#networks button{padding:7px;width:auto;margin-right:8px}
+fieldset{border:0;margin:0;padding:0}output{color:#ffa48c;display:block;margin:10px 0}
 </style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
 <p>Začasna povezava z uro. Sejo lahko zapreš tukaj ali na uri.</p>
 <section><h2>Stanje naprave</h2><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
     "</b></div><div>Fotografije na uri<b>";
 constexpr char footer[] = R"HTML(</b></div></section>
-<section><h2>V pripravi</h2><span>Wi-Fi · Immich · NTFY · Obletnica · Posodobitve</span></section>
+<section><h2>Wi-Fi <span id="total"></span></h2><p id="connection">Povezujem se z uro …</p>
+<p>Preizkus preveri le povezavo in naslov IP. Internet ni potreben. NTFY, Immich in posodobitve med sejo mirujejo.</p>
+<div id="networks"></div><button id="add" disabled>Dodaj Wi-Fi omrežje</button>
+<form id="edit" hidden autocomplete="off" method="post"><fieldset>
+<label>Ime omrežja (SSID)<input id="ssid" required maxlength="32" autocapitalize="off" spellcheck="false"></label>
+<label><input id="hidden" type="checkbox"> Skrito omrežje</label>
+<label>Geslo<select id="mode"><option value="replace">Novo geslo</option>
+<option value="keep">Ohrani obstoječe geslo</option><option value="open">Odprto omrežje brez gesla</option></select></label>
+<label id="entry"><input id="password" type="password" autocomplete="new-password" maxlength="64">
+<input id="visible" type="checkbox"> Pokaži geslo</label>
+<button>Preizkusi in shrani</button><button type="button" id="cancel">Zavrzi spremembe</button>
+</fieldset></form><output id="result" aria-live="polite"></output>
+<p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></section>
+<script src="/app.js" defer></script>
+<section><h2>V pripravi</h2><span>Immich · NTFY · Obletnica · Posodobitve</span></section>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
                             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -133,6 +159,11 @@ void drop(int& fd) {
 bool bindAp(int& fd, int type, uint16_t port) {
   fd = socket(AF_INET, type, 0);
   if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0) return false;
+  // Binding the local address alone is insufficient on a dual-interface host.
+  struct ifreq iface{};
+  auto* ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  if (!ap || esp_netif_get_netif_impl_name(ap, iface.ifr_name) != ESP_OK ||
+      setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &iface, sizeof(iface))) return false;
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(port);
@@ -144,10 +175,11 @@ bool bindAp(int& fd, int type, uint16_t port) {
 }  // namespace
 
 struct SetupPortal::Server {
+  PortalWifi wifi;
   int listener = -1, dns = -1, client = -1;
   uint32_t accepted = 0;
   size_t used = 0, offset = 0;
-  char request[2049]{}, count[8]{};
+  char request[2049 + setupportal::kBodyLimit]{}, count[8]{};
   const char* chunks[5]{};
   unsigned chunk = 0;
   bool closing = false;
@@ -158,7 +190,8 @@ struct SetupPortal::Server {
     drop(dns);
     mbedtls_platform_zeroize(request, sizeof(request));
   }
-  bool begin(uint16_t photos) {
+  bool begin(uint16_t photos, int previous) {
+    wifi.begin(previous);
     snprintf(count, sizeof(count), "%u", unsigned(photos));
     if (!bindAp(listener, SOCK_STREAM, 80) || listen(listener, 1)) return false;
     if (!bindAp(dns, SOCK_DGRAM, 53)) drop(dns); // Manual URL always works.
@@ -189,7 +222,8 @@ struct SetupPortal::Server {
     sendto(dns, data, i, 0, reinterpret_cast<sockaddr*>(&peer), len);
   }
   // At most one DNS datagram and one nonblocking HTTP operation per turn.
-  bool serve(uint32_t now) {
+  bool serve(uint32_t now, TimeService& clock) {
+    if (!closing) wifi.tick(clock, now);
     discovery();
     if (client < 0) {
       if (closing) return false;
@@ -201,23 +235,40 @@ struct SetupPortal::Server {
       chunks[0] = nullptr;
       return true;
     }
-    if (now - accepted >= 3000) { drop(client); return !closing; }
+    if (now - accepted >= 3000) {
+      mbedtls_platform_zeroize(request, sizeof(request));
+      drop(client);
+      return !closing;
+    }
     if (!chunks[chunk]) {
       const int n = recv(client, request + used, sizeof(request)-1-used, 0);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
-      if (n <= 0 || memchr(request + used, 0, n)) { drop(client); return true; }
-      used += n;
-      request[used] = 0;
-      if (!strstr(request, "\r\n\r\n")) {
-        if (used == sizeof(request)-1) drop(client);
+      if (n <= 0 || memchr(request + used, 0, n)) {
+        mbedtls_platform_zeroize(request, sizeof(request));
+        drop(client);
         return true;
       }
-      const auto route = setupportal::route(request);
+      used += n;
+      request[used] = 0;
+      char* boundary = strstr(request, "\r\n\r\n");
+      if (!boundary && used < 2048) return true;
+      const auto route = setupportal::route(request, wifi.token);
+      if (route == Route::More) return true;
+      if (route == Route::Edit) wifi.submit(clock, boundary + 4);
+      mbedtls_platform_zeroize(request, sizeof(request));
       closing = route == Route::Close;
       chunks[0] = route == Route::Redirect ? redirect : route == Route::Reject ? reject : headers;
       chunks[1] = closing ? closed : route == Route::Status ? page : nullptr;
       chunks[2] = route == Route::Status ? count : nullptr;
       chunks[3] = footer;
+      if (route == Route::Wifi || route == Route::Edit) {
+        wifi.describe(clock);
+        chunks[0] = jsonHeaders;
+        chunks[1] = wifi.json;
+      } else if (route == Route::Script) {
+        chunks[0] = jsHeaders;
+        chunks[1] = portalScript;
+      }
       if (route == Route::Status) memory("serving");
       return true;
     }
@@ -255,8 +306,15 @@ void SetupPortal::stop() {
   delete server_;
   server_ = nullptr;
   if (networkLease().owner() == NetworkOwner::Setup) {
-    // Power down rather than resetting an active AP to open authentication.
-    if (!WiFi.mode(WIFI_OFF)) esp_wifi_stop();
+    // Drop AP immediately. Never deinitialize a driver that still has
+    // association events queued: Arduino retries its first disconnect even
+    // when auto-reconnect is disabled. Driver config is RAM-only.
+    if (WiFi.getMode() & WIFI_STA) {
+      WiFi.disconnect();
+      if (!WiFi.mode(WIFI_STA)) esp_wifi_stop();
+      WiFi.disconnect(false, true);
+    } else if (!WiFi.mode(WIFI_OFF)) esp_wifi_stop();
+    stoppedAt_ = millis();
     networkLease().release(NetworkOwner::Setup);
     resume_ = true;
   }
@@ -273,7 +331,8 @@ void SetupPortal::preempt() {
 
 bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
                          Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
-  if (resume_ && !alarm) {
+  if (resume_ && !alarm && millis() - stoppedAt_ >= 500) {
+    if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
     clock.resumeStation();
     resume_ = false;
     memory("station");
@@ -288,19 +347,21 @@ bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t ph
         cancelButton(d, t);
       }
       break;
-    case Step::Start:
+    case Step::Start: {
       if (!networkLease().acquire(NetworkOwner::Setup)) break;
+      const int previous = clock.wifiConnected() ? clock.profiles().preferred : -1;
       clock.suspendStation();
       if (!startAp(d, t) || !(server_ = new (std::nothrow) Server) ||
-          !server_->begin(photos)) {
+          !server_->begin(photos, previous)) {
         stop();
         return true;
       }
       session_.state = Step::Serve;
       lastSeconds_ = 0;
       break;
+    }
     case Step::Serve:
-      if (WiFi.getMode() != WIFI_AP || !server_->serve(now)) {
+      if (!(WiFi.getMode() & WIFI_AP) || !server_->serve(now, clock)) {
         stop();
         return true;
       }

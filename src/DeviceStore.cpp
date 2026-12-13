@@ -38,7 +38,7 @@ constexpr const char* paths[] = {nullptr,
                                  ntfyconfig::kConfigPath,
                                  immichconfig::kConfigPath,
                                  "/clock/config/ota.json"};
-constexpr size_t limits[] = {0, 14, 1, 4, 512, 4096, 1024, 255};
+constexpr size_t limits[] = {0, 14, 1, 4, sizeof(wificonfig::Profiles), 4096, 1024, 255};
 nvs_handle_t handle;
 bool opened, reliable, dirty;
 uint32_t due;
@@ -77,6 +77,8 @@ struct Pair {
   uint8_t* payload() { return buffer.get() + sizeof(Header); }
   bool scan() {
     if (!opened || !buffer) return false;
+    uint32_t accepted = 0;
+    if (group == Wifi && !readNumber("wrev", accepted)) return false;
     uint32_t bestCrc = 0;
     for (int i = 0; i < 2; ++i) {
       key[1] = 'a' + i;
@@ -90,6 +92,10 @@ struct Pair {
         damaged = true;
         continue;
       }
+      // Staged profile lists are invisible until verified and published.
+      // Existing single-SSID JSON predates the Wi-Fi publication key.
+      if (group == Wifi && *payload() == 'W' && header().revision > accepted)
+        continue;
       if (header().revision > revision) {
         newest = i;
         revision = header().revision;
@@ -103,7 +109,8 @@ struct Pair {
            valid(header(), group, n) && header().revision == revision;
   }
   bool put(const void* data, size_t n, bool repair = false) {
-    if (resetting || !n || n > limits[group] || !scan() || (damaged && !repair))
+    if (resetting || !n || n > limits[group] || !scan() ||
+        (damaged && !repair && !(group == Wifi && newest >= 0)))
       return false;
     if (!repair && newest >= 0 && (group != Alarm || revision == fence) &&
         header().length == n && !memcmp(data, payload(), n))
@@ -113,7 +120,8 @@ struct Pair {
     const size_t entries = 3 + (n + 43) / 32;
     if (nvs_get_stats(nullptr, &stats) != ESP_OK ||
         stats.free_entries <
-            126 + entries * (newest < 0 ? 2 : 1) + (group == Alarm ? 2 : 24))
+            126 + entries * (newest < 0 ? 2 : 1) + (group == Alarm ? 2 : 24) +
+            (group == Wifi ? 1 : 0))
       return false;
     const uint32_t started = micros();
     if (group == Alarm && fence > revision) revision = fence;
@@ -185,7 +193,7 @@ bool validService(Group g, const char* data, size_t n) {
   if (!n || n > limits[g] || memchr(data, 0, n)) return false;
   switch (g) {
     case Wifi:
-      return wificonfig::Parse(data, n).valid;
+      return n <= wificonfig::kMaxConfigBytes && wificonfig::Parse(data, n).valid;
     case Ntfy:
       return ntfyconfig::Parse(data, n).valid;
     case Immich:
@@ -288,7 +296,42 @@ bool servicePath(const char* path) {
     if (!strcmp(path, paths[g])) return true;
   return false;
 }
+bool saveWifi(const wificonfig::Profiles& list) {
+  if (!opened || resetting || !list.valid()) return false;
+  uint32_t prior;
+  Pair pair(Wifi);
+  if (!readNumber("wrev", prior) || !pair.put(&list, list.bytes())) return false;
+  if (pair.revision == prior) return true;
+  // nvs_set_blob may already be visible when commit/readback fails.
+  // Publish only after Pair::put has verified the complete record.
+  if (number("wrev", pair.revision)) return true;
+  number("wrev", prior);
+  return false;
+}
+
+bool loadWifi(wificonfig::Profiles& list) {
+  list = {};
+  Pair pair(Wifi);
+  if (resetting || !pair.scan()) return false;
+  if (pair.newest < 0) return !pair.damaged;
+  if (!list.decode(pair.payload(), pair.header().length)) return false;
+  if (*pair.payload() != 'W') {
+    // Keep using the validated legacy profile if migration cannot commit.
+    Serial.println(saveWifi(list) ? "[WIFI] migrated" : "[WIFI] migration deferred");
+  }
+  return true;
+}
+
 bool upload(const char* path, const char* data, size_t n) {
+  if (!strcmp(path, paths[Wifi])) {
+    // Existing local USB recovery remains single-profile input, never a
+    // replacement for the entire list.
+    wificonfig::Profiles incoming, saved;
+    if (!validService(Wifi, data, n) || !incoming.decode(data, n) ||
+        !loadWifi(saved)) return false;
+    const auto& item = incoming.items[0];
+    return saved.put(item, saved.find(item.ssid) >= 0) && saveWifi(saved);
+  }
   for (int g = Wifi; g <= Ota; ++g)
     if (!strcmp(path, paths[g]))
       return validService(Group(g), data, n) && Pair(Group(g)).put(data, n);
@@ -476,7 +519,7 @@ bool factoryReset() {
       if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return false;
     }
   }
-  return nvs_commit(handle) == ESP_OK && number("migration", 2) &&
+  return nvs_commit(handle) == ESP_OK && number("wrev", 0) && number("migration", 2) &&
          number("reset", 2);
 }
 

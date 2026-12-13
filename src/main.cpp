@@ -198,9 +198,6 @@ uint32_t lastPhotoChangeAt = 0;
 PhotoService::StartResult photoStartResult =
     PhotoService::StartResult::kInvalidManifest;
 
-// Wi-Fi credentials loaded from NVS. Held for the lifetime of the
-// program because TimeService keeps pointers to these strings.
-wificonfig::Credentials wifiCredentials;
 ntfyconfig::Config* ntfyRuntimeConfig = nullptr;
 
 const ntfyconfig::Config& loadNtfyConfig(bool) {
@@ -226,20 +223,6 @@ const ntfyconfig::Config& loadNtfyConfig(bool) {
                   static_cast<unsigned>(std::strlen(ntfyRuntimeConfig->inboxTopic)));
   }
   return *ntfyRuntimeConfig;
-}
-
-const wificonfig::Credentials& loadWifiCredentials(bool) {
-  wifiCredentials = wificonfig::Credentials{};
-  char buffer[wificonfig::kMaxConfigBytes];
-  const size_t read = storage::service(storage::Wifi, buffer, sizeof(buffer));
-  wifiCredentials = wificonfig::Parse(buffer, read);
-  if (!wifiCredentials.valid) {
-    Serial.println("[WIFI] config invalid; staying offline");
-  } else {
-    Serial.printf("[WIFI] config loaded ssid_len=%u\n",
-                  static_cast<unsigned>(std::strlen(wifiCredentials.ssid)));
-  }
-  return wifiCredentials;
 }
 
 uint8_t touchTransfer(uint8_t output) {
@@ -1668,7 +1651,7 @@ void executeCommand(const char* command) {
   }
   if (!strcmp(command,"storage status")) {
     Serial.printf("[STORE] alarm=%s wifi=%s\n", storage::healthy()?"valid":"unavailable",
-                  wifiCredentials.valid?"configured":"offline");
+                  clockTime.profiles().count?"configured":"offline");
     return;
   }
 #if defined(MATEJA_GRACE_DIAGNOSTIC)
@@ -2444,8 +2427,7 @@ void executeCommand(const char* command) {
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
     if (std::strcmp(rest, " online") == 0) {
       if (!rtcTestOnline) {
-        const auto& wifi = loadWifiCredentials(sdIsMounted);
-        clockTime.begin(wifi.ssid, wifi.password);
+        clockTime.begin();
         rtcTestOnline = true;
       }
       return;
@@ -3094,10 +3076,9 @@ void setup() {
 #endif
 
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
-  clockTime.begin(nullptr, nullptr);
+  clockTime.begin(true);
 #else
-  const wificonfig::Credentials& wifi = loadWifiCredentials(sdMounted);
-  clockTime.begin(wifi.ssid, wifi.password);
+  clockTime.begin();
 #endif
   clockTime.setFallbackEpochProvider([]() -> std::int64_t {
     return rtcLink.estimatedRtcEpoch();
@@ -3210,6 +3191,10 @@ void loop() {
       if (data && Serial.readBytes(data.get(),uploadPendingBytes)==uploadPendingBytes &&
           storage::upload(uploadPath,data.get(),uploadPendingBytes)) {
         Serial.printf("[FILE] received %u bytes to %s in 0 ms\n",uploadPendingBytes,uploadPath);
+        if (!strcmp(uploadPath, wificonfig::kConfigPath)) {
+          clockTime.setRadioOff(true);
+          clockTime.begin();
+        }
       } else Serial.println("[FILE] failed: configuration rejected");
     } else if (sdIsMounted) {
       // Auto-create parent directory
@@ -3270,6 +3255,9 @@ void loop() {
   if (lastEvaluationUs) schedulerGap.record(evaluationUs - lastEvaluationUs);
   lastEvaluationUs = evaluationUs;
   if (alarmService.update(schedulerClock())) showRinging();
+  if (!setupPortal.active())
+    clockTime.updateStation(alarmService.state() == alarmclock::AlarmState::Ringing ||
+                            alarmAudio.isPlaying());
   ntfyClient.setAudioMemoryRequirement(alarmAudio.additionalWavMemoryEstimate());
   if (ntfyowner::alarmGuard(clockTime.snapshot().valid,
       alarmService.state()!=alarmclock::AlarmState::Armed,minutesUntilNextScheduledAlarm())) {
