@@ -621,7 +621,8 @@ bool tinyWavCanOverlapNtfy(NetworkOwner owner) {
 #if defined(MATEJA_TINY_PCM_WAV)
   // The handshake admission budget includes Tiny WAV. Once pause is requested,
   // let the existing owner unwind in parallel if current heap also admits WAV.
-  return owner == NetworkOwner::Ntfy && ntfyClient.paused() &&
+  return (owner == NetworkOwner::Ntfy ||
+          (owner == NetworkOwner::Setup && !setupPortal.active())) && ntfyClient.paused() &&
          tinywav::startupMemoryAvailable();
 #else
   (void)owner;
@@ -938,6 +939,7 @@ bool requestSetup(bool restart = false) {
   const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
                      alarmAudio.isPlaying();
   if (!setupPortal.request(ota, alarm, restart)) return false;
+  PortalServices::capture();
   screenMode = ScreenMode::PhoneSetup;
   return true;
 }
@@ -3085,6 +3087,7 @@ void setup() {
 #endif
   sdIsMounted = photoStartResult != PhotoService::StartResult::kSdUnavailable;
   const bool sdMounted = sdIsMounted;
+  PortalServices::device(rtcLink, sdMounted);
   alarmAudio.setMediaAvailable(sdMounted);
   if (sdMounted) alarmService.begin(true);
   storage::migrateServices(sdMounted);

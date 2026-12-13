@@ -719,6 +719,38 @@ photo file sizes matched, baseline 80/reveal 76 remained viewed, and
 the disabled alarm and handled occurrence matched preflight. The normal
 beta logged next and random renders at 309 and 215 ms respectively.
 
+### Phase 2.3 — unified configuration beta
+
+Use the same temporary AP, QR or numeric HTTP address below. Open a section
+to edit one group. The ten-minute timer includes validation; closing cancels
+unfinished tests. Setup owns the radio, so normal online services pause.
+Local forms work offline. The SD space sample is from mount time.
+
+* **Fotografije:** leave the key blank only for the existing HTTPS server.
+  Discover albums six at a time or enter a UUID. The count is Immich's
+  `assetCount`, not a scan of image types. Saving checks metadata (2–128)
+  and pins the UUID; synchronization and shrink checks run separately.
+  Legacy name-based records keep their existing trust root and album policy.
+* **Sporočila:** blank topics retain the existing pair at the same server.
+  To change them, enter an inbox and optionally an acknowledgement topic.
+  Re-enter the token when changing server or CA. The read-only `/auth`
+  check cannot prove publish permission. Changing routes starts a new
+  checkpoint generation; old messages remain readable and old pending
+  acknowledgements are not forwarded to a new route.
+* **Obletnica:** confirm a valid, nonfuture date. This changes elapsed
+  months, not the monthly trigger on the 11th or existing reveal history.
+* **Posodobitve:** confirm `owner/repository` to change the source only.
+  A repository format check is not a release check or an installation.
+* **Stanje naprave:** refresh to see time, connection and memory readings.
+  The pre-session NTFY state is identified separately from the setup pause.
+
+The CYD fixture used a separate namespace alongside the installed records.
+Ten Wi-Fi profiles plus date, repository, Immich and NTFY (1,024-byte
+CA field) used 212 entries with 178 free. A 2,048-byte synthetic CA in
+that duplicate configuration was refused by the GC/alarm reserve. Treat
+save errors as failures and keep the previous settings. The fixture
+removed only its own keys.
+
 ### Phase 2.2.2 — physical portal access verified
 
 The normal Tiny beta tested and restored to OTA0 was `d1446e8e63919de3042e26230d96a38e3e1b1579`

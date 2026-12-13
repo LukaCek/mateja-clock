@@ -1076,7 +1076,7 @@ bool ImmichSyncService::openGet(const char* path, const char* expectedType) {
   std::snprintf(url, sizeof(url), "%s%s", config_.baseUrl, path);
   closeHttp();
   if (!tls_.acquire()) return false;
-  if (config_.albumId[0]) tls_->setCACertBundle(portalRoots);
+  if (config_.publicRoots) tls_->setCACertBundle(portalRoots);
   else tls_->setCACert(kMATEJA_NTFY_CA_CERT);
   tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);
@@ -1110,7 +1110,7 @@ bool ImmichSyncService::postJson(const char* path, const char* body) {
   std::snprintf(url, sizeof(url), "%s%s", config_.baseUrl, path);
   closeHttp();
   if (!tls_.acquire()) return false;
-  if (config_.albumId[0]) tls_->setCACertBundle(portalRoots);
+  if (config_.publicRoots) tls_->setCACertBundle(portalRoots);
   else tls_->setCACert(kMATEJA_NTFY_CA_CERT);
   tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);

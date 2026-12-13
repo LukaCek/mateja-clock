@@ -234,6 +234,7 @@ bool MessageService::markAckSentAtIndex(std::size_t index) {
   }
   index_[index].seenAckSent = true;
   if (!persistMessages(nullptr)) {
+    index_[index].seenAckSent = false;
     Serial.println("[MSG] ack flag persistence failed; retried later");
     return false;
   }
@@ -289,7 +290,7 @@ bool MessageService::saveProcessedId(const char* id) {
   }
   char verified[kProcessedBufferBytes];
   if (!readWholeFile(kProcessedTmpPath, verified, sizeof(verified)) ||
-      std::strstr(verified, id) == nullptr) {
+      std::strcmp(verified, buffer) != 0) {
     SD.remove(kProcessedTmpPath);
     return false;
   }

@@ -45,9 +45,11 @@ class ImmichSyncService {
 
   explicit ImmichSyncService(PhotoService& photos);
   void begin(bool sdMounted);
-  void reloadSettings() {
+  void reloadSettings(const immichconfig::Config& verified) {
     adoptRemoteRequested_ = adoptMode_ = false;
-    configured_ = loadConfig();
+    config_ = verified;
+    config_.version = 1;
+    config_.valid = configured_ = true;
   }
   const char* syncError() const { return lastError_; }
   uint32_t lastSuccessMs() const { return lastSyncMs_; }

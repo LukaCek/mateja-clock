@@ -143,8 +143,23 @@ void testPasswordIntentAndDeletion() {
   TEST_ASSERT_EQUAL(0,list.count);
 }
 
+void testProtectedServiceRoutes() {
+  char request[512] = "POST /settings HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+    "Origin: http://192.168.4.1\r\nX-Session: abc\r\n"
+    "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 9\r\n\r\nop=can";
+  TEST_ASSERT_TRUE(route(request,"abc")==Route::More);
+  std::strcat(request,"cel");
+  TEST_ASSERT_TRUE(route(request,"abc")==Route::Configure);
+  TEST_ASSERT_TRUE(route(request,"expired")==Route::Reject);
+  std::strstr(request,"http://192")[7]='2';
+  TEST_ASSERT_TRUE(route(request,"abc")==Route::Reject);
+  TEST_ASSERT_TRUE(parse("GET /settings HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n")==Route::Settings);
+  TEST_ASSERT_FALSE(parse("GET /settings HTTP/1.1\r\nHost: other\r\n\r\n")==Route::Settings);
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testProtectedServiceRoutes);
   RUN_TEST(testOnlyLocalRequestCanStartAfterDrain);
   RUN_TEST(testHardDeadlineIncludesWaitAndSurvivesWrap);
   RUN_TEST(testCancelAndAlarmWinEvenOnAdmissionTurn);

@@ -118,6 +118,9 @@ void testPortalPinsAlbumIdentity() {
   auto c = parse(R"({"version":1,"base_url":"https://host","api_key":"test","album":"Izlet","album_id":"12345678-1234-1234-abcd-123456789012"})");
   TEST_ASSERT_TRUE(c.valid);
   TEST_ASSERT_EQUAL_STRING("Izlet", c.album);
+  TEST_ASSERT_FALSE(c.publicRoots);
+  auto other = parse(R"({"version":1,"base_url":"https://host","api_key":"test","album":"Izlet","album_id":"12345678-1234-1234-abcd-123456789012","trust":"bundle"})");
+  TEST_ASSERT_TRUE(other.valid && other.publicRoots);
   TEST_ASSERT_FALSE(immichconfig::validAlbumId("../assets"));
   TEST_ASSERT_FALSE(parse(R"({"version":1,"base_url":"https://host","api_key":"test","album":"Mateja CLK","album_id":"bad"})").valid);
 }

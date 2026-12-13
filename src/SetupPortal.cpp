@@ -49,11 +49,13 @@ button{margin:6px 0}button:disabled{opacity:.5}#networks button,#cancel{backgrou
 fieldset{border:0;margin:0;padding:0}output{color:#ffa48c;display:block;margin:10px 0}
 summary{cursor:pointer;font-size:18px;font-weight:bold}details[open] summary{margin-bottom:14px}
 section{overflow-wrap:anywhere}button.secondary{color:inherit;background:#473632}
+aside{position:sticky;bottom:0;background:#191615;display:flow-root}
 </style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
 <p>Začasna povezava z uro. Sejo lahko zapreš tukaj ali na uri.</p>
-<section><h2>Stanje naprave</h2><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
+<section><details><summary>Stanje naprave</summary><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
     "</b></div><div>Fotografije na uri<b>";
-constexpr char footer[] = R"HTML(</b></div></section>
+constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
+<button id="refresh" class="secondary">Osveži stanje</button></details></section>
 <section><details open><summary>Wi-Fi <span id="total"></span></summary><p id="connection">Povezujem se z uro …</p>
 <p>Preizkus preveri le povezavo in naslov IP. Internet ni potreben. NTFY, Immich in posodobitve med sejo mirujejo.</p>
 <div id="networks"></div><button id="add" disabled>Dodaj Wi-Fi omrežje</button>
@@ -81,8 +83,9 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <button id="photos">Preveri in shrani album</button></details></section>
 <section><details><summary>Sporočila · NTFY</summary>
 <label>Strežnik HTTPS<input id="server" maxlength="127" type="url"></label>
-<label>Tema za sporočila<input id="inbox" maxlength="64" autocapitalize="off"></label>
-<label>Tema za potrdila (prazno = ista tema)<input id="ack" maxlength="64" autocapitalize="off"></label>
+<p>Za ohranitev obeh tem na istem strežniku pusti obe polji prazni.</p>
+<label>Tema za sporočila<input id="inbox" type="password" autocomplete="new-password" maxlength="64" autocapitalize="off"></label>
+<label>Tema za potrdila (prazno = ista tema)<input id="ack" type="password" autocomplete="new-password" maxlength="64" autocapitalize="off"></label>
 <p id="security"></p>
 <label>Prijava<select id="auth"><option value="keep">Ohrani</option><option value="replace">Nov žeton</option><option value="none">Brez prijave</option></select></label>
 <label id="tokenLabel" hidden>Žeton<input id="bearer" type="password" maxlength="128" autocomplete="new-password"></label>
@@ -101,7 +104,7 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <label>Repozitorij GitHub<input id="repo" placeholder="lastnik/projekt" maxlength="95" autocapitalize="off"></label>
 <p>Uporabi le zaupanja vreden vir. Shranjevanje preveri obliko naslova, ne prenese ali namesti posodobitve.</p>
 <button id="saveRepo">Shrani repozitorij</button></details></section>
-<output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button>
+<aside><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>
 <script src="/app.js" defer></script>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
@@ -411,13 +414,17 @@ void SetupPortal::preempt() {
 
 bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
                          Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
-  if (resume_ && !alarm && millis() - stoppedAt_ >= 500 && PortalServices::drained()) {
+  // Return the TLS lease as soon as the worker exits, including while
+  // ringing. Only station restart has to wait for quiet and driver drain.
+  if (resume_ && PortalServices::drained()) {
     if (networkLease().owner() == NetworkOwner::Setup)
       networkLease().release(NetworkOwner::Setup);
-    if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
-    clock.resumeStation();
-    resume_ = false;
-    memory("station");
+    if (!alarm && millis() - stoppedAt_ >= 500) {
+      if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
+      clock.resumeStation();
+      resume_ = false;
+      memory("station");
+    }
   }
   const uint32_t now = millis();
   // A local restart must also drain the previous driver's queued events.

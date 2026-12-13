@@ -16,6 +16,7 @@ struct Config {
   char apiKey[kMaxApiKeyBytes] = {0};
   char album[97] = {0};
   char albumId[37] = {0};
+  bool publicRoots = false;
   bool valid = false;
 };
 

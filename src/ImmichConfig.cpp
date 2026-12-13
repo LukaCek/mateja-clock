@@ -53,6 +53,10 @@ class Parser {
           return false;
         }
         fields |= kApiKeyField;
+      } else if (std::strcmp(key, "trust") == 0) {
+        char policy[8];
+        if (!parseString(policy, sizeof(policy)) || strcmp(policy, "bundle")) return false;
+        output.publicRoots = true;
       } else if (std::strcmp(key, "album_id") == 0) {
         if (!parseString(output.albumId, sizeof(output.albumId)) ||
             !validAlbumId(output.albumId)) return false;

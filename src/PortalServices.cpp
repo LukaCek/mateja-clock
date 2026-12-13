@@ -1,9 +1,10 @@
 #include "PortalServices.h"
 #include "AnniversaryState.h"
 #include "OtaService.h"
+#include "RtcLinkService.h"
+#include <SD.h>
 #include "DeviceStore.h"
 #include "ImmichSyncService.h"
-#include "OwnedHttpClient.h"
 #include "OwnedSecureClient.h"
 #include "PortalWifi.h"
 #include "NtfyClient.h"
@@ -21,6 +22,10 @@ ntfyconfig::Config* notificationsConfig;
 AnniversaryState* anniversaryData;
 TimeService* timeService;
 OtaService* ota;
+RtcLinkService* rtc;
+bool sdMounted;
+uint64_t totalBytes, freeBytes;
+const char* priorNtfy;
 constexpr size_t pageBytes = 2048;
 constexpr unsigned pageSize = 6;
 constexpr char invalid[] = "Preveri vnesene podatke.";
@@ -127,28 +132,52 @@ bool readAlbums(Job& job, Body& body) {
 
 bool validate(Job& job) {
   OwnedSecureClient tls;
-  OwnedHttpClient http;
   if (job.ntfy) tls.setCACert(*job.ntfy->caCert ? job.ntfy->caCert : kMATEJA_NTFY_CA_CERT);
+  else if (!job.photos.publicRoots) tls.setCACert(kMATEJA_NTFY_CA_CERT);
   else tls.setCACertBundle(roots);
   tls.setHandshakeTimeout(8);
-  http.setConnectTimeout(5000);
-  http.setTimeout(4000);
-  http.setReuse(false);
-  http.useHTTP10(true);
-  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-  char url[256];
-  if (job.ntfy) snprintf(url, sizeof(url), "%s/%s/auth", job.ntfy->baseUrl, job.ntfy->inboxTopic);
-  else if (job.list) snprintf(url, sizeof(url), "%s/api/albums", job.photos.baseUrl);
-  else snprintf(url, sizeof(url), "%s/api/albums/%s?withoutAssets=true",
-                job.photos.baseUrl, job.photos.albumId);
-  if (!http.begin(tls, url)) return false;
-  if (!job.ntfy) http.addHeader("x-api-key", job.photos.apiKey);
-  else if (*job.ntfy->accessToken)
-    http.addHeader("Authorization", String("Bearer ") + job.ntfy->accessToken);
-  if (job.interrupted() || http.GET() != 200 || job.interrupted()) return false;
-  auto* stream = http.getStreamPtr();
-  if (!stream) return false;
-  Body body{job, *stream, 512*1024};
+  // The parsers accept HTTPS authorities only. Keep the hostname for SNI
+  // and verification, and bound the whole header (including slow trickles).
+  const char* authority = (job.ntfy ? job.ntfy->baseUrl : job.photos.baseUrl) + 8;
+  char host[128], path[96];
+  if (!copyField(host,authority)) return false;
+  char* portText = strchr(host, ':');
+  unsigned port = 443;
+  if (portText) {
+    *portText++ = 0;
+    port = atoi(portText);
+  }
+  if (!*host || !port || port>65535 || job.interrupted() ||
+      !tls.connect(host,port,5000) || job.interrupted()) return false;
+  tls.setTimeout(3);
+  if (job.ntfy) snprintf(path,sizeof(path),"/%s/auth",job.ntfy->inboxTopic);
+  else if (job.list) strcpy(path,"/api/albums");
+  else snprintf(path,sizeof(path),"/api/albums/%s?withoutAssets=true",job.photos.albumId);
+  const char* key = job.ntfy ? job.ntfy->accessToken : job.photos.apiKey;
+  const char* header = !job.ntfy ? "x-api-key: " : *key ? "Authorization: Bearer " : "";
+  char request[640];
+  int n = snprintf(request,sizeof(request),
+      "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\nAccept: application/json\r\n%s%s%s\r\n",
+      path, authority, header, key, *key ? "\r\n" : "");
+  const bool sent = n>0 && size_t(n)<sizeof(request) &&
+      tls.write(reinterpret_cast<uint8_t*>(request),n)==size_t(n);
+  mbedtls_platform_zeroize(request,sizeof(request));
+  if (!sent) return false;
+  Body body{job, tls, 8192};
+  char line[16]{};
+  for (unsigned i=0;;++i) {
+    unsigned length=0;
+    int b;
+    while ((b=body.read())!='\n') {
+      if (b<=0) return false;
+      if (b!='\r' && length<sizeof(line)-1) line[length++]=char(b);
+    }
+    line[length]=0;
+    if (!i && (strncmp(line,"HTTP/1.",7) || length<12 ||
+        strncmp(line+8," 200",4) || (line[12] && line[12]!=' '))) return false;
+    if (!length) break;
+  }
+  body.remaining=512*1024;
   if (job.ntfy) {
     body.remaining = 1024;
     StaticJsonDocument<256> result;
@@ -201,6 +230,11 @@ bool prepareNotifications(Job& job, const setupportal::Form& form) {
   if (!auth || !ca || !copyField(c.baseUrl,form.get("url")) ||
       !copyField(c.inboxTopic, form.get("inbox")) ||
       !copyField(c.ackTopic, form.get("ack"))) return false;
+  if (!*c.inboxTopic) {
+    if (*c.ackTopic || !prior.valid || strcmp(c.baseUrl,prior.baseUrl)) return false;
+    strcpy(c.inboxTopic,prior.inboxTopic);
+    strcpy(c.ackTopic,prior.ackTopic);
+  }
   if (!*c.ackTopic) strcpy(c.ackTopic,c.inboxTopic);
   constexpr char topicChars[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
   for (const char* topic : {c.inboxTopic,c.ackTopic})
@@ -227,7 +261,8 @@ bool prepareNotifications(Job& job, const setupportal::Form& form) {
     if (stamp < 1700000000 || stamp <= strtoul(prior.channel,nullptr,10)) return false;
     snprintf(c.channel,sizeof(c.channel),"%u",unsigned(stamp));
   } else strcpy(c.channel,prior.channel);
-  return c.valid = encodeNotifications(c,false);
+  c.valid = encodeNotifications(c,false);
+  return c.valid;
 }
 
 bool saveNotifications(const ntfyconfig::Config& c) {
@@ -252,6 +287,7 @@ bool encodePhotos(const immichconfig::Config& c, bool commit) {
   doc["api_key"] = c.apiKey;
   doc["album"] = c.album;
   if (*c.albumId) doc["album_id"] = c.albumId;
+  if (c.publicRoots) doc["trust"] = "bundle";
   char buf[immichconfig::kMaxConfigBytes];
   if (doc.overflowed() || measureJson(doc) >= sizeof(buf)) return false;
   size_t n = serializeJson(doc, buf);
@@ -264,6 +300,26 @@ bool encodePhotos(const immichconfig::Config& c, bool commit) {
 
 void PortalServices::attach(ImmichSyncService* sync) { syncService = sync; }
 void PortalServices::updates(OtaService* service) { ota = service; }
+void PortalServices::device(RtcLinkService& link, bool mounted) {
+  rtc = &link;
+  sdMounted = mounted;
+  // FAT free-space discovery can scan the allocation table. Do it at mount,
+  // never in a browser request while the scheduler is running.
+  if (mounted) {
+    totalBytes = SD.totalBytes();
+    const uint64_t used = SD.usedBytes();
+    if (used <= totalBytes) freeBytes = totalBytes - used;
+  }
+}
+void PortalServices::capture() {
+  const auto state = notificationsClient ? notificationsClient->streamState() :
+                                         NtfyClient::StreamState::kIdle;
+  priorNtfy = !notificationsConfig || !notificationsConfig->valid ? "Ni nastavljen" :
+              state == NtfyClient::StreamState::kConnecting ||
+              state == NtfyClient::StreamState::kAwaitHeader ? "Povezovanje" :
+              state == NtfyClient::StreamState::kIdle ||
+              state == NtfyClient::StreamState::kFinished ? "Ni povezave" : "Povezan";
+}
 void PortalServices::anniversaryDate(AnniversaryState* data, TimeService& clock) {
   anniversaryData = data;
   timeService = &clock;
@@ -333,15 +389,16 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   if (!key || !page || !*page || strlen(page)>2 || strspn(page,"0123456789")!=strlen(page) ||
       !copyField(job->photos.baseUrl, form.get("url"))) return;
   job->page = atoi(page);
+  auto old = storedPhotos();
+  job->photos.publicRoots = !old.valid || strcmp(old.baseUrl,job->photos.baseUrl) || old.publicRoots;
   if (!*key) {
-    auto old = storedPhotos();
     if (!old.valid || strcmp(old.baseUrl, job->photos.baseUrl)) {
       result_ = "Za nov strežnik vnesi nov ključ.";
       return;
     }
     strcpy(job->photos.apiKey, old.apiKey);
-    mbedtls_platform_zeroize(&old, sizeof(old));
   } else if (!copyField(job->photos.apiKey, key)) return;
+  mbedtls_platform_zeroize(&old, sizeof(old));
   strcpy(job->photos.album, immichconfig::kAlbum);
   if (!job->list && (!copyField(job->photos.albumId, form.get("album")) ||
                      !immichconfig::validAlbumId(job->photos.albumId))) return;
@@ -356,7 +413,8 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
 void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
   if (!pending) return;
   Job& job = *pending;
-  if (now-job.started >= 150000) job.cancel = true;
+  if (now-job.started >= 150000 || (job.launched && now-job.networkStart >= 25000))
+    job.cancel = true;
   if (job.launched && !job.done) return;
   if (job.cancel) result_ = "Preizkus je preklican.";
   else if (!job.launched) {
@@ -383,7 +441,7 @@ void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
   else if (!syncService || syncService->active() || !encodePhotos(job.photos, true))
     result_ = storageError;
   else {
-    syncService->reloadSettings();
+    syncService->reloadSettings(job.photos);
     result_ = saved;
   }
   delete pending;
@@ -392,7 +450,7 @@ void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
 
 const char* PortalServices::describe(const PortalWifi& wifi) {
   auto photos = storedPhotos();
-  DynamicJsonDocument doc(2048);
+  DynamicJsonDocument doc(3072);
   doc["token"] = wifi.token;
   doc["busy"] = busy();
   doc["result"] = result_;
@@ -416,14 +474,30 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   }
   if (notificationsConfig) {
     doc["server"] = notificationsConfig->baseUrl;
-    doc["inbox"] = notificationsConfig->inboxTopic;
-    doc["ack"] = notificationsConfig->ackTopic;
+    doc["topics"] = notificationsConfig->valid;
     doc["bearer"] = bool(*notificationsConfig->accessToken);
     doc["custom"] = bool(*notificationsConfig->caCert);
   }
   doc["sync"] = !syncService ? "Ni na voljo" : syncService->active() ? "Aktivno" :
                 syncService->pending() ? "Čaka" : "Miruje";
-  if (albums_) doc["albums"] = serialized(albums_);
+  doc["time"] = !timeService->snapshot().valid ? "Neveljaven" :
+                timeService->source() == timesource::Source::kRtc ? "Veljaven · RTC" :
+                timeService->source() == timesource::Source::kNtp ? "Veljaven · sistem (NTP)" : "Neznan";
+  doc["rtc"] = !rtc || !rtc->connected() ? "Ni povezave" :
+               rtc->rtcValid() ? "Veljaven" : "Neveljaven";
+  doc["sd"] = sdMounted;
+  doc["capacity"] = unsigned(totalBytes >> 20);
+  doc["free"] = unsigned(freeBytes >> 20);
+  doc["ram"] = ESP.getFreeHeap()/1024;
+  doc["online"] = wifi.online();
+  doc["previous"] = priorNtfy;
+  doc["notifyError"] = notificationsClient && notificationsClient->lastSyncFailed();
+  if (syncService) {
+    doc["syncError"] = syncService->syncError();
+    if (syncService->lastSuccessMs())
+      doc["ago"] = (millis()-syncService->lastSuccessMs())/1000;
+  }
+  if (albums_) doc["albums"] = serialized(static_cast<const char*>(albums_));
   delete[] response_;
   response_ = nullptr;
   size_t n = measureJson(doc);

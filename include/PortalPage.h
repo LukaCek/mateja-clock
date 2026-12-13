@@ -5,6 +5,7 @@ constexpr char portalScript[] = R"JS(
 const el=id=>document.getElementById(id);
 const form=el('edit'), pass=el('password'), mode=el('mode'), result=el('result');
 let token='', busy=false, timer, serviceBusy=false, initialized=false, page=0;
+let wifiSummary='';
 const messages=['','Preveri ime in geslo (8–63 znakov ali 64 šestnajstiških števk).',
  'To omrežje že obstaja. Izberi Uredi.','Seznam je poln. Najprej odstrani omrežje.',
  'Preizkušam povezavo …','Povezava ni uspela. Preveri omrežje in geslo. Nastavitve niso spremenjene.',
@@ -35,6 +36,7 @@ function draw(data){
   el('total').textContent=data.items.length+'/10';
   el('connection').textContent=data.connected>=0?'Povezano: '+data.items[data.connected][0]:
     data.before>=0?'Pred nastavitvami: '+data.items[data.before][0]+' · trenutno brez povezave':'Trenutno brez povezave';
+  wifiSummary=el('connection').textContent+' · '+data.items.length+'/10';
   const list=el('networks');
   list.textContent='';
   data.items.forEach(([ssid,hidden],i)=>{
@@ -74,7 +76,7 @@ async function send(values){
     const r=await fetch('/wifi',opts);
     if(!r.ok)throw Error();
     draw(await r.json());
-    if(!busy&&!initialized)settings();
+    if(!busy)settings();
   }catch{
     result.textContent='Preveri povezavo z uro in osveži stran. Seja je morda zaključena.';
   }
@@ -88,13 +90,14 @@ form.onsubmit=e=>{
   if(!busy&&!serviceBusy)send({op:el('ssid').readOnly?'edit':'add',ssid:el('ssid').value,
     hidden:el('hidden').checked?'1':'0',mode:mode.value,password:pass.value});
 };
-let poll,fetching=false;
+let poll,fetching=false,operation='',retries=0;
 async function settings(values){
   if(fetching||busy||(serviceBusy&&values&&values.op!=='cancel'))return;
   clearTimeout(poll);
   fetching=serviceBusy=true;
   const opts={cache:'no-store'};
   if(values){
+    operation=values.op;
     el('feedback').textContent='Pošiljam …';
     Object.assign(opts,{method:'POST',headers:{'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(values).toString()});
   }
@@ -103,6 +106,7 @@ async function settings(values){
     if(!r.ok)throw Error();
     const d=await r.json();
     if(!d.token)throw Error();
+    retries=0;
     token=d.token;
     serviceBusy=d.busy;
     el('feedback').textContent=d.result;
@@ -111,7 +115,24 @@ async function settings(values){
     const ota={idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
     el('update').textContent=(ota[d.ota]||'Ni na voljo')+(d.available?' · Na voljo: '+d.available:'');
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
-    el('security').textContent=(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
+    const metrics=el('metrics');
+    metrics.style.display='block';
+    metrics.replaceChildren();
+    for(const [label,value] of [
+      ['Revizija',d.revision||'Ni podatka'],['Wi-Fi zdaj',d.online?'Povezano':'Ni povezave'],
+      ['Wi-Fi ob zadnji osvežitvi seznama',wifiSummary],['Čas',d.time],['RTC',d.rtc],
+      ['Kartica SD ob zagonu',!d.sd?'Ni na voljo':d.capacity?d.free+' / '+d.capacity+' MiB prostih':'Na voljo'],
+      ['Prosti RAM',d.ram+' KiB'],['Immich',d.sync+' · med nastavitvami zaustavljen'],
+      ['Zadnja sinhronizacija od zagona',d.ago==null?'Ni podatka':'Pred '+d.ago+' s'],
+      ['NTFY pred nastavitvami',d.previous],['NTFY zdaj','Začasno ustavljen'],
+      ['Zadnje napake',[d.syncError&&d.syncError!=='none'?'Immich: '+d.syncError:'',
+        d.notifyError?'NTFY: napaka povezave':'',d.ota==='failed'?'OTA: napaka posodobitve':''].filter(Boolean).join(' · ')||'Ni zabeleženih napak']
+    ]){
+      const p=document.createElement('p');
+      p.textContent=label+': '+value;
+      metrics.appendChild(p);
+    }
+    el('security').textContent=(d.topics?'Temi sta nastavljeni':'Temi nista nastavljeni')+' · '+(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
     if(!initialized){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
@@ -119,7 +140,7 @@ async function settings(values){
       el('saveRepo').disabled=!d.ota;
       el('date').value=d.date||'';
       el('saveDate').disabled=!d.date;
-      for(const field of ['server','inbox','ack'])el(field).value=d[field]||'';
+      el('server').value=d.server||'';
       initialized=true;
     }
     if(d.albums){
@@ -133,12 +154,17 @@ async function settings(values){
     }
     if(serviceBusy)poll=setTimeout(()=>settings(),1000);
     if(!serviceBusy&&d.result==='Nastavitve so shranjene.'){
-      el('photoKey').value=el('bearer').value=el('pem').value='';
-      el('auth').value=el('ca').value='keep';
-      el('pemLabel').hidden=el('tokenLabel').hidden=true;
+      if(operation==='photos')el('photoKey').value='';
+      if(operation==='ntfy'){
+        for(const id of ['inbox','ack','bearer','pem'])el(id).value='';
+        el('auth').value=el('ca').value='keep';
+        el('pemLabel').hidden=el('tokenLabel').hidden=true;
+      }
+      operation='';
     }
   }catch{
     el('feedback').textContent='Preveri povezavo in osveži stran.';
+    if(++retries<=6)poll=setTimeout(()=>settings(),1800);
   }finally{fetching=false}
 }
 function photos(op,index=0){
@@ -149,6 +175,7 @@ el('next').onclick=()=>photos('albums',page+1);
 el('prev').onclick=()=>photos('albums',page-1);
 el('choices').onchange=e=>el('album').value=e.target.value;
 el('abort').onclick=()=>settings({op:'cancel'});
+el('refresh').onclick=()=>{if(!busy&&!serviceBusy)send()};
 el('saveRepo').onclick=()=>{
   const repo=el('repo').value.trim();
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
