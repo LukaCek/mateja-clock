@@ -931,6 +931,16 @@ void showMessageDetail(std::size_t index) {
                 static_cast<unsigned>(index), ESP.getFreeHeap());
 }
 
+bool requestSetup(bool restart = false) {
+  const bool ota = otaService && (otaService->needsNetworkExclusivity() ||
+                                  otaService->rebootPending());
+  const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
+                     alarmAudio.isPlaying();
+  if (!setupPortal.request(ota, alarm, restart)) return false;
+  screenMode = ScreenMode::PhoneSetup;
+  return true;
+}
+
 void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
@@ -966,12 +976,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       alarmSettings.setHardwareAllowed(alarmService.hardwareAllowed());
       alarmSettings.draw();
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
-      const bool ota = otaService && (otaService->needsNetworkExclusivity() ||
-                                      otaService->rebootPending());
-      const bool alarm = alarmService.state() != alarmclock::AlarmState::Armed ||
-                         alarmAudio.isPlaying();
-      if (setupPortal.request(ota, alarm)) screenMode = ScreenMode::PhoneSetup;
-      else setupPortal.menu(display, unicodeText, true);
+      if (!requestSetup()) setupPortal.menu(display, unicodeText, true);
     }
     return;
   }
@@ -1300,21 +1305,21 @@ bool parseUnsigned(const char* value, unsigned long maximum,
 }
 
 void printCommands() {
-#ifdef MATEJA_BETA_REVISION
-  Serial.println("[COMMANDS] !n !p !r photos, !d status, !b 0..255, !v 0..100, "
-                 "!alarm [...], !msg, !ntfy, !ota [status|check|update], "
-                 "!photos [sync|status], !anniversary status, !wifi status, !rtc");
-#else
   Serial.println(
-      "[COMMANDS] !n !p !r photos, !t home test, !x failure test, "
-      "!d diagnostics, !q audio test, !m COUNT, !b 0..255, !v 0..100, "
-      "!alarm [...], !wavraw BYTES, "
-      "!msg [list|unread|read INDEX|ack|inject <text>|processed <id>|clear], "
-      "!ntfy, !ota [status|check|update], !photos [sync|status], "
-      "!photo-swap-bench, "
-      "!wifi [status|scan SSID], !rtc [sync], "
-      "!c3, !c3 ping, !emoji, !gift-reset, !gift-reset-full, "
-      "!ls [dir], !rmfile <path>, !wificfg get");
+      "[COMMANDS] !help !h !d !n !p !r !b 0..255 !v 0..100\n"
+      "!setup start|stop|restart|status|credentials\n"
+      "!alarm [on|off|set H M|days 7BITS|snooze-min N|test|snooze|stop]\n"
+      "!msg [list|unread|read INDEX|ack] !ntfy [reconnect]\n"
+      "!ota [status|check|update] !photos [status|sync|adopt-remote]\n"
+      "!anniversary status !wifi [status|scan SSID] !rtc [sync] !c3 [ping]\n"
+      "!storage status|restore-disabled|factory-reset !gift-reset !gift-reset-full\n"
+      "!ls [DIR] !mkdir DIR !rmfile PATH !putfile PATH BYTES !wavraw BYTES");
+#ifndef MATEJA_BETA_REVISION
+  Serial.println("!t !x !e !q !Q !s !i !emoji !photo-swap-bench !alarm reset-day\n"
+                 "!wifi off|on !audiofail on|off !ntfy tls-test legacy|fixed\n"
+                 "!msg inject TEXT|processed ID|processed clear\n"
+                 "!photos worker-delay|worker-busy|worker-test|worker-file|worker-cancel|"
+                 "worker-stage|readonly-probe|worker-render|test-isolation");
 #endif
 }
 
@@ -1631,6 +1636,35 @@ void executeAlarmCommand(const char* command) {
 }
 
 void executeCommand(const char* command) {
+  if (alarmService.state() == alarmclock::AlarmState::Ringing &&
+      std::strcmp(command, "alarm") != 0 &&
+      std::strcmp(command, "alarm stop") != 0 &&
+      std::strcmp(command, "alarm snooze") != 0) {
+    Serial.println("[ALARM] administrative command unavailable while ringing");
+    return;
+  }
+  if (!strcmp(command, "help") || !strcmp(command, "h") || !strcmp(command, "H")) {
+    printCommands();
+    return;
+  }
+  if (!strcmp(command, "setup status")) {
+    setupPortal.printStatus();
+    return;
+  }
+  if (!strcmp(command, "setup credentials")) {
+    setupPortal.printCredentials();
+    return;
+  }
+  if (!strcmp(command, "setup stop")) {
+    if (setupPortal.active()) setupPortal.cancel();
+    setupPortal.printStatus();
+    return;
+  }
+  if (!strcmp(command, "setup start") || !strcmp(command, "setup restart")) {
+    if (!requestSetup(!strcmp(command, "setup restart"))) Serial.println("[SETUP] busy");
+    else setupPortal.printStatus();
+    return;
+  }
   if (setupPortal.active() && strcmp(command, "d") && strcmp(command, "alarm") &&
       strcmp(command, "alarm test") && strcmp(command, "photos status") &&
       strcmp(command, "ntfy") && strcmp(command, "wifi status")) {
@@ -1771,13 +1805,6 @@ void executeCommand(const char* command) {
     return;
   }
 #endif
-  if (alarmService.state() == alarmclock::AlarmState::Ringing &&
-      std::strcmp(command, "alarm") != 0 &&
-      std::strcmp(command, "alarm stop") != 0 &&
-      std::strcmp(command, "alarm snooze") != 0) {
-    Serial.println("[ALARM] administrative command unavailable while ringing");
-    return;
-  }
   if (strncmp(command, "wifi", 4) == 0 &&
       (command[4] == '\0' || command[4] == ' ')) {
     const char* action = command + 4;
@@ -2003,10 +2030,6 @@ void executeCommand(const char* command) {
         alarmAudio.printStatus();
         Serial.printf("[SCREEN] mode=%u free_heap=%u\n",
                       static_cast<unsigned>(screenMode), ESP.getFreeHeap());
-        return;
-      case 'h':
-      case 'H':
-        printCommands();
         return;
 #ifndef MATEJA_BETA_REVISION
       case 'q':
@@ -3124,7 +3147,7 @@ void setup() {
   homeScreen.showInitial();
   markPhotoChanged();
   photos.printStats();
-  printCommands();
+  Serial.println("[COMMANDS] !help");
   if (otaService != nullptr) {
     otaService->markSetupHealthy(storage::healthy() && touchTaskHandle &&
                                   (!sdMounted || SD.exists(kWavPath)));

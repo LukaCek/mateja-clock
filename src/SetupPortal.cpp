@@ -193,7 +193,9 @@ struct SetupPortal::Server {
   bool begin(uint16_t photos, int previous) {
     wifi.begin(previous);
     snprintf(count, sizeof(count), "%u", unsigned(photos));
-    if (!bindAp(listener, SOCK_STREAM, 80) || listen(listener, 1)) return false;
+    // One Wi-Fi station can open several browser/probe sockets at once.
+    // Queue the burst, but keep just one request buffer and response pump.
+    if (!bindAp(listener, SOCK_STREAM, 80) || listen(listener, 4)) return false;
     if (!bindAp(dns, SOCK_DGRAM, 53)) drop(dns); // Manual URL always works.
     memory(dns >= 0 ? "http_dns" : "http");
     return true;
@@ -242,7 +244,13 @@ struct SetupPortal::Server {
     }
     if (!chunks[chunk]) {
       const int n = recv(client, request + used, sizeof(request)-1-used, 0);
-      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        // A speculative connection must not block real requests for 3 s.
+        // Check recv first: buffered data and fragmented requests retain
+        // the full original deadline, as do all responses.
+        if (!used && now - accepted >= 500) drop(client);
+        return true;
+      }
       if (n <= 0 || memchr(request + used, 0, n)) {
         mbedtls_platform_zeroize(request, sizeof(request));
         drop(client);
@@ -296,10 +304,37 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
 }
 
-bool SetupPortal::request(bool ota, bool alarm) {
-  if (resume_ || !session_.request(millis(), ota, alarm)) return false;
+bool SetupPortal::request(bool ota, bool alarm, bool restart) {
+  if (ota || alarm || (resume_ && !restart)) return false;
+  if (restart && active()) stop();
+  if (!session_.request(millis(), ota, alarm)) return false;
   memory("requested");
   return true;
+}
+
+void SetupPortal::printStatus() const {
+  const auto left = active() ? session_.seconds(millis()) : 0;
+  const bool closing = active() && (cancel_ || !left || (server_ && server_->closing));
+  const bool ap = server_ && (WiFi.getMode() & WIFI_AP);
+  const char* state = closing ? "closing" : ap ? "serving" : active() ? "waiting" :
+                      resume_ ? "cleanup" : "idle";
+  Serial.printf("[SETUP_STATUS] state=%s remaining=%u ap=%s clients=%u http=%s\n",
+                state, unsigned(left), ap ? WiFi.softAPIP().toString().c_str() : "-",
+                ap ? unsigned(WiFi.softAPgetStationNum()) : 0U,
+                ap && !closing && server_->listener >= 0 ? "listening" : "off");
+}
+
+void SetupPortal::printCredentials() const {
+  // Read only the live RAM AP configuration. Never inspect STA profiles.
+  wifi_config_t config{};
+  if (server_ && !server_->closing && !cancel_ && session_.seconds(millis()) &&
+      networkLease().owner() == NetworkOwner::Setup && (WiFi.getMode() & WIFI_AP) &&
+      esp_wifi_get_config(WIFI_IF_AP, &config) == ESP_OK &&
+      !memcmp(config.ap.ssid, ssid, sizeof(ssid))) {
+    Serial.printf("[SETUP_CREDENTIALS] ssid=%s password=%.16s\n", ssid,
+                  reinterpret_cast<const char*>(config.ap.password));
+  } else Serial.println("[SETUP_CREDENTIALS] unavailable");
+  mbedtls_platform_zeroize(&config, sizeof(config));
 }
 
 void SetupPortal::stop() {
@@ -338,7 +373,8 @@ bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t ph
     memory("station");
   }
   const uint32_t now = millis();
-  switch (session_.next(now, ready, alarm, cancel_)) {
+  // A local restart must also drain the previous driver's queued events.
+  switch (session_.next(now, ready && !resume_, alarm, cancel_)) {
     case Step::Idle: return false;
     case Step::Wait:
       if (!lastSeconds_) {

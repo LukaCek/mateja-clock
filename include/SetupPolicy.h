@@ -8,7 +8,7 @@ namespace setupportal {
 constexpr uint32_t kTimeoutMs = 600000;
 enum class Step { Idle, Wait, Start, Serve, Close };
 
-// Main-loop owned. Only a local tap can enter Wait. No HTTP path resets time.
+// Main-loop owned. Only local touch or USB can enter Wait. HTTP never resets time.
 struct Session {
   uint32_t started = 0;
   Step state = Step::Idle;

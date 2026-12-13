@@ -19,6 +19,7 @@ def test_setup_socket_lifetime(tmp_path):
         #include <cassert>
         #include <cerrno>
         #include <cstdio>
+        #include <string>
         #include <fcntl.h>
         #include <netinet/in.h>
         #include <sys/socket.h>
@@ -27,7 +28,7 @@ def test_setup_socket_lifetime(tmp_path):
         #include "PortalPage.h"
         struct TimeService {} clockService;
         struct PortalWifi {
-          char token[33]{}, json[1024]{};
+          char token[33]{}, json[1024]{"{}"};
           void begin(int) {}
           void tick(TimeService&, uint32_t) {}
           void submit(TimeService&, char*) {}
@@ -41,10 +42,18 @@ def test_setup_socket_lifetime(tmp_path):
         struct SetupPortal { struct Server; };
         void mbedtls_platform_zeroize(void* p, size_t n) { memset(p, 0, n); }
         void memory(const char*) {}
+        // Force short writes and backpressure even on an empty loopback socket.
+        int writes = 0;
+        ssize_t limitedSend(int fd, const void* data, size_t size, int flags) {
+          if (++writes % 3 == 0) { errno = EAGAIN; return -1; }
+          return send(fd, data, std::min<size_t>(size, 233), flags);
+        }
+        #define send limitedSend
         namespace {
         using setupportal::Route;
         constexpr uint32_t apAddress = INADDR_LOOPBACK;
     ''' + responses + server + r'''
+        #undef send
         int dial(int fd, int type) {
           sockaddr_in addr{};
           socklen_t len = sizeof(addr);
@@ -73,7 +82,9 @@ def test_setup_socket_lifetime(tmp_path):
             int peer = dial(listener, SOCK_STREAM);
             assert(s.serve(10, clockService));
             assert(send(peer, "GET ", 4, 0) == 4);
+            assert(s.serve(20, clockService));
             assert(s.serve(3009, clockService));
+            assert(s.client >= 0);
             assert(s.serve(3010, clockService));
             char buf[4096]{};
             assert(recv(peer, buf, sizeof(buf), 0) == 0);
@@ -84,12 +95,43 @@ def test_setup_socket_lifetime(tmp_path):
             const char req[] = "GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
             assert(send(peer, req, sizeof(req)-1, 0) == sizeof(req)-1);
             for (int i=0; i<30; ++i) assert(s.serve(3110+i, clockService));
-            assert(recv(peer, buf, sizeof(buf)-1, MSG_WAITALL) > 0);
-            assert(strstr(buf,"200 OK") && strstr(buf,"<b>80</b>"));
+            const auto received = recv(peer, buf, sizeof(buf)-1, MSG_WAITALL);
+            assert(received > 0 && writes > 3 && strstr(buf,"200 OK"));
+            const char* body = strstr(buf, "\r\n\r\n");
+            assert(body && std::string(body + 4) == std::string(page) + "80" + footer);
+            close(peer);
+
+            for (const char* path : {"/app.js", "/wifi", "/setup/credentials"}) {
+              peer = dial(listener, SOCK_STREAM);
+              const std::string get = std::string("GET ") + path +
+                  " HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
+              assert(send(peer, get.data(), get.size(), 0) == ssize_t(get.size()));
+              for (int i=0; i<80; ++i) assert(s.serve(3150+i, clockService));
+              char reply[8192]{};
+              assert(recv(peer, reply, sizeof(reply)-1, MSG_WAITALL) > 0);
+              const char* payload = strstr(reply, "\r\n\r\n");
+              assert(payload);
+              if (!strcmp(path, "/app.js")) assert(!strcmp(payload+4, portalScript));
+              else if (!strcmp(path, "/wifi")) assert(!strcmp(payload+4, "{}"));
+              else assert(strstr(reply, "400 Bad Request") && !payload[4]);
+              close(peer);
+            }
+
+            // Idle browser preconnects must yield to the queued real request.
+            int idle = dial(listener, SOCK_STREAM);
+            assert(s.serve(4000, clockService));
+            peer = dial(listener, SOCK_STREAM);
+            assert(send(peer, req, sizeof(req)-1, 0) == sizeof(req)-1);
+            assert(s.serve(4499, clockService) && s.client >= 0);
+            assert(s.serve(4500, clockService));
+            assert(recv(idle, buf, sizeof(buf), 0) == 0);
+            close(idle);
+            for (int i=0; i<40; ++i) assert(s.serve(4501+i, clockService));
+            assert(recv(peer, buf, sizeof(buf), MSG_WAITALL) == received);
             close(peer);
 
             peer = dial(listener, SOCK_STREAM);
-            assert(s.serve(3200, clockService));
+            assert(s.serve(5000, clockService));
             accepted = s.client;
             close(peer);
           }

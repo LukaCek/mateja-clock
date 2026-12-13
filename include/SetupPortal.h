@@ -9,7 +9,9 @@ class TimeService;
 class SetupPortal {
  public:
   void menu(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text, bool busy);
-  bool request(bool ota, bool alarm);
+  bool request(bool ota, bool alarm, bool restart = false);
+  void printStatus() const;
+  void printCredentials() const;
   bool active() const { return session_.state != setupportal::Step::Idle; }
   void cancel() { cancel_ = true; }
   void preempt();

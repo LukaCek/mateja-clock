@@ -219,7 +219,27 @@ Tap the top-left Home heart to blank only the display backlight. The clock, alar
 
 If `alarm.wav` is missing, the firmware falls back to a built-in melodic tone sequence.
 
-Serial test commands require the `!` prefix and Enter:
+### Local USB service (115200 baud, 8N1)
+
+Send one ASCII command per line, prefixed with `!` and terminated by Enter.
+These commands are built into normal firmware. The CYD USB console is trusted;
+there is no network command endpoint or separate login.
+
+| Command | Action |
+| --- | --- |
+| `!help` or `!h` | List commands for this build. |
+| `!setup start` | Request the same setup session as the clock menu. A second start is busy and does not extend the session. |
+| `!setup status` | Report `state`, `remaining` seconds, `ap` IPv4 address (`-` if down), associated `clients` and `http` listener state. |
+| `!setup credentials` | Only while serving, print the temporary AP SSID and password. Exclude this response from logs. Stored network and service secrets are never returned. |
+| `!setup stop` | Cancel a pending or active session. Wait for `idle` after driver cleanup. |
+| `!setup restart` | End the old session and request a new one with a new password and deadline. Also works from idle. |
+
+Wait for `state=serving` and `http=listening` before joining. Stay connected
+despite the lack of internet, then open `http://192.168.4.1/`. Only one client
+can join. The ten minutes include waiting for network ownership. Alarm and OTA
+priority still apply; service commands are unavailable while ringing.
+
+Other serial commands (including development builds):
 
 | Command | Action |
 | --- | --- |
@@ -261,7 +281,6 @@ Serial test commands require the `!` prefix and Enter:
 | `!rmfile <path>` | Remove an obsolete emoji `.png` under `/emoji/` only (`.raw` blocked) |
 | `!wavraw BYTES` | Upload a WAV over serial after the `WAVREADY` prompt |
 | `!q` / `!Q` / `!s` / `!i` | Audio diagnostics: 6-stage, focused tone, sweep, WAV header scan |
-| `!h` | Print command help |
 
 ## Gift / user-state reset
 
