@@ -107,11 +107,16 @@ async function settings(values){
     serviceBusy=d.busy;
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
+    el('build').textContent='Nameščena različica: '+d.version+' · revizija: '+(d.revision||'ni podatka');
+    const ota={idle:'Miruje',checking:'Preverjanje',downloading:'Prenos',ready_to_reboot:'Pripravljeno za ponovni zagon',reboot_deferred:'Odložen ponovni zagon',cancelled:'Preklicano',failed:'Napaka'};
+    el('update').textContent=(ota[d.ota]||'Ni na voljo')+(d.available?' · Na voljo: '+d.available:'');
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     el('security').textContent=(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
     if(!initialized){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
+      el('repo').value=d.repo||'';
+      el('saveRepo').disabled=!d.ota;
       el('date').value=d.date||'';
       el('saveDate').disabled=!d.date;
       for(const field of ['server','inbox','ack'])el(field).value=d[field]||'';
@@ -144,6 +149,11 @@ el('next').onclick=()=>photos('albums',page+1);
 el('prev').onclick=()=>photos('albums',page-1);
 el('choices').onchange=e=>el('album').value=e.target.value;
 el('abort').onclick=()=>settings({op:'cancel'});
+el('saveRepo').onclick=()=>{
+  const repo=el('repo').value.trim();
+  if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
+    settings({op:'ota',repo,confirm:'yes'});
+};
 el('saveDate').onclick=()=>{
   const date=el('date').value;
   if(date&&confirm('Spremenim začetek zveze na '+date+'? Spomini ostanejo.'))

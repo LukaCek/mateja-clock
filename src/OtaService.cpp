@@ -131,6 +131,23 @@ bool OtaService::requestCheck() {
   return true;
 }
 
+bool OtaService::setRepository(const char* value) {
+  if (!value || needsNetworkExclusivity() || rebootPending() ||
+      strlen(value) >= sizeof(repository_) || strchr(value,'"') ||
+      value[0]=='.' || strstr(value,"/../") || strstr(value,"//")) return false;
+  const char* slash = strchr(value,'/');
+  if (!slash || !strcmp(slash+1,".") || !strcmp(slash+1,"..")) return false;
+  char json[128];
+  int n = snprintf(json,sizeof(json),"{\"repository\":\"%s\"}",value);
+  if (n <= 0 || size_t(n) >= sizeof(json) ||
+      !storage::upload("/clock/config/ota.json",json,n)) return false;
+  configured_ = loadRepository(false);
+  installRequested_ = false;
+  availableVersion_[0] = lastError_[0] = 0;
+  state_ = otalogic::OtaState::kIdle;
+  return configured_;
+}
+
 bool OtaService::requestUpdate() {
   if (busy() || rebootPending()) return false;
   installRequested_ = true;

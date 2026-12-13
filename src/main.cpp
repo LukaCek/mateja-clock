@@ -3114,6 +3114,7 @@ void setup() {
   messageService.begin(sdMounted);
 #endif
   otaService = new (std::nothrow) OtaService();
+  PortalServices::updates(otaService);
   if (otaService == nullptr) {
     Serial.println("[OTA] allocation failed; OTA disabled");
   } else {

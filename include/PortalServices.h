@@ -6,6 +6,7 @@ class TimeService;
 class ImmichSyncService;
 class NtfyClient;
 class AnniversaryState;
+class OtaService;
 namespace ntfyconfig { struct Config; }
 
 class PortalServices {
@@ -13,6 +14,7 @@ class PortalServices {
   static void attach(ImmichSyncService* sync);
   static void notifications(NtfyClient&, ntfyconfig::Config*);
   static void anniversaryDate(AnniversaryState*, TimeService&);
+  static void updates(OtaService*);
   static bool drained();
   ~PortalServices();
   void submit(PortalWifi&, char* body);

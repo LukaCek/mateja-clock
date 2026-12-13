@@ -31,6 +31,11 @@ class OtaService {
   void updateLocalHealth() { updateFirstBootHealth(); }
 
   bool requestCheck();
+  bool setRepository(const char* repository);
+  const char* repository() const { return configured_ ? repository_ : ""; }
+  const char* status() const { return stateName(state_); }
+  const char* available() const { return availableVersion_; }
+  const char* error() const { return lastError_; }
   bool requestUpdate();
   void printStatus() const;
 

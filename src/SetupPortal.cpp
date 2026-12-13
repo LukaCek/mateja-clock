@@ -96,6 +96,11 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <label>Začetek zveze<input id="date" type="date" min="2000-01-01"></label>
 <p>Trajanje zveze se šteje v dopolnjenih mesecih od tega datuma. Osvežitev ostane 11. v mesecu. Pretekli spomini in oznake ogleda se ohranijo.</p>
 <button id="saveDate">Shrani datum</button></details></section>
+<section><details><summary>Posodobitve · OTA</summary>
+<p id="build"></p><p id="update"></p>
+<label>Repozitorij GitHub<input id="repo" placeholder="lastnik/projekt" maxlength="95" autocapitalize="off"></label>
+<p>Uporabi le zaupanja vreden vir. Shranjevanje preveri obliko naslova, ne prenese ali namesti posodobitve.</p>
+<button id="saveRepo">Shrani repozitorij</button></details></section>
 <output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button>
 <script src="/app.js" defer></script>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";

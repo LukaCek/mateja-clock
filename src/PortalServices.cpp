@@ -1,5 +1,6 @@
 #include "PortalServices.h"
 #include "AnniversaryState.h"
+#include "OtaService.h"
 #include "DeviceStore.h"
 #include "ImmichSyncService.h"
 #include "OwnedHttpClient.h"
@@ -19,6 +20,7 @@ NtfyClient* notificationsClient;
 ntfyconfig::Config* notificationsConfig;
 AnniversaryState* anniversaryData;
 TimeService* timeService;
+OtaService* ota;
 constexpr size_t pageBytes = 2048;
 constexpr unsigned pageSize = 6;
 constexpr char invalid[] = "Preveri vnesene podatke.";
@@ -261,6 +263,7 @@ bool encodePhotos(const immichconfig::Config& c, bool commit) {
 }  // namespace
 
 void PortalServices::attach(ImmichSyncService* sync) { syncService = sync; }
+void PortalServices::updates(OtaService* service) { ota = service; }
 void PortalServices::anniversaryDate(AnniversaryState* data, TimeService& clock) {
   anniversaryData = data;
   timeService = &clock;
@@ -293,6 +296,12 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   }
   wifi.renew();
   result_ = invalid;
+  if (!strcmp(op,"ota")) {
+    if (ota && form.get("confirm") && !strcmp(form.get("confirm"),"yes") &&
+        ota->setRepository(form.get("repo"))) result_ = saved;
+    else result_ = "Preveri repozitorij. Shranjevanje ni uspelo.";
+    return;
+  }
   if (!strcmp(op,"date")) {
     const char* text = form.get("date");
     const char* confirm = form.get("confirm");
@@ -390,6 +399,15 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["url"] = photos.baseUrl;
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;
+  doc["version"] = MATEJA_CLOCK_VERSION;
+#ifdef MATEJA_BETA_REVISION
+  doc["revision"] = MATEJA_BETA_REVISION;
+#endif
+  if (ota) {
+    doc["repo"] = ota->repository();
+    doc["ota"] = ota->status();
+    doc["available"] = ota->available();
+  }
   if (anniversaryData) {
     const auto& d = anniversaryData->relationshipDate();
     char date[16];
