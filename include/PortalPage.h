@@ -32,6 +32,8 @@ function edit(item){
 }
 function draw(data){
   token=data.token;
+  el('sessionState').dataset.ready='yes';
+  el('sessionState').textContent='Lokalna povezava z uro';
   busy=data.result===4;
   el('total').textContent=data.items.length+'/10';
   el('connection').textContent=data.connected>=0?'Povezano: '+data.items[data.connected][0]:
@@ -41,8 +43,14 @@ function draw(data){
   list.textContent='';
   data.items.forEach(([ssid,hidden],i)=>{
     const row=document.createElement('div');
-    row.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
-    row.appendChild(document.createElement('br'));
+    row.className='network-row';
+    const name=document.createElement('span');
+    name.className='network-name';
+    name.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
+    row.appendChild(name);
+    const actions=document.createElement('span');
+    actions.className='network-actions';
+    row.appendChild(actions);
     for(const label of ['Uredi','Odstrani']){
       const b=document.createElement('button');
       b.textContent=label;
@@ -52,7 +60,7 @@ function draw(data){
         if(label==='Uredi')edit([ssid,hidden]);
         else if(confirm('Odstranim omrežje »'+ssid+'«?'))send({op:'delete',ssid,confirm:'yes'});
       };
-      row.appendChild(b);
+      actions.appendChild(b);
     }
     list.appendChild(row);
   });
@@ -78,6 +86,8 @@ async function send(values){
     draw(await r.json());
     if(!busy)settings();
   }catch{
+    el('sessionState').dataset.ready='no';
+    el('sessionState').textContent='Povezava ni potrjena';
     result.textContent='Preveri povezavo z uro in osveži stran. Seja je morda zaključena.';
   }
 }
@@ -108,6 +118,8 @@ async function settings(values){
     if(!d.token)throw Error();
     retries=0;
     token=d.token;
+    el('sessionState').dataset.ready='yes';
+    el('sessionState').textContent='Lokalna povezava z uro';
     serviceBusy=d.busy;
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
@@ -135,7 +147,6 @@ async function settings(values){
       el('repo').value=savedRepo;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     const metrics=el('metrics');
-    metrics.style.display='block';
     metrics.replaceChildren();
     for(const [label,value] of [
       ['Revizija',d.revision||'Ni podatka'],['Wi-Fi zdaj',d.online?'Povezano':'Ni povezave'],
@@ -147,8 +158,12 @@ async function settings(values){
       ['Zadnje napake',[d.syncError&&d.syncError!=='none'?'Immich: '+d.syncError:'',
         d.notifyError?'NTFY: napaka povezave':'',d.ota==='failed'?'OTA: napaka posodobitve':''].filter(Boolean).join(' · ')||'Ni zabeleženih napak']
     ]){
-      const p=document.createElement('p');
-      p.textContent=label+': '+value;
+      const p=document.createElement('div');
+      p.className='metric';
+      const key=document.createElement('span'), val=document.createElement('b');
+      key.textContent=label;
+      val.textContent=value;
+      p.append(key,val);
       metrics.appendChild(p);
     }
     el('security').textContent=(d.topics?'Temi sta nastavljeni':'Temi nista nastavljeni')+' · '+(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
@@ -181,6 +196,8 @@ async function settings(values){
       operation='';
     }
   }catch{
+    el('sessionState').dataset.ready='no';
+    el('sessionState').textContent='Povezava ni potrjena';
     el('feedback').textContent='Preveri povezavo in osveži stran.';
     if(++retries<=6)poll=setTimeout(()=>settings(),1800);
   }finally{fetching=false}
