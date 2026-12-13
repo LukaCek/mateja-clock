@@ -53,7 +53,9 @@ def test_setup_socket_lifetime(tmp_path):
         void memory(const char*) {}
         // Force short writes and backpressure even on an empty loopback socket.
         int writes = 0;
+        bool failSend = false;
         ssize_t limitedSend(int fd, const void* data, size_t size, int flags) {
+          if (failSend) { errno = EPIPE; return -1; }
           if (++writes % 3 == 0) { errno = EAGAIN; return -1; }
           return send(fd, data, std::min<size_t>(size, 233), flags);
         }
@@ -142,6 +144,29 @@ def test_setup_socket_lifetime(tmp_path):
             peer = dial(listener, SOCK_STREAM);
             assert(s.serve(5000, clockService));
             accepted = s.client;
+            close(peer);
+          }
+          // A staged OTA intent may only be handed off after the entire
+          // explicit close response has been sent, not on accept or error.
+          for (bool fail : {false,true}) {
+            SetupPortal::Server s;
+            assert(s.begin(80,-1));
+            s.services.staged = true;
+            const int peer = dial(s.listener, SOCK_STREAM);
+            const char req[] = "POST /close HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+                               "Origin: http://192.168.4.1\r\nContent-Length: 0\r\n\r\n";
+            assert(send(peer, req, sizeof(req)-1, 0) == sizeof(req)-1);
+            assert(s.serve(0,clockService));
+            assert(s.serve(1,clockService) && s.closing && !s.closeDelivered);
+            failSend = fail;
+            bool serving = true;
+            for (int i=2;i<100 && serving;++i) serving=s.serve(i,clockService);
+            failSend = false;
+            assert(!serving && s.closeDelivered==!fail);
+            char response[1024]{};
+            const auto bytes=recv(peer,response,sizeof(response)-1,MSG_WAITALL);
+            if(fail) assert(bytes==0);
+            else assert(bytes>0 && strstr(response,closedOta));
             close(peer);
           }
           for (int fd : {listener, dns, accepted}) {
