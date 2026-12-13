@@ -1,0 +1,1 @@
+Original synthesized four-second alarm tones, mono PCM16 little endian at 22050 Hz. Generated specifically for Mateja Clock. No external recordings. Each WAV filename is its SHA-256; publish the manifest and immutable WAVs together. Never delete older assets while devices may still request them. Firmware reads only this directory on the ringtones branch.

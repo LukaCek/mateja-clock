@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tones": [
+    {
+      "name": "Nežno jutro",
+      "sha256": "059dc3126dc94279b65d9f42ca8f3c90141db2a8ee5ab6b39639eea48c79ec30",
+      "size": 176444
+    },
+    {
+      "name": "Zvončki",
+      "sha256": "50da7e25cc47eb01015b3f6146fd0b29204510a24fee5b855630fe796edbab1b",
+      "size": 176444
+    },
+    {
+      "name": "Jutranji signal",
+      "sha256": "20e89cfd83e5242ce0ea29c8f1fc4858404b153a1c1aba0f74e439e57ba036d8",
+      "size": 176444
+    }
+  ]
+}
