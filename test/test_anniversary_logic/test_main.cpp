@@ -13,6 +13,13 @@ static Date date(int year, int month, int day) {
   value.valid = true; value.year = year; value.month = month; value.day = day;
   return value;
 }
+static void validCalendarStart() {
+  TEST_ASSERT_FALSE(anniversary::validRelationshipDate({2025,2,29}));
+  TEST_ASSERT_FALSE(anniversary::validRelationshipDate({2100,2,29}));
+  TEST_ASSERT_TRUE(anniversary::validRelationshipDate({2024,2,29}));
+  TEST_ASSERT_FALSE(anniversary::anniversaryDue({2024,2,29},date(2026,1,10),0));
+  TEST_ASSERT_TRUE(anniversary::anniversaryDue({2024,2,29},date(2026,1,11),0));
+}
 
 void testCompletedMonthsUsesCalendarBoundaries() {
   RelationshipDate start{2026, 4, 11};
@@ -102,6 +109,7 @@ void testNewEditedUnchangedDeletedAreDistinct() {
 
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(validCalendarStart);
   RUN_TEST(testCompletedMonthsUsesCalendarBoundaries);
   RUN_TEST(testSnapshotConversionChangesZeroBasedNovemberToEleven);
   RUN_TEST(testCompletedMonthsHandlesYearRollover);

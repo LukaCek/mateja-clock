@@ -3132,6 +3132,7 @@ void setup() {
   anniversaryStateReady = anniversaryState.begin(sdMounted);
 #endif
   photos.setBottomGradient(true);
+  PortalServices::anniversaryDate(anniversaryStateReady ? &anniversaryState : nullptr, clockTime);
 
   const ntfyconfig::Config& storedNtfy = loadNtfyConfig(sdMounted);
   NtfyClient::Config ntfyConfig;

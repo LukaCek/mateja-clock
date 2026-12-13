@@ -1,4 +1,5 @@
 #include "PortalServices.h"
+#include "AnniversaryState.h"
 #include "DeviceStore.h"
 #include "ImmichSyncService.h"
 #include "OwnedHttpClient.h"
@@ -16,6 +17,8 @@ extern const uint8_t roots[] asm("_binary_certs_x509_crt_bundle_bin_start");
 ImmichSyncService* syncService;
 NtfyClient* notificationsClient;
 ntfyconfig::Config* notificationsConfig;
+AnniversaryState* anniversaryData;
+TimeService* timeService;
 constexpr size_t pageBytes = 2048;
 constexpr unsigned pageSize = 6;
 constexpr char invalid[] = "Preveri vnesene podatke.";
@@ -258,6 +261,10 @@ bool encodePhotos(const immichconfig::Config& c, bool commit) {
 }  // namespace
 
 void PortalServices::attach(ImmichSyncService* sync) { syncService = sync; }
+void PortalServices::anniversaryDate(AnniversaryState* data, TimeService& clock) {
+  anniversaryData = data;
+  timeService = &clock;
+}
 void PortalServices::notifications(NtfyClient& client, ntfyconfig::Config* config) {
   notificationsClient = &client;
   notificationsConfig = config;
@@ -286,6 +293,19 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   }
   wifi.renew();
   result_ = invalid;
+  if (!strcmp(op,"date")) {
+    const char* text = form.get("date");
+    const char* confirm = form.get("confirm");
+    if (!anniversaryData || !text || strlen(text)!=10 || text[4]!='-' || text[7]!='-' ||
+        strspn(text,"0123456789")!=4 || strspn(text+5,"0123456789")!=2 ||
+        strspn(text+8,"0123456789")!=2 || !confirm || strcmp(confirm,"yes")) return;
+    anniversary::RelationshipDate date(atoi(text),atoi(text+5),atoi(text+8));
+    const auto& now = timeService->snapshot();
+    const auto today = anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day);
+    if (anniversary::completedCalendarMonths(date,today)<0) return;
+    result_ = anniversaryData->setStart(date) ? saved : storageError;
+    return;
+  }
   std::unique_ptr<Job> job(new (std::nothrow) Job);
   if (!job) return;
   if (!strcmp(op,"ntfy") || !strcmp(op,"ntfyTest")) {
@@ -370,6 +390,12 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["url"] = photos.baseUrl;
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;
+  if (anniversaryData) {
+    const auto& d = anniversaryData->relationshipDate();
+    char date[16];
+    snprintf(date, sizeof(date), "%04d-%02d-%02d", d.year, d.month, d.day);
+    doc["date"] = date;
+  }
   if (notificationsConfig) {
     doc["server"] = notificationsConfig->baseUrl;
     doc["inbox"] = notificationsConfig->inboxTopic;

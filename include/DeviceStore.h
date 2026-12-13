@@ -12,6 +12,7 @@ bool saveAlarm(const alarmclock::AlarmConfig&, int64_t);
 uint8_t brightness();
 bool saveBrightness(uint8_t value);
 bool relationship(anniversary::RelationshipDate& date);
+bool saveRelationship(const anniversary::RelationshipDate& date);
 void migrateServices(bool mounted);
 bool loadWifi(wificonfig::Profiles&);
 bool saveWifi(const wificonfig::Profiles&);

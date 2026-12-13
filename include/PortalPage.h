@@ -112,6 +112,8 @@ async function settings(values){
     if(!initialized){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
+      el('date').value=d.date||'';
+      el('saveDate').disabled=!d.date;
       for(const field of ['server','inbox','ack'])el(field).value=d[field]||'';
       initialized=true;
     }
@@ -142,6 +144,11 @@ el('next').onclick=()=>photos('albums',page+1);
 el('prev').onclick=()=>photos('albums',page-1);
 el('choices').onchange=e=>el('album').value=e.target.value;
 el('abort').onclick=()=>settings({op:'cancel'});
+el('saveDate').onclick=()=>{
+  const date=el('date').value;
+  if(date&&confirm('Spremenim začetek zveze na '+date+'? Spomini ostanejo.'))
+    settings({op:'date',date,confirm:'yes'});
+};
 el('auth').onchange=()=>el('tokenLabel').hidden=el('auth').value!=='replace';
 el('ca').onchange=()=>el('pemLabel').hidden=el('ca').value!=='custom';
 for(const op of ['ntfy','ntfyTest'])el(op).onclick=()=>settings({

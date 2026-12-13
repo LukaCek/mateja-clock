@@ -92,6 +92,10 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <p>Preizkus preveri branje. Ne pošlje sporočila in ne preveri pravic za pošiljanje.</p>
 <button id="ntfyTest" class="secondary">Preizkusi branje</button>
 <button id="ntfy">Preveri in shrani NTFY</button></details></section>
+<section><details><summary>Obletnica</summary>
+<label>Začetek zveze<input id="date" type="date" min="2000-01-01"></label>
+<p>Trajanje zveze se šteje v dopolnjenih mesecih od tega datuma. Osvežitev ostane 11. v mesecu. Pretekli spomini in oznake ogleda se ohranijo.</p>
+<button id="saveDate">Shrani datum</button></details></section>
 <output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button>
 <script src="/app.js" defer></script>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";

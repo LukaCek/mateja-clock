@@ -69,6 +69,13 @@ bool AnniversaryState::reserveReveal(uint16_t count) {
   return true;
 }
 
+bool AnniversaryState::setStart(const anniversary::RelationshipDate& date) {
+  // Only the duration origin changes. History stays in the existing SD generation.
+  if (!storage::saveRelationship(date)) return false;
+  relationshipDate_ = date;
+  return true;
+}
+
 bool AnniversaryState::begin(bool sdMounted) {
   sdMounted_ = sdMounted;
   if (!sdMounted_) return false;

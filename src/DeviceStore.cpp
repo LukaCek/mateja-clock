@@ -292,6 +292,11 @@ bool saveAlarm(const alarmclock::AlarmConfig& c, int64_t key) {
   if (!reliable) Serial.println("[STORE] ALARM SAVE FAILED");
   return reliable;
 }
+bool saveRelationship(const anniversary::RelationshipDate& date) {
+  if (!anniversary::validRelationshipDate(date)) return false;
+  uint32_t packed = date.year*10000 + date.month*100 + date.day;
+  return Pair(Date).put(&packed, sizeof(packed));
+}
 bool relationship(anniversary::RelationshipDate& date) {
   Pair p(Date);
   if (!p.scan() || p.damaged) return false;

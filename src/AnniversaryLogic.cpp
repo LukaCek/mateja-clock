@@ -1,10 +1,10 @@
 #include "AnniversaryLogic.h"
+#include "StorageRecord.h"
 
 namespace anniversary {
 
 bool validRelationshipDate(const RelationshipDate& value) {
-  return value.year >= 2000 && value.year <= 2200 && value.month >= 1 &&
-         value.month <= 12 && value.day >= 1 && value.day <= 31;
+  return value.year >= 2000 && storage::validDate(value.year, value.month, value.day);
 }
 
 Date fromLocalSnapshot(bool valid, int year, int zeroBasedMonth, int day,
