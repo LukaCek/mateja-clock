@@ -199,7 +199,7 @@ async function settings(values){
       el('next').hidden=!d.albums.more;
     }
     if(serviceBusy)poll=setTimeout(()=>settings(),1000);
-    if(!serviceBusy&&d.result==='Nastavitve so shranjene.'){
+    if(!serviceBusy&&(d.result==='Nastavitve so shranjene.'||d.result==='Melodija je prenesena in izbrana.')){
       if(operation==='photos')el('photoKey').value='';
       if(operation==='ntfy'){
         for(const id of ['inbox','ack','bearer','pem'])el(id).value='';

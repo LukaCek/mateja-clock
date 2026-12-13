@@ -455,7 +455,7 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
   d.fillRoundRect(16, 54, 288, 54, 10, clockui::rose);
   controlLabel(t, "Nastavi prek telefona", 160, 81);
   clockui::button(d,16,118,288,52);
-  controlLabel(t,"Zvok budilke",160,144);
+  label(t,"Zvok budilke",160,150,u8g2_font_helvB14_te,clockui::ink);
   label(t, u8"Melodije, Wi-Fi in posodobitve",160,194,u8g2_font_6x12_te,clockui::muted);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
 }

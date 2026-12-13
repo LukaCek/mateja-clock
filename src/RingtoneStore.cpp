@@ -67,7 +67,7 @@ const char* selectedName() {
 const char* activePath() { return active; }
 bool available() { return mounted; }
 bool select(const char* hash) {
-  if (!hash || (!*hash ? false : !validHash(hash))) return false;
+  if (!hash || (*hash && !validHash(hash))) return false;
   if (*hash) {
     int slot=cached.find(hash);
     if (!mounted || slot<0) return false;
