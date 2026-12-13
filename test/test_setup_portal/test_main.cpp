@@ -1,6 +1,7 @@
 #include <unity.h>
 #include "NetworkLease.h"
 #include "SetupPolicy.h"
+#include "SetupEdit.h"
 
 using namespace setupportal;
 
@@ -74,6 +75,74 @@ void testPortalRoutes() {
   TEST_ASSERT_TRUE(parse("GET / HTTP/1.1\r\nHost: 192.168.4.1\r\nTransfer-Encoding: chunked\r\n\r\n") == Route::Reject);
 }
 
+void testBoundedAuthenticatedEdits() {
+  char request[512] = "POST /wifi HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+    "Origin: http://192.168.4.1\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+    "X-Session: abc\r\nContent-Length: 4\r\n\r\na=";
+  TEST_ASSERT_TRUE(route(request, "abc") == Route::More);
+  std::strcat(request, "42");
+  TEST_ASSERT_TRUE(route(request, "abc") == Route::Edit);
+  TEST_ASSERT_TRUE(route(request, "wrong") == Route::Reject);
+  TEST_ASSERT_TRUE(parse("POST /wifi HTTP/1.1\r\nHost: 192.168.4.1\r\n"
+      "Origin: http://192.168.4.1\r\nContent-Length: 513\r\n\r\n") == Route::Reject);
+  char bad[] = "ssid=bad%00name", truncated[] = "ssid=%", repeated[] = "a=1&a=2";
+  TEST_ASSERT_FALSE(Form{}.parse(bad));
+  TEST_ASSERT_FALSE(Form{}.parse(truncated));
+  TEST_ASSERT_FALSE(Form{}.parse(repeated));
+}
+
+void testProfileSelectionAndCapacity() {
+  wificonfig::Profiles list;
+  wificonfig::Profile item;
+  wificonfig::Round round;
+  TEST_ASSERT_EQUAL(-1, round.next(list));
+  for (int i=0; i<10; ++i) {
+    item.ssid[0]='A'+i;
+    item.hidden = i==0;
+    TEST_ASSERT_TRUE(list.put(item,false));
+  }
+  item.ssid[0]='K';
+  TEST_ASSERT_FALSE(list.put(item,false));
+  TEST_ASSERT_FALSE(list.put(list.items[0],false));
+  round.observe(list,"B",-85);
+  round.observe(list,"C",-42);
+  round.observe(list,"C",-90);
+  round.observe(list,"other",-10);
+  TEST_ASSERT_EQUAL(9,round.next(list));
+  TEST_ASSERT_EQUAL(2,round.next(list));
+  TEST_ASSERT_EQUAL(1,round.next(list));
+  TEST_ASSERT_EQUAL(0,round.next(list));
+  TEST_ASSERT_EQUAL(-1,round.next(list));
+  TEST_ASSERT_TRUE(list.remove("B"));
+  TEST_ASSERT_EQUAL_STRING("J",list.items[list.preferred].ssid);
+  TEST_ASSERT_TRUE(list.put(item,false));
+}
+
+void testPasswordIntentAndDeletion() {
+  wificonfig::Profiles list;
+  WifiEdit edit;
+  char add[]="op=add&ssid=A%26B+1&mode=replace&password=0123%2B567&hidden=1";
+  TEST_ASSERT_TRUE(edit.prepare(add,list)==Result::Testing);
+  TEST_ASSERT_EQUAL_STRING("A&B 1",edit.candidate.ssid);
+  TEST_ASSERT_EQUAL_STRING("0123+567",edit.candidate.password);
+  TEST_ASSERT_EQUAL(0,list.count);
+  TEST_ASSERT_TRUE(list.put(edit.candidate,false));
+  char keep[]="op=edit&ssid=A%26B+1&mode=keep&password=&hidden=0";
+  TEST_ASSERT_TRUE(edit.prepare(keep,list)==Result::Testing);
+  TEST_ASSERT_EQUAL_STRING("0123+567",edit.candidate.password);
+  char empty[]="op=edit&ssid=A%26B+1&mode=replace&password=&hidden=0";
+  TEST_ASSERT_TRUE(edit.prepare(empty,list)==Result::Invalid);
+  char open[]="op=edit&ssid=A%26B+1&mode=open&password=&hidden=0";
+  TEST_ASSERT_TRUE(edit.prepare(open,list)==Result::Testing);
+  TEST_ASSERT_EQUAL_STRING("",edit.candidate.password);
+  char unconfirmed[]="op=delete&ssid=A%26B+1";
+  TEST_ASSERT_TRUE(edit.prepare(unconfirmed,list)==Result::Invalid);
+  char remove[]="op=delete&ssid=A%26B+1&confirm=yes";
+  TEST_ASSERT_TRUE(edit.prepare(remove,list)==Result::Removed);
+  TEST_ASSERT_TRUE(list.remove(edit.candidate.ssid));
+  TEST_ASSERT_EQUAL(0,list.count);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(testOnlyLocalRequestCanStartAfterDrain);
@@ -81,5 +150,8 @@ int main() {
   RUN_TEST(testCancelAndAlarmWinEvenOnAdmissionTurn);
   RUN_TEST(testExclusiveLeaseAndRecovery);
   RUN_TEST(testPortalRoutes);
+  RUN_TEST(testBoundedAuthenticatedEdits);
+  RUN_TEST(testProfileSelectionAndCapacity);
+  RUN_TEST(testPasswordIntentAndDeletion);
   return UNITY_END();
 }

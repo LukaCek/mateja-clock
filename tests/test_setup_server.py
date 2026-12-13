@@ -24,6 +24,19 @@ def test_setup_socket_lifetime(tmp_path):
         #include <sys/socket.h>
         #include <unistd.h>
         #include "SetupPolicy.h"
+        #include "PortalPage.h"
+        struct TimeService {} clockService;
+        struct PortalWifi {
+          char token[33]{}, json[1024]{};
+          void begin(int) {}
+          void tick(TimeService&, uint32_t) {}
+          void submit(TimeService&, char*) {}
+          void describe(TimeService&) {}
+        };
+        struct ifreq { char ifr_name[16]; };
+        int* esp_netif_get_handle_from_ifkey(const char*) { static int ap; return &ap; }
+        int esp_netif_get_netif_impl_name(int*, char*) { return 0; }
+        #define ESP_OK 0
         #define MATEJA_CLOCK_VERSION "test"
         struct SetupPortal { struct Server; };
         void mbedtls_platform_zeroize(void* p, size_t n) { memset(p, 0, n); }
@@ -45,38 +58,38 @@ def test_setup_socket_lifetime(tmp_path):
           int listener, dns, accepted;
           {
             SetupPortal::Server s;
-            assert(s.begin(80));
+            assert(s.begin(80,-1));
             listener = s.listener;
             dns = s.dns;
             int udp = dial(dns, SOCK_DGRAM);
             unsigned char q[] = {0,1,1,0,0,1,0,0,0,0,0,0,1,'a',0,0,1,0,1};
             assert(send(udp, q, sizeof(q), 0) == sizeof(q));
-            assert(s.serve(0));
+            assert(s.serve(0, clockService));
             unsigned char reply[64];
             assert(recv(udp, reply, sizeof(reply), 0) == sizeof(q)+16);
             assert(!memcmp(reply+sizeof(q)+12, "\xc0\xa8\x04\x01", 4));
             close(udp);
 
             int peer = dial(listener, SOCK_STREAM);
-            assert(s.serve(10));
+            assert(s.serve(10, clockService));
             assert(send(peer, "GET ", 4, 0) == 4);
-            assert(s.serve(3009));
-            assert(s.serve(3010));
+            assert(s.serve(3009, clockService));
+            assert(s.serve(3010, clockService));
             char buf[4096]{};
             assert(recv(peer, buf, sizeof(buf), 0) == 0);
             close(peer);
 
             peer = dial(listener, SOCK_STREAM);
-            assert(s.serve(3100));
+            assert(s.serve(3100, clockService));
             const char req[] = "GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
             assert(send(peer, req, sizeof(req)-1, 0) == sizeof(req)-1);
-            for (int i=0; i<10; ++i) assert(s.serve(3110+i));
+            for (int i=0; i<30; ++i) assert(s.serve(3110+i, clockService));
             assert(recv(peer, buf, sizeof(buf)-1, MSG_WAITALL) > 0);
             assert(strstr(buf,"200 OK") && strstr(buf,"<b>80</b>"));
             close(peer);
 
             peer = dial(listener, SOCK_STREAM);
-            assert(s.serve(3200));
+            assert(s.serve(3200, clockService));
             accepted = s.client;
             close(peer);
           }

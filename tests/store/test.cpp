@@ -119,9 +119,55 @@ int main() {
   migrateServices(true);
   assert(upload("/clock/config/wifi.json", wifi.data(), wifi.size()));
   migrateServices(true);
-  char data[512];
-  assert(service(Wifi, data, sizeof(data)) == wifi.size());
-  assert(!memcmp(data, wifi.data(), wifi.size()));
+  char data[sizeof(wificonfig::Profiles)];
+  wificonfig::Profiles profiles;
+  assert(loadWifi(profiles) && profiles.count == 2);
+  assert(profiles.find("old") == 0 && profiles.find("demo") == 1);
+  assert(!strcmp(profiles.items[1].password,"fixture-secret"));
+  const Flash migrated = flash;
+  // Start with the exact deployed v2 envelope and legacy JSON payload.
+  flash = good;
+  std::string blob(sizeof(Header)+wifi.size(), '\0');
+  memcpy(&blob[sizeof(Header)], wifi.data(), wifi.size());
+  seal(*reinterpret_cast<Header*>(&blob[0]), Wifi, 1, wifi.size());
+  flash.data["4a"] = flash.data["4b"] = blob;
+  const Flash legacy = flash;
+  for (int fault = 1; fault <= 4; ++fault) {
+    flash = legacy;
+    flash.failAt = flash.writes + fault;
+    assert(loadWifi(profiles) && profiles.count == 1 && profiles.find("demo") == 0);
+    assert(!strcmp(profiles.items[0].password,"fixture-secret"));
+    assert(boot(false) && loadWifi(profiles) && profiles.count == 1);
+  }
+  const int afterMigration = flash.writes;
+  assert(boot(false) && loadWifi(profiles) && flash.writes == afterMigration);
+  for (int i=1; i<=9; ++i) {
+    wificonfig::Profile item;
+    snprintf(item.ssid,sizeof(item.ssid),"network-%d",i);
+    assert(profiles.put(item,false) && saveWifi(profiles));
+    assert(boot(false) && loadWifi(profiles) && profiles.count == i+1);
+    assert(!strcmp(profiles.items[0].password,"fixture-secret"));
+  }
+  assert(flash.data.at("4a").size()==1007 || flash.data.at("4b").size()==1007);
+  const Flash full = flash;
+  auto updated = profiles;
+  strcpy(updated.items[0].password,"updated-fixture");
+  for (int fault=1; fault<=6; ++fault) {
+    flash = full;
+    if (fault<=4) flash.failAt=flash.writes+fault;
+    if (fault==5) flash.corruptWrite=true;
+    if (fault==6) flash.free=170;
+    assert(!saveWifi(updated));
+    assert(boot(false) && loadWifi(profiles) && profiles.count==10);
+    assert(!strcmp(profiles.items[0].password,"fixture-secret"));
+  }
+  flash = full;
+  assert(saveWifi(updated) && boot(false) && loadWifi(profiles));
+  assert(!strcmp(profiles.items[0].password,"updated-fixture"));
+  assert(profiles.remove("demo") && saveWifi(profiles) && boot(false));
+  assert(loadWifi(profiles) && profiles.count==9 && profiles.find("demo")==-1);
+  flash = migrated;
+  assert(boot(false));
   assert(saveBrightness(170) && boot(false) && brightness() == 170);
   int count = flash.writes;
   assert(saveBrightness(170) && flash.writes == count);
