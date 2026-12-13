@@ -37,6 +37,7 @@
 #include "EmojiService.h"
 #include "FullReset.h"
 #include "HomeScreen.h"
+#include "ClockUi.h"
 #include "ImmichSyncService.h"
 #include "MessageScreens.h"
 #include "MessageService.h"
@@ -808,48 +809,49 @@ void showMessagesList() {
 }
 
 void drawAnniversaryInvitation() {
+  using namespace clockui;
   screenMode = ScreenMode::AnniversaryInvitation;
-  display.fillScreen(0x1082);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x1082);
-  unicodeText.setFont(u8g2_font_helvB14_tf);
-  char text[64];
-  const TimeService::Snapshot& now = clockTime.snapshot();
-  std::snprintf(text, sizeof(text), "11. %s",
-                home::slovenianMonth(now.month));
-  unicodeText.setCursor(78, 42);
-  unicodeText.print(text);
-  const anniversary::Date localDate = anniversary::fromLocalSnapshot(
-      now.valid, now.year, now.month, now.day, now.hour, now.minute);
-  const int months = anniversary::completedCalendarMonths(
-      anniversaryState.relationshipDate(), localDate);
-  std::snprintf(text, sizeof(text), "%d mesecev skupaj", months);
-  unicodeText.setCursor(62, 86);
-  unicodeText.print(text);
-  unicodeText.setFont(u8g2_font_helvR12_tf);
-  if (anniversaryState.revealCount() == 0) {
-    unicodeText.setCursor(46, 128);
-    unicodeText.print("Za zdaj še ni novih spominov");
-    unicodeText.setCursor(35, 157);
-    unicodeText.print("Dodajta fotografije v Mateja CLK");
-  } else {
-    std::snprintf(text, sizeof(text), "%u novi spomini",
-                  anniversaryState.revealCount());
-    unicodeText.setCursor(82, 135);
-    unicodeText.print(text);
+  display.fillScreen(background);
+  button(display,266,8,44,40,panel);
+  envelope(display,277,20);
+  const auto& now = clockTime.snapshot();
+  const char* month=home::slovenianMonth(now.month);
+  char value[64];
+  snprintf(value,sizeof(value),"11. %s",month?month:"");
+  font(unicodeText,u8g2_font_6x12_te,muted);
+  center(unicodeText,160,29,value);
+  heart(display,160,52,9);
+  font(unicodeText,u8g2_font_helvB18_te);
+  center(unicodeText,160,102,u8"Najini spomini");
+  const auto localDate=anniversary::fromLocalSnapshot(
+      now.valid,now.year,now.month,now.day,now.hour,now.minute);
+  const int months=anniversary::completedCalendarMonths(
+      anniversaryState.relationshipDate(),localDate);
+  font(unicodeText,u8g2_font_helvR12_te,muted);
+  if(months>=0) {
+    snprintf(value,sizeof(value),"%d mesecev skupaj",months);
+    center(unicodeText,160,127,value);
   }
-  unicodeText.setCursor(72, 211);
-  unicodeText.print("Dotakni se za ogled");
-  unicodeText.setCursor(274, 28);
-  unicodeText.print("Spor.");
+  const unsigned count=anniversaryState.revealCount();
+  if(count) {
+    font(unicodeText,u8g2_font_helvB14_te,rose);
+    snprintf(value,sizeof(value),u8"Novih spominov: %u",count);
+    center(unicodeText,160,162,value);
+  } else {
+    center(unicodeText,160,162,u8"Za zdaj še ni novih spominov");
+  }
+  button(display,22,187,276,43,rose);
+  font(unicodeText,u8g2_font_helvB14_te,background,rose);
+  center(unicodeText,160,215,count?u8"Poglej spomine":"V redu");
   anniversaryNextPollMs = millis() + anniversary::kInvitationPollMs;
 }
 
 void galleryError() {
   drawAnniversaryInvitation();
-  display.fillRect(0, 180, 320, 52, 0x1082);
-  unicodeText.setCursor(64, 211);
-  unicodeText.print("Poskusi znova");
+  display.fillRect(0,180,320,60,clockui::background);
+  clockui::button(display,22,187,276,43,clockui::panel);
+  clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::rose);
+  clockui::center(unicodeText,160,215,"Poskusi znova");
   Serial.println("[ANNIVERSARY] gallery unavailable");
 }
 
@@ -877,50 +879,55 @@ void showAnniversaryGallery() {
   screenMode = ScreenMode::AnniversaryGallery;
   Serial.printf("[ANNIVERSARY] rendered=%u count=%u\n",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  display.fillRect(0, 210, 320, 30, 0x0000);
-  unicodeText.setFont(u8g2_font_helvR10_tf);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x0000);
+  using namespace clockui;
+  display.fillRoundRect(121,8,78,25,8,background);
+  font(unicodeText,u8g2_font_6x12_te,ink);
   char position[24];
   std::snprintf(position, sizeof(position), "%u / %u",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  unicodeText.setCursor(12, 230);
-  unicodeText.print(position);
-  unicodeText.setCursor(92, 230);
-  unicodeText.print("Nazaj");
-  unicodeText.setCursor(242, 230);
-  unicodeText.print("Končaj");
+  center(unicodeText,160,25,position);
+  display.fillRect(0,195,320,45,background);
+  button(display,8,201,58,32,panel);
+  arrow(display,37,216,false,anniversaryGalleryIndex?ink:border);
+  button(display,80,201,88,32,panel);
+  button(display,181,201,46,32,panel);
+  arrow(display,204,216,true,
+        anniversaryGalleryIndex+1<anniversaryState.revealCount()?ink:border);
+  button(display,239,201,73,32,rose);
+  font(unicodeText,u8g2_font_6x12_te,ink);
+  center(unicodeText,124,221,"Nazaj");
+  font(unicodeText,u8g2_font_6x12_te,background,rose);
+  center(unicodeText,275,221,u8"Končaj");
 }
 
 void drawAnniversarySync() {
   if (brightness.screenBlanked()) return;
+  using namespace clockui;
   screenMode = ScreenMode::AnniversarySync;
-  display.fillScreen(0x1082);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.setBackgroundColor(0x1082);
-  unicodeText.setFont(u8g2_font_helvB14_tf);
-  unicodeText.setCursor(38, 72);
-  unicodeText.print("Nalagam nove spomine...");
+  display.fillScreen(background);
+  heart(display,160,34,7);
+  font(unicodeText,u8g2_font_helvB14_te);
+  center(unicodeText,160,78,u8"Novi spomini");
+  font(unicodeText,u8g2_font_helvR12_te,muted);
+  center(unicodeText,160,102,u8"Pripravljam fotografije...");
   char progress[40];
-  if (!immichSync || !immichSync->progressAssetCount()) {
-    std::strcpy(progress, "Preverjam album...");
-  } else {
-    const unsigned count = immichSync->progressAssetCount();
-    std::snprintf(progress, sizeof(progress), "Fotografija %u od %u",
-                  std::min<unsigned>(immichSync->progressAssetIndex() + 1, count), count);
-  }
-  unicodeText.setFont(u8g2_font_helvR12_tf);
-  unicodeText.setCursor(72, 120);
-  unicodeText.print(progress);
-  const char* stage = "Preverjam...";
-  if (immichSync && immichSync->workerState() != PhotoProcessingWorker::State::kIdle) {
-    stage = "Obdelujem...";
-  } else if (immichSync && immichSync->active() &&
-             immichSync->progressAssetIndex() < immichSync->progressAssetCount()) {
-    stage = "Prenašam...";
-  }
-  unicodeText.setCursor(105, 164);
-  unicodeText.print(stage);
+  const unsigned count=immichSync?immichSync->progressAssetCount():0;
+  const unsigned index=immichSync?immichSync->progressAssetIndex():0;
+  if(!count) strcpy(progress,"Preverjam album...");
+  else snprintf(progress,sizeof(progress),"Fotografija %u od %u",
+                std::min<unsigned>(index+1,count),count);
+  font(unicodeText,u8g2_font_helvB12_te,ink);
+  center(unicodeText,160,141,progress);
+  display.fillRoundRect(30,155,260,8,4,panel);
+  if(count && index) display.fillRoundRect(30,155,
+      std::min<unsigned>(260,index*260U/count),8,4,rose);
+  const char* stage="Preverjam...";
+  if(immichSync && immichSync->workerState()!=PhotoProcessingWorker::State::kIdle)
+    stage="Obdelujem...";
+  else if(immichSync && immichSync->active() && index<count)
+    stage=u8"Prenašam...";
+  font(unicodeText,u8g2_font_6x12_te,muted);
+  center(unicodeText,160,186,stage);
 }
 
 void showMessageDetail(std::size_t index) {
@@ -1038,8 +1045,10 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       showMessagesList();
     } else {
       screenMode = ScreenMode::AnniversaryOpening;
-      display.fillRect(0, 180, 320, 52, 0x1082);
-      unicodeText.setCursor(98, 211);
+      display.fillRect(0, 180, 320, 60, 0x10A3);
+      // The label inherits dark foreground from the invitation's CTA.
+      display.fillRect(22, 187, 276, 43, 0xDC92);
+      unicodeText.setCursor(98, 215);
       unicodeText.print("Odpiram...");
     }
     return;
@@ -1067,10 +1076,14 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     return;
   }
 
-  // Home: the popup (if any) takes precedence.
-  if (messagePopup.active()) {
-    showMessageDetail(messagePopup.messageIndex());
-    return;
+  // Only the visible notification card opens a message. The sleep heart
+  // and alarm controls retain their usual touch behavior.
+  if (messagePopup.active() && messagePopup.contains(x,y)) {
+    const auto index = messagePopup.messageIndex();
+    if (index < messageService.count()) {
+      showMessageDetail(index);
+      return;
+    }
   }
 
   if (home::isSnoozeIndicatorTouch(
@@ -3168,8 +3181,13 @@ void updateMessagePopup() {
     messagePopup.dismiss();
     return;
   }
+  const bool popupWasActive = messagePopup.active();
   messagePopup.update();
-  if (messagePopup.active()) {
+  if (popupWasActive && !messagePopup.active() &&
+      !brightness.screenBlanked() && !volumeOverlayVisible) {
+    homeScreen.refresh();
+  }
+  if (brightness.screenBlanked() || messagePopup.active()) {
     return;
   }
   // A fresh unread message on the Home screen deserves a popup.
@@ -3635,12 +3653,14 @@ void loop() {
       markPhotoChanged();
       photoRenderedSinceDispatch = true;
       homeScreen.randomPhoto();
-    } else if (minuteChanged) {
+    } else if (minuteChanged ||
+               (!brightness.screenBlanked() && !volumeOverlayVisible &&
+                homeScreen.wifiIndicatorChanged())) {
       photoRenderedSinceDispatch = photoStartResult == PhotoService::StartResult::kReady;
       homeScreen.refresh();
-    } else if (messagePopup.active()) {
-      messagePopup.draw();
     }
+    if (messagePopup.active() && !brightness.screenBlanked() && !volumeOverlayVisible)
+      messagePopup.draw(homeScreen.renderRevision());
   }
   delay(2);
 }

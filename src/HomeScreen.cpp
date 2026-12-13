@@ -97,7 +97,9 @@ void HomeScreen::showLibraryError() {
 }
 
 void HomeScreen::drawOverlay() {
+  ++renderRevision_;
   drawHeart();
+  drawWifiWarning();
   drawMessages();
 
   char timeText[6] = "--:--";
@@ -128,6 +130,23 @@ void HomeScreen::drawHeart() {
   display_.fillCircle(14, 14, 5, kCoral);
   display_.fillCircle(20, 14, 5, kCoral);
   display_.fillTriangle(9, 15, 25, 15, 17, 26, kCoral);
+}
+
+void HomeScreen::drawWifiWarning() {
+  wifiOffline_ = !time_.wifiConnected();
+  if (!wifiOffline_) return;
+  // Small offline-only symbol, aligned under the existing sleep heart.
+  // Opaque backing keeps it legible over both light and dark photos.
+  display_.fillRoundRect(6,30,23,19,5,kFallbackBackground);
+  display_.drawLine(9,36,13,33,kWarmWhite);
+  display_.drawLine(13,33,21,33,kWarmWhite);
+  display_.drawLine(21,33,25,36,kWarmWhite);
+  display_.drawLine(12,39,15,37,kWarmWhite);
+  display_.drawLine(15,37,19,37,kWarmWhite);
+  display_.drawLine(19,37,22,39,kWarmWhite);
+  display_.fillCircle(17,44,1,kWarmWhite);
+  display_.drawLine(9,32,25,47,kCoral);
+  display_.drawLine(10,32,26,47,kCoral);
 }
 
 void HomeScreen::drawMessages(bool pressed) {

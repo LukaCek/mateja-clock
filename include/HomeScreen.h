@@ -25,6 +25,8 @@ class HomeScreen {
   void refreshAlarm();
   void flashMessagesControl();
   void flashAlarmControl();
+  bool wifiIndicatorChanged() const { return wifiOffline_ == time_.wifiConnected(); }
+  uint32_t renderRevision() const { return renderRevision_; }
   uint32_t lastRenderMs() const { return lastRenderMs_; }
 
  private:
@@ -32,6 +34,7 @@ class HomeScreen {
   void drawFallback(const char* message, const char* detail = nullptr);
   void drawOverlay();
   void drawHeart();
+  void drawWifiWarning();
   void drawMessages(bool pressed = false);
   void drawAlarm(bool pressed = false);
   void drawSnoozeIndicator();
@@ -45,4 +48,6 @@ class HomeScreen {
   PhotoService::StartResult startResult_ =
       PhotoService::StartResult::kInvalidManifest;
   uint32_t lastRenderMs_ = 0;
+  uint32_t renderRevision_ = 0;
+  bool wifiOffline_ = false;
 };
