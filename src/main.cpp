@@ -160,6 +160,8 @@ uint32_t volumeChangedAtMs = 0;
 bool volumeOverlayVisible = false;
 uint8_t volumeOverlayPercent = 0;
 uint32_t volumeOverlayStartMs = 0;
+uint32_t volumeOverlayDrawMs = 0;
+bool volumeOverlayDirty = false;
 bool lastSwitchOn = false;
 bool switchKnown = false;
 
@@ -583,6 +585,7 @@ void recordSwitchObservation(bool on, std::uint32_t sequence,
 }
 
 void showHome() {
+  volumeOverlayVisible = volumeOverlayDirty = false;
   screenMode = ScreenMode::Home;
   messagePopup.dismiss();
   homeScreen.refresh();
@@ -654,6 +657,7 @@ void showRinging() {
     Serial.println("[DISPLAY] wake alarm");
   }
   screenMode = ScreenMode::Ringing;
+  volumeOverlayVisible = volumeOverlayDirty = false;
   messagePopup.dismiss();
   const alarmclock::AlarmConfig& config = alarmService.config();
   const TimeService::Snapshot& now = clockTime.snapshot();
@@ -1186,30 +1190,48 @@ void drawVolumeOverlay() {
   const int16_t width = 160;
   const int16_t height = 38;
 
-  display.fillRoundRect(x, y, width, height, 8, bgColor);
-  display.drawRoundRect(x, y, width, height, 8, kCoral);
-
-  char label[8];
-  home::formatVolumePercent(volumeOverlayPercent, label, sizeof(label));
-  unicodeText.setFont(u8g2_font_helvB14_te);
-  unicodeText.setFontMode(1);
-  unicodeText.setForegroundColor(kWarmWhite);
-  unicodeText.drawUTF8(x + 10, y + 17, label);
-
-  // Progress bar
-  constexpr int16_t barX = x + 10;
-  constexpr int16_t barY = y + 24;
-  constexpr int16_t barWidth = width - 20;
-  constexpr int16_t barHeight = 6;
-  display.fillRoundRect(barX, barY, barWidth, barHeight, 3, 0x2104);
-  const int16_t fillWidth =
-      static_cast<int16_t>(barWidth * volumeOverlayPercent / 100);
-  if (fillWidth > 0) {
-    display.fillRoundRect(barX, barY, fillWidth, barHeight, 3, kCoral);
+  constexpr int16_t w = width - 20, h = 30, barTop = 22;
+  static GFXcanvas1 mask(w, h);
+  if (!mask.getBuffer()) {
+    volumeOverlayDirty = false;
+    return;
+  }
+  volumeOverlayDrawMs = millis();
+  static uint32_t homeRevision = 0;
+  if (!volumeOverlayVisible ||
+      (screenMode == ScreenMode::Home && homeRevision != homeScreen.renderRevision())) {
+    display.fillRoundRect(x, y, width, height, 8, bgColor);
+    display.drawRoundRect(x, y, width, height, 8, kCoral);
+    homeRevision = homeScreen.renderRevision();
   }
 
+  // Compose the changing area in one bit per pixel. Expand one row at a
+  // time so the TFT never shows an erased label or an empty intermediate bar.
+  mask.fillScreen(0);
+  char label[8];
+  home::formatVolumePercent(volumeOverlayPercent, label, sizeof(label));
+  U8G2_FOR_ADAFRUIT_GFX text;
+  text.begin(mask);
+  text.setFont(u8g2_font_helvB14_te);
+  text.setFontMode(1);
+  text.setForegroundColor(1);
+  text.drawUTF8(0, 15, label);
+  mask.fillRoundRect(0, barTop, w, 6, 3, 1);
+  const int16_t filled = w * volumeOverlayPercent / 100;
+  uint16_t row[w];
+  display.startWrite();
+  display.setAddrWindow(x + 10, y + 2, w, h);
+  for (int16_t j = 0; j < h; ++j) {
+    for (int16_t i = 0; i < w; ++i) {
+      const uint16_t ink = j < barTop ? kWarmWhite : (i < filled ? kCoral : 0x2104);
+      row[i] = mask.getPixel(i, j) ? ink : bgColor;
+    }
+    display.writePixels(row, w);
+  }
+  display.endWrite();
+
   volumeOverlayVisible = true;
-  volumeOverlayStartMs = millis();
+  volumeOverlayDirty = false;
 }
 
 void dismissVolumeOverlay() {
@@ -1242,9 +1264,20 @@ void handlePhysicalInputs() {
       if (!brightness.screenBlanked() &&
           (screenMode == ScreenMode::Home || screenMode == ScreenMode::Ringing)) {
         volumeOverlayPercent = volume;
-        drawVolumeOverlay();
+        volumeOverlayStartMs = millis();
+        volumeOverlayDirty = true;
       }
     }
+  }
+
+  // Throttle only the visual update. Flush the last change even if the
+  // potentiometer stops before the next 25 Hz refresh opportunity.
+  if (brightness.screenBlanked() ||
+      (screenMode != ScreenMode::Home && screenMode != ScreenMode::Ringing)) {
+    volumeOverlayVisible = volumeOverlayDirty = false;
+  } else if (volumeOverlayDirty &&
+             (!volumeOverlayVisible || millis() - volumeOverlayDrawMs >= 40)) {
+    drawVolumeOverlay();
   }
 
   if (rtcLink.alarmSwitchKnown()) {
