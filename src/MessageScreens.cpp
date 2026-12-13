@@ -8,7 +8,7 @@ namespace {
 using namespace clockui;
 constexpr int kListTop = 44, kRowHeight = 48, kRowGap = 4;
 constexpr int kListFooter = 202;
-constexpr unsigned kLinesPerPage = 7;
+constexpr unsigned kLinesPerPage = 6;
 
 // All measurement and clipping operate on complete UTF-8 code points.
 // Normalized private-use heart tokens are rendered as small vector hearts.
@@ -145,13 +145,13 @@ void MessagePopup::draw(uint32_t backgroundRevision) {
   display_.drawRoundRect(x,y,w,h,13,rose);
   display_.fillCircle(x+21,y+21,12,raised);
   heart(display_,x+21,y+19,3);
-  font(text_,u8g2_font_6x12_te,rose,panel);
-  text_.drawUTF8(x+41,y+17,u8"NOVO SPOROČILO");
+  font(text_,u8g2_font_helvB10_te,0xFDF7,panel);
+  text_.drawUTF8(x+41,y+17,u8"Novo sporočilo");
   font(text_,u8g2_font_helvB12_te,ink,panel);
   fitted(display_,text_,x+41,y+38,msg.sender,w-55,ink);
   font(text_,u8g2_font_helvR12_te,ink,panel);
   fitted(display_,text_,x+14,y+60,msg.preview,w-28,ink);
-  font(text_,u8g2_font_6x12_te,muted,panel);
+  font(text_,u8g2_font_helvB10_te,ink,panel);
   text_.drawUTF8(x+14,y+79,u8"Odpri sporočilo");
   arrow(display_,x+w-19,y+74,true,rose);
   revision_=backgroundRevision;
@@ -272,7 +272,7 @@ void MessageDetailScreen::draw() {
   p=content;
   for(unsigned i=0;i<page_*kLinesPerPage && *p;++i) nextLine(text_,p,278);
   for(unsigned i=0;i<kLinesPerPage && *p;++i)
-    run(display_,text_,20,71+int(i)*17,nextLine(text_,p,278),ink);
+    run(display_,text_,20,70+int(i)*20,nextLine(text_,p,278),ink);
   font(text_,u8g2_font_6x12_te,muted,panel);
   char label[24];
   snprintf(label,sizeof(label),"%u / %u",unsigned(page_+1),unsigned(pages_));

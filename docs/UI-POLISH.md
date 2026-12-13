@@ -12,13 +12,12 @@ unlimited gallery and the optional Wi-Fi warning setting are deferred.
   than mutable list index. Repaint on background render and erase on timeout.
 - Anniversary invitation, sync and gallery controls use the same palette.
   Gallery tap regions and completion semantics remain unchanged.
-- Setup's two critical buttons use explicit built-in ASCII bitmap glyphs.
-  QR, network and session behavior remain unchanged.
+- Setup's two critical buttons use the same bold, centered type as the
+  invitation, with explicit dark ink on rose. QR, network and session
+  behavior remain unchanged.
 
-## Before installation
+## Hardware acceptance checklist
 
-This change was authored using the GitHub connector, not on the CYD.
-Run Beta CI and the normal build; do not assume physical rendering is proven.
 Check all screens on the real 320x240 display, with emphasis on:
 1. Setup menu and QR close button; confirm letters readable and QR scans.
 2. Home disconnect/reconnect, photo refresh and heart sleep/wake; offline icon
@@ -31,3 +30,15 @@ Check all screens on the real 320x240 display, with emphasis on:
 5. Existing alarm controls, scheduled WAV, STOP/SNOOZE and normal operation.
 Use isolated messages, preserve all production data, no flash erase or C3
 changes. No merge to main or stable release without separate acceptance.
+
+## CYD camera pass
+
+The external Etron camera captured the display with RAM-only sample
+messages, including Slovenian characters, inline hearts and a long URL.
+The popup timed out cleanly. Touch-queue taps opened detail, paged the
+list and detail, reached the alarm controls and blanked/woke Home.
+The invitation preview used the existing gallery with in-memory viewed
+state only. Previous, next, back and finish worked. The camera decoded
+the setup QR; the saved review images mask both QR and password.
+Muted test alarms proved WAV progress and exercised snooze and stop.
+These checks do not measure acoustic output or physical finger accuracy.

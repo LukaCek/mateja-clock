@@ -145,8 +145,12 @@ void HomeScreen::drawWifiWarning() {
   display_.drawLine(15,37,19,37,kWarmWhite);
   display_.drawLine(19,37,22,39,kWarmWhite);
   display_.fillCircle(17,44,1,kWarmWhite);
-  display_.drawLine(9,32,25,47,kCoral);
-  display_.drawLine(10,32,26,47,kCoral);
+  // Break the bright arcs on both sides so the slash stays distinct
+  // through the display cover at this small size.
+  for (int dx = -3; dx <= 3; ++dx)
+    display_.drawLine(10+dx,32,24+dx,46,kFallbackBackground);
+  for (int dx = -1; dx <= 1; ++dx)
+    display_.drawLine(10+dx,32,24+dx,46,kCoral);
 }
 
 void HomeScreen::drawMessages(bool pressed) {

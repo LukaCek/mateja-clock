@@ -882,7 +882,7 @@ void showAnniversaryGallery() {
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
   using namespace clockui;
   display.fillRoundRect(121,8,78,25,8,background);
-  font(unicodeText,u8g2_font_6x12_te,ink);
+  font(unicodeText,u8g2_font_helvB10_te,ink);
   char position[24];
   std::snprintf(position, sizeof(position), "%u / %u",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
@@ -895,10 +895,10 @@ void showAnniversaryGallery() {
   arrow(display,204,216,true,
         anniversaryGalleryIndex+1<anniversaryState.revealCount()?ink:border);
   button(display,239,201,73,32,rose);
-  font(unicodeText,u8g2_font_6x12_te,ink);
-  center(unicodeText,124,221,"Nazaj");
-  font(unicodeText,u8g2_font_6x12_te,background,rose);
-  center(unicodeText,275,221,u8"Končaj");
+  font(unicodeText,u8g2_font_helvB12_te,ink,panel);
+  center(unicodeText,124,222,"Nazaj");
+  font(unicodeText,u8g2_font_helvB12_te,background,rose);
+  center(unicodeText,275,222,u8"Končaj");
 }
 
 void drawAnniversarySync() {
@@ -922,6 +922,7 @@ void drawAnniversarySync() {
   display.fillRoundRect(30,155,260,8,4,panel);
   if(count && index) display.fillRoundRect(30,155,
       std::min<unsigned>(260,index*260U/count),8,4,rose);
+  if (!count) return;
   const char* stage="Preverjam...";
   if(immichSync && immichSync->workerState()!=PhotoProcessingWorker::State::kIdle)
     stage="Obdelujem...";
@@ -1046,11 +1047,9 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       showMessagesList();
     } else {
       screenMode = ScreenMode::AnniversaryOpening;
-      display.fillRect(0, 180, 320, 60, 0x10A3);
-      // The label inherits dark foreground from the invitation's CTA.
-      display.fillRect(22, 187, 276, 43, 0xDC92);
-      unicodeText.setCursor(98, 215);
-      unicodeText.print("Odpiram...");
+      clockui::button(display,22,187,276,43,clockui::rose);
+      clockui::font(unicodeText,u8g2_font_helvB14_te,clockui::background,clockui::rose);
+      clockui::center(unicodeText,160,215,"Odpiram...");
     }
     return;
   }

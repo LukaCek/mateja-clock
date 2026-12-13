@@ -14,6 +14,7 @@
 #include "PortalWifi.h"
 #include "PortalPage.h"
 #include "PortalServices.h"
+#include "ClockUi.h"
 
 namespace {
 using setupportal::Step;
@@ -127,17 +128,14 @@ void label(U8G2_FOR_ADAFRUIT_GFX& text, const char* value, int x, int y,
   text.drawUTF8(x - text.getUTF8Width(value) / 2, y, value);
 }
 
-// Use the built-in bitmap ASCII font for the two essential controls.
-// Draw each character directly, independent of shared U8g2 cursor/font state.
-void controlLabel(Adafruit_GFX& d, const char* s, int cx, int cy) {
-  d.setFont(nullptr);
-  int x = cx - int(strlen(s))*6;
-  for (; *s; ++s, x += 12)
-    d.drawChar(x, cy-8, static_cast<unsigned char>(*s), bg, coral, 2);
+// Explicitly pair the dark glyphs with the actual light button background.
+void controlLabel(U8G2_FOR_ADAFRUIT_GFX& t, const char* s, int cx, int cy) {
+  clockui::font(t, u8g2_font_helvB14_te, clockui::background, clockui::rose);
+  clockui::center(t, cx, cy+6, s);
 }
-void cancelButton(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX&) {
-  d.fillRoundRect(181, 190, 130, 42, 9, coral);
-  controlLabel(d, "Zapri", 246, 211);
+void cancelButton(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
+  d.fillRoundRect(181, 190, 130, 42, 9, clockui::rose);
+  controlLabel(t, "Zapri", 246, 211);
 }
 
 // The SDK callback runs synchronously on the caller's stack. Never use
@@ -352,13 +350,14 @@ struct SetupPortal::Server {
 
 void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
   d.fillScreen(bg);
-  label(t, "<", 24, 31);
+  clockui::button(d,8,7,34,30);
+  clockui::arrow(d,25,22,false);
   label(t, "Nastavitve", 160, 31, u8g2_font_helvB14_te);
-  d.fillRoundRect(16, 54, 288, 54, 10, coral);
-  controlLabel(d, "Nastavi prek telefona", 160, 81);
-  label(t, "Wi-Fi, fotografije, sporocila", 160, 143, u8g2_font_6x12_te, 0xad55);
-  label(t, "Stanje in posodobitve", 160, 161, u8g2_font_6x12_te, 0xad55);
-  label(t, "V portalu na telefonu", 160, 179, u8g2_font_6x12_te, 0xad55);
+  d.fillRoundRect(16, 54, 288, 54, 10, clockui::rose);
+  controlLabel(t, "Nastavi prek telefona", 160, 81);
+  label(t, u8"Wi-Fi, fotografije in sporočila", 160, 144, u8g2_font_helvR12_te, clockui::muted);
+  label(t, u8"Obletnica in posodobitve", 160, 167, u8g2_font_helvR12_te, clockui::muted);
+  label(t, u8"Stanje naprave", 160, 190, u8g2_font_helvR12_te, clockui::muted);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
 }
 
