@@ -16,6 +16,7 @@
 #include "ntfy_ca_cert.h"
 
 namespace {
+extern const uint8_t portalRoots[] asm("_binary_certs_x509_crt_bundle_bin_start");
 
 constexpr char kRemotePath[] = "/clock/immich_remote.tmp";
 constexpr char kStagePath[] = "/clock/photos_sync_tmp";
@@ -1075,7 +1076,8 @@ bool ImmichSyncService::openGet(const char* path, const char* expectedType) {
   std::snprintf(url, sizeof(url), "%s%s", config_.baseUrl, path);
   closeHttp();
   if (!tls_.acquire()) return false;
-  tls_->setCACert(kMATEJA_NTFY_CA_CERT);
+  if (config_.albumId[0]) tls_->setCACertBundle(portalRoots);
+  else tls_->setCACert(kMATEJA_NTFY_CA_CERT);
   tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);
   http_.useHTTP10(true);
@@ -1108,7 +1110,8 @@ bool ImmichSyncService::postJson(const char* path, const char* body) {
   std::snprintf(url, sizeof(url), "%s%s", config_.baseUrl, path);
   closeHttp();
   if (!tls_.acquire()) return false;
-  tls_->setCACert(kMATEJA_NTFY_CA_CERT);
+  if (config_.albumId[0]) tls_->setCACertBundle(portalRoots);
+  else tls_->setCACert(kMATEJA_NTFY_CA_CERT);
   tls_->setHandshakeTimeout(kFetchHandshakeSeconds);
   http_.setReuse(false);
   http_.useHTTP10(true);
@@ -1128,6 +1131,21 @@ bool ImmichSyncService::postJson(const char* path, const char* body) {
 }
 
 bool ImmichSyncService::fetchAlbum() {
+  if (config_.albumId[0]) {
+    char path[96];
+    snprintf(path, sizeof(path), "/api/albums/%s?withoutAssets=true", config_.albumId);
+    if (!openGet(path)) return false;
+    StaticJsonDocument<128> filter;
+    filter["id"] = filter["assetCount"] = true;
+    StaticJsonDocument<256> album;
+    const auto error = deserializeJson(album, *stream_, DeserializationOption::Filter(filter));
+    closeHttp();
+    if (error || strcmp(album["id"] | "", config_.albumId) ||
+        !album["assetCount"].is<uint16_t>()) return false;
+    strcpy(albumId_, config_.albumId);
+    fetchedCount_ = album["assetCount"].as<uint16_t>();
+    return fetchedCount_ >= 2 && fetchedCount_ <= immichsync::kMaxAssets;
+  }
   if (!openGet("/api/albums?name=Mateja%20CLK")) return false;
   StaticJsonDocument<96> filter;
   filter[0]["id"] = true;

@@ -12,6 +12,9 @@ class PortalWifi {
   bool starting_ = false;
   int before_ = -1;
   int connected_ = -1;
+  uint32_t attempt_ = 0;
+  uint8_t tries_ = 0;
+  int trying_ = -1;
 
   void leaveStation() {
     if (WiFi.getMode() & WIFI_STA) WiFi.disconnect();
@@ -45,6 +48,28 @@ class PortalWifi {
   }
 
  public:
+  bool testing() const { return change_.result == Result::Testing; }
+  bool online() const { return connected_ >= 0 && WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP()); }
+  void resetAttempts() { tries_ = 0; trying_ = -1; }
+  // The portal owns the radio. Never persist an opportunistic connection.
+  bool exhausted(const TimeService& clock, uint32_t now) {
+    const auto& list = clock.profiles();
+    if (online()) return false;
+    if (trying_ >= 0) {
+      if (TimeService::associated(list.items[trying_])) {
+        connected_ = trying_;
+        return false;
+      }
+      if (now - attempt_ < 12000) return false;
+      WiFi.disconnect();
+    }
+    if (tries_ >= list.count || !WiFi.mode(WIFI_AP_STA)) return true;
+    trying_ = (list.preferred + tries_++) % list.count;
+    const auto& item = list.items[trying_];
+    WiFi.begin(item.ssid, item.password);
+    attempt_ = now;
+    return false;
+  }
   char token[33]{};
   char json[1024]{};
   ~PortalWifi() { mbedtls_platform_zeroize(this, sizeof(*this)); }

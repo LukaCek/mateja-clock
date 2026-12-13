@@ -31,8 +31,15 @@ def test_setup_socket_lifetime(tmp_path):
           char token[33]{}, json[1024]{"{}"};
           void begin(int) {}
           void tick(TimeService&, uint32_t) {}
+          bool testing() const { return false; }
           void submit(TimeService&, char*) {}
           void describe(TimeService&) {}
+        };
+        struct PortalServices {
+          bool busy() const { return false; }
+          void submit(PortalWifi&, char*) {}
+          void tick(PortalWifi&, TimeService&, uint32_t) {}
+          const char* describe(PortalWifi&) { return "{}"; }
         };
         struct ifreq { char ifr_name[16]; };
         int* esp_netif_get_handle_from_ifkey(const char*) { static int ap; return &ap; }
@@ -86,7 +93,7 @@ def test_setup_socket_lifetime(tmp_path):
             assert(s.serve(3009, clockService));
             assert(s.client >= 0);
             assert(s.serve(3010, clockService));
-            char buf[4096]{};
+            char buf[24576]{};
             assert(recv(peer, buf, sizeof(buf), 0) == 0);
             close(peer);
 
@@ -94,7 +101,7 @@ def test_setup_socket_lifetime(tmp_path):
             assert(s.serve(3100, clockService));
             const char req[] = "GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
             assert(send(peer, req, sizeof(req)-1, 0) == sizeof(req)-1);
-            for (int i=0; i<30; ++i) assert(s.serve(3110+i, clockService));
+            for (int i=0; i<200; ++i) assert(s.serve(3110+i, clockService));
             const auto received = recv(peer, buf, sizeof(buf)-1, MSG_WAITALL);
             assert(received > 0 && writes > 3 && strstr(buf,"200 OK"));
             const char* body = strstr(buf, "\r\n\r\n");
@@ -106,8 +113,8 @@ def test_setup_socket_lifetime(tmp_path):
               const std::string get = std::string("GET ") + path +
                   " HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
               assert(send(peer, get.data(), get.size(), 0) == ssize_t(get.size()));
-              for (int i=0; i<80; ++i) assert(s.serve(3150+i, clockService));
-              char reply[8192]{};
+              for (int i=0; i<200; ++i) assert(s.serve(3400+i, clockService));
+              char reply[24576]{};
               assert(recv(peer, reply, sizeof(reply)-1, MSG_WAITALL) > 0);
               const char* payload = strstr(reply, "\r\n\r\n");
               assert(payload);
@@ -126,7 +133,7 @@ def test_setup_socket_lifetime(tmp_path):
             assert(s.serve(4500, clockService));
             assert(recv(idle, buf, sizeof(buf), 0) == 0);
             close(idle);
-            for (int i=0; i<40; ++i) assert(s.serve(4501+i, clockService));
+            for (int i=0; i<200; ++i) assert(s.serve(4501+i, clockService));
             assert(recv(peer, buf, sizeof(buf), MSG_WAITALL) == received);
             close(peer);
 

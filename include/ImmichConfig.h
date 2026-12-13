@@ -14,12 +14,13 @@ struct Config {
   unsigned version = 0;
   char baseUrl[kMaxBaseUrlBytes] = {0};
   char apiKey[kMaxApiKeyBytes] = {0};
-  char album[sizeof(kAlbum)] = {0};
+  char album[97] = {0};
+  char albumId[37] = {0};
   bool valid = false;
 };
 
-// Parses the complete uploader JSON document. The returned config is valid
-// only for schema version 1 and the fixed Mateja CLK album.
+bool validAlbumId(const char* id);
+// Legacy records select the canonical name. Portal records pin a UUID.
 Config Parse(const char* data, std::size_t length);
 
 }  // namespace immichconfig

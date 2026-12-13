@@ -35,8 +35,9 @@ struct Session {
   }
 };
 
-enum class Route { Reject, Status, Redirect, Close, Script, Wifi, Edit, More };
+enum class Route { Reject, Status, Redirect, Close, Script, Wifi, Edit, More, Settings, Configure };
 constexpr size_t kBodyLimit = 512;
+constexpr size_t kSettingsLimit = 4096;
 
 // Parse only a complete header. More preserves the buffer for fragmented POSTs.
 inline Route route(char* request, const char* token = nullptr) {
@@ -52,6 +53,8 @@ inline Route route(char* request, const char* token = nullptr) {
   const bool script = !std::strcmp(request, "GET /app.js HTTP/1.1");
   const bool wifi = !std::strcmp(request, "GET /wifi HTTP/1.1");
   const bool edit = !std::strcmp(request, "POST /wifi HTTP/1.1");
+  const bool settings = !std::strcmp(request, "GET /settings HTTP/1.1");
+  const bool configure = !std::strcmp(request, "POST /settings HTTP/1.1");
   const bool probe = !std::strncmp(request, "GET /", 5);
   bool host = false, local = false, origin = false;
   bool length = false, form = false, authorized = false;
@@ -78,7 +81,7 @@ inline Route route(char* request, const char* token = nullptr) {
     } else if (!strcasecmp(line, "X-Session")) {
       if (authorized || !token || std::strcmp(value, token)) return Route::Reject;
       authorized = true;
-    } else if (!strcasecmp(line, "Content-Type") && edit) {
+    } else if (!strcasecmp(line, "Content-Type") && (edit || configure)) {
       if (form || strcasecmp(value, "application/x-www-form-urlencoded")) return Route::Reject;
       form = true;
     } else if (!strcasecmp(line, "Content-Length")) {
@@ -87,7 +90,7 @@ inline Route route(char* request, const char* token = nullptr) {
       for (; *value; ++value) {
         if (*value < '0' || *value > '9') return Route::Reject;
         bytes = bytes * 10 + (*value - '0');
-        if (bytes > kBodyLimit) return Route::Reject;
+        if (bytes > (configure ? kSettingsLimit : kBodyLimit)) return Route::Reject;
       }
     } else if (!strcasecmp(line, "Transfer-Encoding")) {
       return Route::Reject;
@@ -95,9 +98,10 @@ inline Route route(char* request, const char* token = nullptr) {
     *colon = ':';
     *end = '\r';
   }
-  if (received > bytes || (!edit && bytes)) return Route::Reject;
-  if (edit && local && origin && authorized && bytes && form)
-    return received == bytes ? Route::Edit : Route::More;
+  if (received > bytes || (!edit && !configure && bytes)) return Route::Reject;
+  if ((edit || configure) && local && origin && authorized && bytes && form)
+    return received < bytes ? Route::More : configure ? Route::Configure : Route::Edit;
+  if (settings && local) return Route::Settings;
   if (wifi && local) return Route::Wifi;
   if (script && local) return Route::Script;
   if (root && local) return Route::Status;

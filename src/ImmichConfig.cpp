@@ -3,6 +3,15 @@
 #include <cstring>
 
 namespace immichconfig {
+bool validAlbumId(const char* id) {
+  if (!id || std::strlen(id) != 36) return false;
+  for (int i = 0; i < 36; ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (id[i] != '-') return false;
+    } else if (!std::strchr("0123456789abcdefABCDEF", id[i])) return false;
+  }
+  return true;
+}
 namespace {
 
 class Parser {
@@ -44,6 +53,9 @@ class Parser {
           return false;
         }
         fields |= kApiKeyField;
+      } else if (std::strcmp(key, "album_id") == 0) {
+        if (!parseString(output.albumId, sizeof(output.albumId)) ||
+            !validAlbumId(output.albumId)) return false;
       } else if (std::strcmp(key, "album") == 0) {
         if ((fields & kAlbumField) != 0 ||
             !parseString(output.album, sizeof(output.album))) {
@@ -65,7 +77,7 @@ class Parser {
         kVersionField | kBaseUrlField | kApiKeyField | kAlbumField;
     if (position_ != length_ || fields != required || output.version != 1 ||
         !validBaseUrl(output.baseUrl) || !validApiKey(output.apiKey) ||
-        std::strcmp(output.album, kAlbum) != 0) {
+        !output.album[0] || (!output.albumId[0] && std::strcmp(output.album, kAlbum) != 0)) {
       return false;
     }
     output.valid = true;

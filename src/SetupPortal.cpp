@@ -13,6 +13,7 @@
 #include "TimeService.h"
 #include "PortalWifi.h"
 #include "PortalPage.h"
+#include "PortalServices.h"
 
 namespace {
 using setupportal::Step;
@@ -46,12 +47,14 @@ background:#191615;border:1px solid #816357;color:inherit;font:inherit;border-ra
 button{margin:6px 0}button:disabled{opacity:.5}#networks button,#cancel{background:#473632;color:inherit}
 #networks,#networks div{display:block;overflow-wrap:anywhere}#networks button{padding:7px;width:auto;margin-right:8px}
 fieldset{border:0;margin:0;padding:0}output{color:#ffa48c;display:block;margin:10px 0}
+summary{cursor:pointer;font-size:18px;font-weight:bold}details[open] summary{margin-bottom:14px}
+section{overflow-wrap:anywhere}button.secondary{color:inherit;background:#473632}
 </style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
 <p>Začasna povezava z uro. Sejo lahko zapreš tukaj ali na uri.</p>
 <section><h2>Stanje naprave</h2><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
     "</b></div><div>Fotografije na uri<b>";
 constexpr char footer[] = R"HTML(</b></div></section>
-<section><h2>Wi-Fi <span id="total"></span></h2><p id="connection">Povezujem se z uro …</p>
+<section><details open><summary>Wi-Fi <span id="total"></span></summary><p id="connection">Povezujem se z uro …</p>
 <p>Preizkus preveri le povezavo in naslov IP. Internet ni potreben. NTFY, Immich in posodobitve med sejo mirujejo.</p>
 <div id="networks"></div><button id="add" disabled>Dodaj Wi-Fi omrežje</button>
 <form id="edit" hidden autocomplete="off" method="post"><fieldset>
@@ -63,9 +66,21 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <input id="visible" type="checkbox"> Pokaži geslo</label>
 <button>Preizkusi in shrani</button><button type="button" id="cancel">Zavrzi spremembe</button>
 </fieldset></form><output id="result" aria-live="polite"></output>
-<p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></section>
+<p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></details></section>
+<section><details><summary>Fotografije · Immich</summary>
+<p id="photoState"></p>
+<label>Strežnik HTTPS<input id="photoUrl" type="url" maxlength="127"></label>
+<label>Ključ API<input id="photoKey" type="password" maxlength="255" autocomplete="new-password" placeholder="Prazno: obdrži obstoječi ključ"></label>
+<button id="albums" class="secondary">Pridobi albume</button>
+<select id="choices" aria-label="Album" hidden></select>
+<button id="prev" class="secondary" hidden>Prejšnji albumi</button>
+<button id="next" class="secondary" hidden>Naslednji albumi</button>
+<label>ID albuma (tudi za ročni vnos)<input id="album" maxlength="36" autocapitalize="off"></label>
+<p>Izberi album z 2–128 fotografijami. Shranjevanje ne zamenja fotografij na uri. Sinhronizacija se nadaljuje po koncu seje.</p>
+<button id="probe" class="secondary">Preizkusi dostop</button>
+<button id="photos">Preveri in shrani album</button></details></section>
+<output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button>
 <script src="/app.js" defer></script>
-<section><h2>V pripravi</h2><span>Immich · NTFY · Obletnica · Posodobitve</span></section>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
                             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -176,10 +191,11 @@ bool bindAp(int& fd, int type, uint16_t port) {
 
 struct SetupPortal::Server {
   PortalWifi wifi;
+  PortalServices services;
   int listener = -1, dns = -1, client = -1;
   uint32_t accepted = 0;
   size_t used = 0, offset = 0;
-  char request[2049 + setupportal::kBodyLimit]{}, count[8]{};
+  char request[2049 + setupportal::kSettingsLimit]{}, count[8]{};
   const char* chunks[5]{};
   unsigned chunk = 0;
   bool closing = false;
@@ -225,7 +241,10 @@ struct SetupPortal::Server {
   }
   // At most one DNS datagram and one nonblocking HTTP operation per turn.
   bool serve(uint32_t now, TimeService& clock) {
-    if (!closing) wifi.tick(clock, now);
+    if (!closing) {
+      wifi.tick(clock, now);
+      services.tick(wifi, clock, now);
+    }
     discovery();
     if (client < 0) {
       if (closing) return false;
@@ -262,7 +281,8 @@ struct SetupPortal::Server {
       if (!boundary && used < 2048) return true;
       const auto route = setupportal::route(request, wifi.token);
       if (route == Route::More) return true;
-      if (route == Route::Edit) wifi.submit(clock, boundary + 4);
+      if (route == Route::Edit && !services.busy()) wifi.submit(clock, boundary + 4);
+      if (route == Route::Configure && !wifi.testing()) services.submit(wifi, boundary + 4);
       mbedtls_platform_zeroize(request, sizeof(request));
       closing = route == Route::Close;
       chunks[0] = route == Route::Redirect ? redirect : route == Route::Reject ? reject : headers;
@@ -273,6 +293,9 @@ struct SetupPortal::Server {
         wifi.describe(clock);
         chunks[0] = jsonHeaders;
         chunks[1] = wifi.json;
+      } else if (route == Route::Settings || route == Route::Configure) {
+        chunks[0] = jsonHeaders;
+        chunks[1] = services.describe(wifi);
       } else if (route == Route::Script) {
         chunks[0] = jsHeaders;
         chunks[1] = portalScript;
@@ -350,7 +373,7 @@ void SetupPortal::stop() {
       WiFi.disconnect(false, true);
     } else if (!WiFi.mode(WIFI_OFF)) esp_wifi_stop();
     stoppedAt_ = millis();
-    networkLease().release(NetworkOwner::Setup);
+    if (PortalServices::drained()) networkLease().release(NetworkOwner::Setup);
     resume_ = true;
   }
   Serial.printf("[SETUP] closed elapsed_ms=%u\n", unsigned(millis()-session_.started));
@@ -366,7 +389,9 @@ void SetupPortal::preempt() {
 
 bool SetupPortal::update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
                          Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t) {
-  if (resume_ && !alarm && millis() - stoppedAt_ >= 500) {
+  if (resume_ && !alarm && millis() - stoppedAt_ >= 500 && PortalServices::drained()) {
+    if (networkLease().owner() == NetworkOwner::Setup)
+      networkLease().release(NetworkOwner::Setup);
     if (WiFi.getMode() != WIFI_OFF) WiFi.mode(WIFI_OFF);
     clock.resumeStation();
     resume_ = false;

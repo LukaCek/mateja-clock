@@ -4,7 +4,7 @@
 constexpr char portalScript[] = R"JS(
 const el=id=>document.getElementById(id);
 const form=el('edit'), pass=el('password'), mode=el('mode'), result=el('result');
-let token='', busy=false, timer;
+let token='', busy=false, timer, serviceBusy=false, initialized=false, page=0;
 const messages=['','Preveri ime in geslo (8–63 znakov ali 64 šestnajstiških števk).',
  'To omrežje že obstaja. Izberi Uredi.','Seznam je poln. Najprej odstrani omrežje.',
  'Preizkušam povezavo …','Povezava ni uspela. Preveri omrežje in geslo. Nastavitve niso spremenjene.',
@@ -16,7 +16,7 @@ function passwordMode(){
   if(!replace) pass.value='';
 }
 function edit(item){
-  if(busy)return;
+  if(busy||serviceBusy)return;
   form.reset();
   el('ssid').readOnly=!!item;
   el('ssid').value=item?item[0]:'';
@@ -46,7 +46,7 @@ function draw(data){
       b.textContent=label;
       b.disabled=busy;
       b.onclick=()=>{
-        if(busy)return;
+        if(busy||serviceBusy)return;
         if(label==='Uredi')edit([ssid,hidden]);
         else if(confirm('Odstranim omrežje »'+ssid+'«?'))send({op:'delete',ssid,confirm:'yes'});
       };
@@ -74,6 +74,7 @@ async function send(values){
     const r=await fetch('/wifi',opts);
     if(!r.ok)throw Error();
     draw(await r.json());
+    if(!busy&&!initialized)settings();
   }catch{
     result.textContent='Preveri povezavo z uro in osveži stran. Seja je morda zaključena.';
   }
@@ -84,8 +85,56 @@ el('visible').onchange=e=>pass.type=e.target.checked?'text':'password';
 mode.onchange=passwordMode;
 form.onsubmit=e=>{
   e.preventDefault();
-  if(!busy)send({op:el('ssid').readOnly?'edit':'add',ssid:el('ssid').value,
+  if(!busy&&!serviceBusy)send({op:el('ssid').readOnly?'edit':'add',ssid:el('ssid').value,
     hidden:el('hidden').checked?'1':'0',mode:mode.value,password:pass.value});
 };
+let poll,fetching=false;
+async function settings(values){
+  if(fetching||busy||(serviceBusy&&values&&values.op!=='cancel'))return;
+  clearTimeout(poll);
+  fetching=serviceBusy=true;
+  const opts={cache:'no-store'};
+  if(values){
+    el('feedback').textContent='Pošiljam …';
+    Object.assign(opts,{method:'POST',headers:{'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(values).toString()});
+  }
+  try{
+    const r=await fetch('/settings',opts);
+    if(!r.ok)throw Error();
+    const d=await r.json();
+    if(!d.token)throw Error();
+    token=d.token;
+    serviceBusy=d.busy;
+    el('feedback').textContent=d.result;
+    el('abort').hidden=!serviceBusy;
+    el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
+    if(!initialized){
+      el('photoUrl').value=d.url;
+      el('album').value=d.album;
+      initialized=true;
+    }
+    if(d.albums){
+      page=d.albums.page;
+      const box=el('choices');
+      box.replaceChildren(new Option('Izberi album',''));
+      for(const [id,name,count] of d.albums.rows)box.add(new Option(name+(count>=0?' · '+count:''),id));
+      box.hidden=false;
+      el('prev').hidden=!page;
+      el('next').hidden=!d.albums.more;
+    }
+    if(serviceBusy)poll=setTimeout(()=>settings(),1000);
+    if(!serviceBusy&&d.result==='Nastavitve so shranjene.')el('photoKey').value='';
+  }catch{
+    el('feedback').textContent='Preveri povezavo in osveži stran.';
+  }finally{fetching=false}
+}
+function photos(op,index=0){
+  settings({op,page:index,url:el('photoUrl').value.trim(),key:el('photoKey').value,album:el('album').value.trim()});
+}
+for(const id of ['albums','probe','photos'])el(id).onclick=()=>photos(id);
+el('next').onclick=()=>photos('albums',page+1);
+el('prev').onclick=()=>photos('albums',page-1);
+el('choices').onchange=e=>el('album').value=e.target.value;
+el('abort').onclick=()=>settings({op:'cancel'});
 send();
 )JS";

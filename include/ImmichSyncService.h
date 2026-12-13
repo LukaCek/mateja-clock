@@ -45,6 +45,12 @@ class ImmichSyncService {
 
   explicit ImmichSyncService(PhotoService& photos);
   void begin(bool sdMounted);
+  void reloadSettings() {
+    adoptRemoteRequested_ = adoptMode_ = false;
+    configured_ = loadConfig();
+  }
+  const char* syncError() const { return lastError_; }
+  uint32_t lastSuccessMs() const { return lastSyncMs_; }
   void update(const Conditions& conditions, bool otaExclusive);
   void requestSync();
   bool requestSync(RequestReason reason);

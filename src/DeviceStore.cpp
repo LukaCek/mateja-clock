@@ -69,6 +69,12 @@ struct Pair {
   uint32_t revision = 0;
   int newest = -1;
   bool damaged = false;
+  uint32_t published = 0;
+  bool gated() const { return group == Date || group >= Ntfy; }
+  bool publish(uint32_t value) {
+    const char marker[] = {'p', char('0' + group), 0};
+    return number(marker, value);
+  }
   explicit Pair(Group g)
       : group(g),
         key{char('0' + g), 'a', 0},
@@ -78,6 +84,8 @@ struct Pair {
   bool scan() {
     if (!opened || !buffer) return false;
     uint32_t accepted = 0;
+    const char marker[] = {'p', char('0' + group), 0};
+    if (gated() && !readNumber(marker, published)) return false;
     if (group == Wifi && !readNumber("wrev", accepted)) return false;
     uint32_t bestCrc = 0;
     for (int i = 0; i < 2; ++i) {
@@ -96,6 +104,9 @@ struct Pair {
       // Existing single-SSID JSON predates the Wi-Fi publication key.
       if (group == Wifi && *payload() == 'W' && header().revision > accepted)
         continue;
+      // Absent marker: pre-portal records. Otherwise zero-based revision
+      // plus one also represents a previously unconfigured service.
+      if (gated() && published && header().revision >= published) continue;
       if (header().revision > revision) {
         newest = i;
         revision = header().revision;
@@ -125,7 +136,8 @@ struct Pair {
       return false;
     const uint32_t started = micros();
     if (group == Alarm && fence > revision) revision = fence;
-    if (revision == UINT32_MAX) return false;
+    if (revision == UINT32_MAX || (gated() && revision >= UINT32_MAX-1)) return false;
+    if (gated() && !published && !publish(revision + 1)) return false;
     ++revision;
     if (group == Alarm && fence) {
       if (!number("fence", revision)) return false;
@@ -147,6 +159,10 @@ struct Pair {
           !valid(header(), group, bytes) || header().revision != revision ||
           header().length != n || memcmp(payload(), data, n))
         return false;
+    }
+    if (gated() && !publish(revision + 1)) {
+      publish(revision);
+      return false;
     }
     Serial.printf("[STORE] group=%u revision=%u bytes=%u write_us=%u\n",
                   unsigned(group), revision, bytes,

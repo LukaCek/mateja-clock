@@ -114,6 +114,13 @@ void testFieldAndDocumentBoundsEnforced() {
       immichconfig::Parse("{}", immichconfig::kMaxConfigBytes + 1).valid);
 }
 
+void testPortalPinsAlbumIdentity() {
+  auto c = parse(R"({"version":1,"base_url":"https://host","api_key":"test","album":"Izlet","album_id":"12345678-1234-1234-abcd-123456789012"})");
+  TEST_ASSERT_TRUE(c.valid);
+  TEST_ASSERT_EQUAL_STRING("Izlet", c.album);
+  TEST_ASSERT_FALSE(immichconfig::validAlbumId("../assets"));
+  TEST_ASSERT_FALSE(parse(R"({"version":1,"base_url":"https://host","api_key":"test","album":"Mateja CLK","album_id":"bad"})").valid);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -121,6 +128,7 @@ int main(int argc, char** argv) {
   (void)argv;
   UNITY_BEGIN();
   RUN_TEST(testValidUploaderConfig);
+  RUN_TEST(testPortalPinsAlbumIdentity);
   RUN_TEST(testOrderWhitespaceAndUnknownValuesAllowed);
   RUN_TEST(testRequiredFieldsAndExactConstantsEnforced);
   RUN_TEST(testHttpsAuthorityOnlyEnforced);

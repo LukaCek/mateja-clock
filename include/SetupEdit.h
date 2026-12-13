@@ -9,7 +9,7 @@ enum class Result { Idle, Invalid, Duplicate, Full, Testing, Failed, Storage, Sa
 // Decode in place. Reject repeated names, embedded NULs and extra fields.
 struct Form {
   struct Field { char* name; char* value; };
-  Field fields[6]{};
+  Field fields[10]{};
   size_t count = 0;
   const char* get(const char* name) const {
     for (size_t i = 0; i < count; ++i)
@@ -38,13 +38,13 @@ struct Form {
     *out = 0;
     return true;
   }
-  bool parse(char* body) {
-    if (!body || std::strlen(body) > kBodyLimit) return false;
+  bool parse(char* body, size_t limit = kBodyLimit) {
+    if (!body || std::strlen(body) > limit) return false;
     while (body) {
       char* next = std::strchr(body, '&');
       if (next) *next++ = 0;
       char* value = std::strchr(body, '=');
-      if (!value || value == body || count == 6) return false;
+      if (!value || value == body || count == 10) return false;
       *value++ = 0;
       if (get(body) || !decode(value)) return false;
       fields[count++] = {body, value};

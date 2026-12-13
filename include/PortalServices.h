@@ -1,0 +1,21 @@
+#pragma once
+#include <stdint.h>
+
+class PortalWifi;
+class TimeService;
+class ImmichSyncService;
+
+class PortalServices {
+ public:
+  static void attach(ImmichSyncService* sync);
+  static bool drained();
+  ~PortalServices();
+  void submit(PortalWifi&, char* body);
+  void tick(PortalWifi&, TimeService&, uint32_t now);
+  const char* describe(const PortalWifi&);
+  bool busy() const;
+ private:
+  const char* result_ = "";
+  char* response_ = nullptr;
+  char* albums_ = nullptr;
+};

@@ -30,6 +30,7 @@
 #include "AnniversaryLogic.h"
 #include "AnniversaryState.h"
 #include "SetupPortal.h"
+#include "PortalServices.h"
 #include "BrightnessService.h"
 #include "StorageStats.h"
 #include "DeviceStore.h"
@@ -3119,6 +3120,7 @@ void setup() {
     otaService->begin(sdMounted);
   }
   immichSync = new (std::nothrow) ImmichSyncService(photos);
+  PortalServices::attach(immichSync);
   if (immichSync == nullptr) {
     Serial.println("[PHOTO_SYNC] allocation failed; sync disabled");
   } else {
