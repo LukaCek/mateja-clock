@@ -148,6 +148,16 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <p class="note">Izberi album z 2–128 fotografijami. Shranjevanje ne zamenja fotografij na uri. Sinhronizacija se nadaljuje po koncu seje.</p>
 <button id="probe" class="secondary">Preizkusi dostop</button>
 <button id="photos">Preveri in shrani album</button></div></details></section>
+<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13M9 18a3 2 0 1 1-3-2c2 0 3 1 3 2ZM21 16a3 2 0 1 1-3-2c2 0 3 1 3 2Z"/></svg></span><span class="summary-label"><strong>Zvok budilke</strong><small>Melodije na uri in GitHub</small></span></summary><div class="content">
+<p class="status" id="toneCurrent"></p>
+<label>Melodija na uri<select id="toneLocal"></select></label>
+<button id="toneSelect" disabled>Izberi melodijo</button>
+<p class="note">Shranjene melodije delujejo brez interneta. Prvotna melodija ostane na kartici.</p>
+<button id="toneCatalog" class="secondary" disabled>Pridobi zvonjenja</button>
+<label id="toneRemoteLabel" hidden>GitHub katalog<select id="toneRemote"></select></label>
+<button id="toneDownload" hidden disabled>Prenesi in izberi</button>
+<p class="note">Prenos potrebuje povezavo ure z internetom. Na voljo je šest mest za dodatne melodije.</p>
+</div></details></section>
 <section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></svg></span><span class="summary-label"><strong>Sporočila</strong><small>Povezava z NTFY</small></span></summary><div class="content">
 <label>Strežnik HTTPS<input id="server" maxlength="127" type="url"></label>
 <p class="note">Za ohranitev obeh tem na istem strežniku pusti obe polji prazni.</p>
@@ -444,9 +454,9 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
   label(t, "Nastavitve", 160, 31, u8g2_font_helvB14_te);
   d.fillRoundRect(16, 54, 288, 54, 10, clockui::rose);
   controlLabel(t, "Nastavi prek telefona", 160, 81);
-  label(t, u8"Wi-Fi, fotografije in sporočila", 160, 144, u8g2_font_helvR12_te, clockui::muted);
-  label(t, u8"Obletnica in posodobitve", 160, 167, u8g2_font_helvR12_te, clockui::muted);
-  label(t, u8"Stanje naprave", 160, 190, u8g2_font_helvR12_te, clockui::muted);
+  clockui::button(d,16,118,288,52);
+  controlLabel(t,"Zvok budilke",160,144);
+  label(t, u8"Melodije, Wi-Fi in posodobitve",160,194,u8g2_font_6x12_te,clockui::muted);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
 }
 

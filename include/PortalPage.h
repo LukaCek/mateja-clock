@@ -145,6 +145,19 @@ async function settings(values){
       ' Pritisni Zapri sejo spodaj.': '';
     if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
       el('repo').value=savedRepo;
+    el('toneCurrent').textContent='Izbrano: '+(d.toneName||'Prvotna melodija');
+    const local=el('toneLocal'),remote=el('toneRemote'),oldLocal=local.value,oldRemote=remote.value;
+    local.replaceChildren(new Option('Prvotna melodija','default'));
+    for(const [hash,name] of d.toneLocal||[])local.add(new Option(name,hash));
+    local.value=Array.from(local.options).some(o=>o.value===oldLocal)&&operation!=='toneSelect'&&operation!=='toneDownload'
+      ?oldLocal:(d.toneCurrent||'default');
+    remote.replaceChildren();
+    for(const [hash,name,cached] of d.toneRemote||[])remote.add(new Option(name+(cached?' · na uri':''),hash));
+    if(Array.from(remote.options).some(o=>o.value===oldRemote))remote.value=oldRemote;
+    el('toneRemoteLabel').hidden=el('toneDownload').hidden=!remote.options.length;
+    el('toneSelect').disabled=serviceBusy||!d.toneSd;
+    el('toneCatalog').disabled=serviceBusy||!d.toneSd;
+    el('toneDownload').disabled=serviceBusy||!d.toneSd||!remote.options.length;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     const metrics=el('metrics');
     metrics.replaceChildren();
@@ -211,6 +224,13 @@ el('prev').onclick=()=>photos('albums',page-1);
 el('choices').onchange=e=>el('album').value=e.target.value;
 el('abort').onclick=()=>settings({op:'cancel'});
 el('refresh').onclick=()=>{if(!busy&&!serviceBusy)send()};
+el('toneCatalog').onclick=()=>settings({op:'toneCatalog'});
+el('toneSelect').onclick=()=>settings({op:'toneSelect',hash:el('toneLocal').value});
+el('toneDownload').onclick=()=>{
+  const list=el('toneRemote');
+  if(list.value&&confirm('Prenesem in izberem melodijo '+list.options[list.selectedIndex].textContent+'?'))
+    settings({op:'toneDownload',hash:list.value});
+};
 el('saveRepo').onclick=()=>{
   const repo=el('repo').value.trim();
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))

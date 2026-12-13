@@ -13,6 +13,9 @@
 #include <ArduinoJson.h>
 #include <atomic>
 #include <memory>
+#include "RingtoneStore.h"
+#include "OwnedHttpClient.h"
+#include <mbedtls/sha256.h>
 
 namespace {
 extern const uint8_t roots[] asm("_binary_certs_x509_crt_bundle_bin_start");
@@ -49,6 +52,10 @@ struct Job {
   immichconfig::Config photos;
   std::unique_ptr<ntfyconfig::Config> ntfy;
   char albums[pageBytes]{};
+  enum class ToneOp { None, Catalog, Download } toneOp = ToneOp::None;
+  ringtone::Catalog tones;
+  ringtone::Entry tone;
+  unsigned slot = 0;
   bool interrupted() const { return cancel || millis() - networkStart >= 25000; }
   ~Job() {
     if (ntfy) mbedtls_platform_zeroize(ntfy.get(), sizeof(*ntfy));
@@ -130,7 +137,108 @@ bool readAlbums(Job& job, Body& body) {
   return false;
 }
 
+// Fixed HTTPS origin, certificate validation, no user-controlled URL or redirect.
+// HTTP/1.0 avoids chunked framing on the raw byte stream.
+bool toneRead(Job& job, WiFiClient& stream,uint8_t* dst,size_t count) {
+  size_t got=0;
+  uint32_t idle=millis();
+  while(got<count && !job.interrupted()) {
+    int n=stream.available();
+    if(n>0) {
+      size_t want=count-got;
+      if(size_t(n)<want) want=n;
+      int r=stream.read(dst+got,want);
+      if(r<=0) return false;
+      got+=r;idle=millis();
+    } else {
+      if(!stream.connected() || millis()-idle>=3000) return false;
+      delay(2);
+    }
+  }
+  return got==count && !job.interrupted();
+}
+bool parseTones(Job& job,const char* data,size_t n) {
+  DynamicJsonDocument doc(5120);
+  if(deserializeJson(doc,data,n) || doc["version"]!=1 || !doc["tones"].is<JsonArray>()) return false;
+  JsonArray rows=doc["tones"].as<JsonArray>();
+  if(!rows.size() || rows.size()>ringtone::kSlots) return false;
+  unsigned i=0;
+  for(JsonVariant row:rows) {
+    ringtone::Entry entry;
+    if(!row["size"].is<uint32_t>() || !copyField(entry.hash,row["sha256"].as<const char*>()) ||
+        !copyField(entry.name,row["name"].as<const char*>())) return false;
+    entry.size=row["size"].as<uint32_t>();
+    if(!entry.valid() || job.tones.find(entry.hash)>=0) return false;
+    job.tones.slots[i++]=entry;
+  }
+  return true;
+}
+bool downloadTone(Job& job,WiFiClient& input) {
+  constexpr size_t chunk=2048;
+  std::unique_ptr<uint8_t[]> buffer(new(std::nothrow) uint8_t[chunk]);
+  if(!buffer || job.interrupted() || !ringtone::prepare(job.slot)) return false;
+  // Stream to an unpublished slot. The original and all installed tones are
+  // untouched; cancel/timeout cannot publish or select an incomplete file.
+  for(uint32_t pos=0;pos<job.tone.size;) {
+    size_t n=job.tone.size-pos; if(n>chunk)n=chunk;
+    if(!toneRead(job,input,buffer.get(),n) ||
+       (pos==0 && !ringtone::canonicalWav(buffer.get(),n,job.tone.size)) ||
+       job.interrupted() || !ringtone::append(job.slot,pos,buffer.get(),n)) return false;
+    pos+=n;delay(1);
+  }
+  // Hash the actual SD readback, not just the network bytes.
+  mbedtls_sha256_context sha;
+  mbedtls_sha256_init(&sha);
+  bool ok=mbedtls_sha256_starts_ret(&sha,0)==0;
+  for(uint32_t pos=0;ok && pos<job.tone.size;) {
+    size_t n=job.tone.size-pos;if(n>chunk)n=chunk;
+    ok=!job.interrupted() && ringtone::readStage(job.slot,pos,buffer.get(),n) &&
+        mbedtls_sha256_update_ret(&sha,buffer.get(),n)==0;
+    pos+=n;delay(1);
+  }
+  unsigned char digest[32]{};
+  ok=ok && mbedtls_sha256_finish_ret(&sha,digest)==0;
+  mbedtls_sha256_free(&sha);
+  char hex[65]{};
+  for(unsigned i=0;i<32;++i)snprintf(hex+i*2,3,"%02x",digest[i]);
+  return ok && !strcmp(hex,job.tone.hash) && !job.interrupted() &&
+      ringtone::finish(job.slot,job.tone.size);
+}
+bool validateTone(Job& job) {
+  OwnedSecureClient tls;
+  tls.setCACertBundle(roots);
+  tls.setHandshakeTimeout(8);
+  OwnedHttpClient http;
+  http.useHTTP10(true);
+  http.setConnectTimeout(5000);
+  http.setTimeout(3000);
+  char url[256]{};
+  if(job.toneOp==Job::ToneOp::Catalog) strcpy(url,ringtone::kCatalogUrl);
+  else {
+    if(!job.tone.valid())return false;
+    int n=snprintf(url,sizeof(url),"%s%s.wav",ringtone::kAssetRoot,job.tone.hash);
+    if(n<=0 || size_t(n)>=sizeof(url))return false;
+  }
+  if(job.interrupted() || !http.begin(tls,url)) return false;
+  bool ok=false;
+  if(http.GET()==200 && !job.interrupted()) {
+    const int size=http.getSize();
+    auto* stream=http.getStreamPtr();
+    if(stream && job.toneOp==Job::ToneOp::Catalog && size>0 && size<=2048) {
+      std::unique_ptr<char[]> data(new(std::nothrow) char[size+1]);
+      if(data && toneRead(job,*stream,reinterpret_cast<uint8_t*>(data.get()),size)) {
+        data[size]=0;ok=parseTones(job,data.get(),size);
+      }
+    } else if(stream && job.toneOp==Job::ToneOp::Download && size==int(job.tone.size)) {
+      ok=downloadTone(job,*stream);
+    }
+  }
+  http.end();
+  return ok;
+}
+
 bool validate(Job& job) {
+  if(job.toneOp!=Job::ToneOp::None) return validateTone(job);
   OwnedSecureClient tls;
   if (job.ntfy) tls.setCACert(*job.ntfy->caCert ? job.ntfy->caCert : kMATEJA_NTFY_CA_CERT);
   else if (!job.photos.publicRoots) tls.setCACert(kMATEJA_NTFY_CA_CERT);
@@ -396,6 +504,36 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
   }
   std::unique_ptr<Job> job(new (std::nothrow) Job);
   if (!job) return;
+  if (!strcmp(op,"toneSelect")) {
+    const char* hash=form.get("hash");
+    if(form.count!=2 || !hash) return;
+    result_=ringtone::select(!strcmp(hash,"default")?"":hash)?saved:storageError;
+    return;
+  }
+  if (!strcmp(op,"toneCatalog") || !strcmp(op,"toneDownload")) {
+    if(!ringtone::available()) { result_="Kartica SD ni na voljo."; return; }
+    if(!strcmp(op,"toneCatalog")) {
+      if(form.count!=1)return;
+      job->toneOp=Job::ToneOp::Catalog;
+    } else {
+      const char* hash=form.get("hash");
+      if(form.count!=2 || !ringtone::validHash(hash)) return;
+      const int i=remoteTones_.find(hash);
+      if(i<0) { result_="Najprej pridobi katalog.";return; }
+      if(ringtone::local().find(hash)>=0) {
+        result_=ringtone::select(hash)?saved:storageError;return;
+      }
+      const int slot=ringtone::local().freeSlot();
+      if(slot<0) { result_="Na uri je že šest dodatnih melodij.";return; }
+      job->toneOp=Job::ToneOp::Download;
+      job->tone=remoteTones_.slots[i];
+      job->slot=unsigned(slot);
+    }
+    result_="Povezujem se z GitHubom …";
+    wifi.resetAttempts();
+    pending=job.release();
+    return;
+  }
   if (!strcmp(op,"ntfy") || !strcmp(op,"ntfyTest")) {
     job->save = !strcmp(op,"ntfy");
     if (!prepareNotifications(*job,form)) return;
@@ -464,7 +602,13 @@ void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
       result_ = "Premalo pomnilnika.";
     }
   } else if (!job.success) result_ = failed;
-  else if (job.ntfy) {
+  else if(job.toneOp==Job::ToneOp::Catalog) {
+    remoteTones_=job.tones;
+    result_="Katalog je pripravljen.";
+  } else if(job.toneOp==Job::ToneOp::Download) {
+    result_=ringtone::publish(job.slot,job.tone) && ringtone::select(job.tone.hash)
+        ? "Melodija je prenesena in izbrana." : storageError;
+  } else if (job.ntfy) {
     result_ = !job.save ? "Dostop do prejete pošte je potrjen." :
               saveNotifications(*job.ntfy) ? saved : storageError;
   } else if (job.list) {
@@ -488,6 +632,18 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["token"] = wifi.token;
   doc["busy"] = busy();
   doc["result"] = result_;
+  doc["toneCurrent"] = ringtone::selectedHash();
+  doc["toneName"] = ringtone::selectedName();
+  doc["toneSd"] = ringtone::available();
+  JsonArray local=doc.createNestedArray("toneLocal");
+  JsonArray remote=doc.createNestedArray("toneRemote");
+  for(const auto& entry:ringtone::local().slots) if(entry.valid()) {
+    JsonArray row=local.createNestedArray();row.add(entry.hash);row.add(entry.name);
+  }
+  for(const auto& entry:remoteTones_.slots) if(entry.valid()) {
+    JsonArray row=remote.createNestedArray();row.add(entry.hash);row.add(entry.name);
+    row.add(ringtone::local().find(entry.hash)>=0);
+  }
   doc["url"] = photos.baseUrl;
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;

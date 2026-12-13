@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "PortalOtaPolicy.h"
+#include "RingtoneCatalog.h"
 
 class PortalWifi;
 class TimeService;
@@ -32,4 +33,5 @@ class PortalServices {
   const char* result_ = "";
   char* response_ = nullptr;
   char* albums_ = nullptr;
+  ringtone::Catalog remoteTones_;
 };

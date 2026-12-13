@@ -30,6 +30,7 @@
 #include "AnniversaryLogic.h"
 #include "AnniversaryState.h"
 #include "SetupPortal.h"
+#include "RingtoneStore.h"
 #include "PortalServices.h"
 #include "BrightnessService.h"
 #include "StorageStats.h"
@@ -137,6 +138,7 @@ enum class ScreenMode : uint8_t {
   AnniversaryOpening,
   Settings,
   PhoneSetup,
+  Ringtones,
 };
 ScreenMode screenMode = ScreenMode::Home;
 
@@ -942,6 +944,55 @@ void showMessageDetail(std::size_t index) {
                 static_cast<unsigned>(index), ESP.getFreeHeap());
 }
 
+unsigned ringtonePage=0;
+void drawRingtones(bool error=false) {
+  display.fillScreen(clockui::background);
+  clockui::button(display,8,7,34,30);
+  clockui::arrow(display,25,22,false);
+  clockui::font(unicodeText,u8g2_font_helvB14_te);
+  clockui::center(unicodeText,160,29,"Zvok budilke");
+  const auto& catalog=ringtone::local();
+  int entries[ringtone::kSlots+1];unsigned count=1;entries[0]=-1;
+  for(unsigned i=0;i<ringtone::kSlots;++i) if(catalog.slots[i].valid()) entries[count++]=i;
+  if(ringtonePage*4>=count)ringtonePage=0;
+  for(unsigned row=0;row<4 && ringtonePage*4+row<count;++row) {
+    int slot=entries[ringtonePage*4+row],y=44+row*36;
+    const char* hash=slot<0?"":catalog.slots[slot].hash;
+    const char* name=slot<0?"Prvotna melodija":catalog.slots[slot].name;
+    bool chosen=!strcmp(hash,ringtone::selectedHash());
+    clockui::button(display,10,y,300,32,chosen?clockui::raised:clockui::panel);
+    display.drawCircle(25,y+16,6,chosen?clockui::rose:clockui::muted);
+    if(chosen)display.fillCircle(25,y+16,3,clockui::rose);
+    clockui::font(unicodeText,u8g2_font_6x12_te);
+    // Remote labels are bounded to 40 bytes. Fit on one row using the
+    // ASCII-safe fallback when a wide glyph string exceeds available width.
+    if(unicodeText.getUTF8Width(name)>260)name="Dodatna melodija";
+    unicodeText.drawUTF8(40,y+21,name);
+  }
+  clockui::font(unicodeText,u8g2_font_6x12_te,error?clockui::rose:clockui::muted);
+  clockui::center(unicodeText,160,198,error?"Shranjevanje ni uspelo":"Dotik shrani izbrani zvok");
+  if(ringtonePage>0){clockui::button(display,10,205,64,30);clockui::arrow(display,42,220,false);}
+  if((ringtonePage+1)*4<count){clockui::button(display,246,205,64,30);clockui::arrow(display,278,220,true);}
+}
+void tapRingtones(int x,int y) {
+  if(x<48 && y<42) {
+    screenMode=ScreenMode::Settings;
+    setupPortal.menu(display,unicodeText,false);return;
+  }
+  const auto& catalog=ringtone::local();
+  int entries[ringtone::kSlots+1];unsigned count=1;entries[0]=-1;
+  for(unsigned i=0;i<ringtone::kSlots;++i)if(catalog.slots[i].valid())entries[count++]=i;
+  if(y>=205) {
+    if(x<74 && ringtonePage>0)--ringtonePage;
+    else if(x>=246 && (ringtonePage+1)*4<count)++ringtonePage;
+    drawRingtones();return;
+  }
+  if(x<10 || x>=310 || y<44 || y>=188 || (y-44)%36>=32)return;
+  unsigned index=ringtonePage*4+(y-44)/36;
+  if(index>=count)return;
+  int slot=entries[index];
+  drawRingtones(!ringtone::select(slot<0?"":catalog.slots[slot].hash));
+}
 bool requestSetup(bool restart = false) {
   const bool ota = otaService && (otaService->needsNetworkExclusivity() ||
                                   otaService->rebootPending());
@@ -983,6 +1034,10 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     if (x >= 175 && y >= 184) setupPortal.cancel();
     return;
   }
+  if (screenMode == ScreenMode::Ringtones) {
+    tapRingtones(x,y);
+    return;
+  }
   if (screenMode == ScreenMode::Settings) {
     if (x < 48 && y < 48) {
       screenMode = ScreenMode::AlarmSettings;
@@ -990,6 +1045,8 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       alarmSettings.draw();
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
       if (!requestSetup()) setupPortal.menu(display, unicodeText, true);
+    } else if(x>=16 && x<304 && y>=118 && y<170) {
+      screenMode=ScreenMode::Ringtones;ringtonePage=0;drawRingtones();
     }
     return;
   }
@@ -3104,6 +3161,7 @@ void setup() {
   sdIsMounted = photoStartResult != PhotoService::StartResult::kSdUnavailable;
   const bool sdMounted = sdIsMounted;
   PortalServices::device(rtcLink, sdMounted);
+  ringtone::begin(sdMounted);
   alarmAudio.setMediaAvailable(sdMounted);
   if (sdMounted) alarmService.begin(true);
   storage::migrateServices(sdMounted);
