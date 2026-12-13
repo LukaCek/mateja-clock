@@ -13,7 +13,7 @@ uint32_t nowUs=0;
 int installs=0, uninstalls=0, pinChanges=0, dacChanges=0, writes=0;
 bool installOk=true, dacEnableOk=true, writeOk=true;
 size_t acceptedBytes=512;
-uint16_t lastWord=0;
+uint16_t firstWord=0, lastWord=0;
 i2s_config_t lastConfig;
 int checks=0;
 #define check(v) do { if (!(v)) { std::fprintf(stderr,"FAIL %d: %s\n",__LINE__,#v); std::abort(); } ++checks; } while (0)
@@ -43,7 +43,10 @@ esp_err_t i2s_stop(i2s_port_t) { return ESP_OK; }
 esp_err_t i2s_driver_uninstall(i2s_port_t) { ++uninstalls; return ESP_OK; }
 esp_err_t i2s_write(i2s_port_t,const void* bytes,size_t n,size_t* written,unsigned ticks) {
   check(ticks==0); ++writes; *written=acceptedBytes<n ? acceptedBytes : n;
-  if (*written>=2) lastWord=static_cast<const uint16_t*>(bytes)[*written/2-1];
+  if (*written>=2) {
+    firstWord=static_cast<const uint16_t*>(bytes)[0];
+    lastWord=static_cast<const uint16_t*>(bytes)[*written/2-1];
+  }
   return writeOk ? ESP_OK : -1;
 }
 int main() {
@@ -86,6 +89,27 @@ int main() {
     'R','I','F','F',40,0,0,0,'W','A','V','E',
     'f','m','t',' ',16,0,0,0,1,0,1,0,0x22,0x56,0,0,0x44,0xac,0,0,2,0,16,0,
     'd','a','t','a',4,0,0,0,0,0,0xff,0x7f};
+  // Three frames straddle a FIFO word on alternate loops. Accept one
+  // halfword at a time, including a stalled retry at the seam.
+  const uint8_t odd[]={
+    'R','I','F','F',42,0,0,0,'W','A','V','E',
+    'f','m','t',' ',16,0,0,0,1,0,1,0,0x22,0x56,0,0,0x44,0xac,0,0,2,0,16,0,
+    'd','a','t','a',6,0,0,0,0,1,0,2,0,3};
+  fakeFileData=odd; fakeFileSize=sizeof(odd);
+  reset();
+  {
+    tinywav::SdReader reader;
+    tinywav::BuiltInDacSink sink;
+    tinywav::Player player;
+    check(reader.open("/clock/audio/alarm.wav"));
+    check(player.start(reader,sink,100));
+    const uint16_t dma[]={0x8200,0x8100,0x8100,0x8300,0x8300,0x8200};
+    for (unsigned i=0;i<12;++i) {
+      acceptedBytes=0; check(player.pump());
+      acceptedBytes=2; check(player.pump()); check(lastWord==dma[i%6]);
+    }
+    player.stop();
+  }
   fakeFileData=wav; fakeFileSize=sizeof(wav);
   reset();
   {
@@ -94,13 +118,17 @@ int main() {
     for (unsigned i=0;i<20;++i) {
       check(backend.connecttoFS(SD,"/clock/audio/alarm.wav"));
       check(backend.isRunning()); check(backend.getFilePos()==24);
-      check(lastWord==tinywav::Player::toDacSampleRatio(32767,64,441));
+      // Alternating zero/full scale settles to DC after treble filtering.
+      check(firstWord==tinywav::Player::toDacSampleRatio(16383,64,441));
+      check(lastWord==firstWord);
       backend.loop(); backend.stopSong(); backend.stopSong();
       check(!backend.isRunning());
     }
     check(installs==20); check(uninstalls==20);
     check(backend.connecttoFS(SD,"/clock/audio/alarm.wav"));
-    backend.setVolume(0); backend.loop(); check(lastWord==0x8000);
+    backend.setVolume(0);
+    for (unsigned i=0;i<11;++i) backend.loop(); // 132 frames
+    check(firstWord==0x8000);
     acceptedBytes=0;
     nowUs=249000; backend.loop(); check(backend.isRunning());
     nowUs=250000; backend.loop(); check(!backend.isRunning());

@@ -152,8 +152,9 @@ void boundedWritesAndFailures() {
   s.stalled=false; p.setVolume(0);
   for (int i=0;i<4;i++) check(p.pump());
   check(s.received[4]==0x8000); check(s.received[5]==0xbf00);
-  for (int i=0;i<4;i++) check(p.pump());
-  check(s.received[8]==0x8000); check(s.received[9]==0x8000);
+  for (int i=0;i<132;i++) check(p.pump());
+  check(s.received[9]>0x8000); // queued block finished before the fade
+  for (int i=136;i<140;i++) check(s.received[i]==0x8000);
   s.writeFault=true; check(!p.pump()); check(p.error()==Error::SinkWrite);
   check(!p.playing()); check(!p.pump());
   FakeSink bad; bad.startOk=false;
@@ -163,6 +164,45 @@ void boundedWritesAndFailures() {
   check(p.error()==Error::SinkWrite);
   MemoryReader empty(std::vector<uint8_t>{});
   check(!p.start(empty,s2,30)); check(p.error()==Error::InvalidRiff);
+}
+void alarmResponse() {
+  auto wav=goodWav();
+  // An impulse at the end of the chunk must decay into the next loop.
+  for (unsigned i=44;i<wav.size();++i) wav[i]=0;
+  wav.back()=0x40;
+  MemoryReader reader(wav); FakeSink sink; Player player(Player::Response::Alarm);
+  check(player.start(reader,sink,100));
+  check(player.pump()); check(player.pump());
+  const uint16_t expected[]={0x8000,0x8000,0x8000,0x8400,
+                             0x9000,0x9800,0x9000,0x8800};
+  for (unsigned i=0;i<8;i++) check(sink.received[i]==expected[i]);
+  // A new playback must not inherit history from the interrupted one.
+  check(player.start(reader,sink,100)); check(player.pump());
+  check(sink.received[8]==0x8000);
+}
+void gainRamp() {
+  auto wav=goodWav();
+  for (unsigned i=44;i<wav.size();i+=2) {
+    wav[i]=0; wav[i+1]=0x60; // constant positive signal
+  }
+  MemoryReader reader(wav); FakeSink sink; Player player;
+  check(player.start(reader,sink,100)); check(player.pump());
+  check(sink.received.back()==0xe000);
+  player.setVolume(0);
+  for (int i=0;i<32;++i) {
+    player.setVolume(0); // repeated input must not restart the fade
+    check(player.pump());
+  }
+  for (size_t i=4;i<sink.received.size();++i) {
+    const int delta=sink.received[i-1]-sink.received[i];
+    check(delta>=0 && delta<=256);
+  }
+  check(sink.received.back()==0x8000);
+  player.setVolume(100);
+  check(player.pump()); check(sink.received.back()>0x8000);
+  player.stop(); check(!player.playing()); check(sink.ends==1);
+  check(player.start(reader,sink,0)); check(player.pump());
+  check(sink.received.back()==0x8000);
 }
 void ioAndLargeData() {
   std::vector<uint8_t> v{'R','I','F','F',0,0,0,0,'W','A','V','E'};
@@ -212,7 +252,7 @@ void preservedGainAndRepeatedLifecycle() {
 }
 int main(int argc, char** argv) {
   inspectValid(); inspectInvalid(); samplesAndLoop();
-  boundedWritesAndFailures(); ioAndLargeData();
+  boundedWritesAndFailures(); alarmResponse(); gainRamp(); ioAndLargeData();
   preservedGainAndRepeatedLifecycle();
   if (argc==2) {
     std::ifstream asset(argv[1],std::ios::binary);

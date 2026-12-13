@@ -7,6 +7,7 @@ namespace {
 constexpr uint32_t kExpectedRate = 22050;
 constexpr uint32_t kHeaderBytes = 12;
 constexpr uint32_t kMaxChunks = 256;
+constexpr uint16_t kRampFrames = 128;  // 5.8 ms at 22.05 kHz
 
 uint16_t le16(const uint8_t* p) {
   return static_cast<uint16_t>(p[0]) |
@@ -158,6 +159,34 @@ void Player::setGain(uint16_t numerator, uint16_t denominator) {
   gainDenominator_ = denominator ? denominator : 1;
   gainNumerator_ = !denominator ? 0 :
       numerator > denominator ? denominator : numerator;
+  const int32_t target = (uint32_t(gainNumerator_) << 16) / gainDenominator_;
+  if (!rendered_) {
+    gainQ16_ = target;
+    rampLeft_ = 0;
+  } else if (target != targetQ16_) {
+    rampLeft_ = kRampFrames;
+  }
+  targetQ16_ = target;
+}
+
+uint16_t Player::render(int16_t sample) {
+  if (response_ == Response::Alarm) {
+    // Unity-DC binomial low-pass before quantization. Tame the measured
+    // treble peaks without changing the level curve or delaying controls.
+    const int32_t sum = sample + 4 * history_[0] + 6 * history_[1] +
+                        4 * history_[2] + history_[3];
+    history_[3] = history_[2];
+    history_[2] = history_[1];
+    history_[1] = history_[0];
+    history_[0] = sample;
+    sample = static_cast<int16_t>(sum / 16);
+  }
+  if (!rampLeft_) return toDacSampleRatio(sample, gainNumerator_, gainDenominator_);
+  // Advance only for new PCM, never on a retry of an already packed buffer.
+  gainQ16_ += (targetQ16_ - gainQ16_) / rampLeft_;
+  --rampLeft_;
+  const int32_t scaled = sample * gainQ16_ / 65536;
+  return static_cast<uint16_t>((scaled + 32768) & 0xFF00);
 }
 
 bool Player::fail(Error code) {
@@ -178,13 +207,23 @@ bool Player::loadNext() {
   if (!readExactly(*reader_, pcm_, request)) return fail(Error::Io);
   bytesRemaining_ -= static_cast<uint32_t>(request);
   pending_ = request / 2;
+  // DMA consumes pairs. The alarm has 824951 frames: pair the last sample
+  // with the next loop's first, without padding or dropping either sample.
+  static_assert(kFrames % 2 == 0, "DMA blocks must contain whole pairs");
+  if (pending_ % 2 != 0) {
+    if (!reader_->seek(header_.dataOffset) ||
+        !readExactly(*reader_, pcm_ + request, 2)) return fail(Error::Io);
+    bytesRemaining_ = header_.dataBytes - 2;
+    ++pending_;
+  }
   submitted_ = 0;
   for (size_t i = 0; i < pending_; ++i) {
-    dac_[i] = toDacSampleRatio(static_cast<int16_t>(
+    dac_[i] = render(static_cast<int16_t>(
         static_cast<uint16_t>(pcm_[2 * i]) |
-        (static_cast<uint16_t>(pcm_[2 * i + 1]) << 8)),
-        gainNumerator_, gainDenominator_);
+        (static_cast<uint16_t>(pcm_[2 * i + 1]) << 8)));
   }
+  rendered_ = true;
+  sink_->prepare(dac_, pending_);
   return true;
 }
 
@@ -203,6 +242,9 @@ void Player::stop() {
   reader_ = nullptr;
   sink_ = nullptr;
   playing_ = false;
+  rendered_ = false;
+  memset(history_, 0, sizeof(history_));
+  rampLeft_ = 0;
   bytesRemaining_ = 0;
   pending_ = 0;
   submitted_ = 0;

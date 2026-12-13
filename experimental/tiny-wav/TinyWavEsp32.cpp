@@ -81,6 +81,16 @@ bool BuiltInDacSink::begin(uint32_t sampleRate) {
   return true;
 }
 
+void BuiltInDacSink::prepare(uint16_t* packedDac, size_t frames) {
+  // Original ESP32, legacy I2S 16-bit mono: each 32-bit FIFO word plays
+  // high half first. Pack once, not again when retrying a short write.
+  for (size_t i = 1; i < frames; i += 2) {
+    const uint16_t first = packedDac[i - 1];
+    packedDac[i - 1] = packedDac[i];
+    packedDac[i] = first;
+  }
+}
+
 size_t BuiltInDacSink::write(const uint16_t* packedDac, size_t frames) {
   if (!installed_ || fault_ || !packedDac || frames > Player::kFrames) {
     fault_ = true;
