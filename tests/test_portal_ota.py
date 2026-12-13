@@ -45,7 +45,7 @@ def test_portal_ota_wiring():
     main = (ROOT / "src/main.cpp").read_text()
     ota = (ROOT / "src/OtaService.cpp").read_text()
     assert "if (server_->closeDelivered) server_->services.commitOtaOnClose();" in setup
-    assert "closeDelivered = closing;" in setup
+    assert "closeDelivered = n == 0;" in setup
     assert "ota->queuePortalRequest(otaAction_)" in services
     assert 'strcmp(repo,ota->repository())' in services
     assert "otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored())" in main

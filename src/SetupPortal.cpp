@@ -236,7 +236,7 @@ struct SetupPortal::Server {
   char request[2049 + setupportal::kSettingsLimit]{}, count[8]{};
   const char* chunks[5]{};
   unsigned chunk = 0;
-  bool closing = false, closeDelivered = false;
+  bool closing = false, awaitingClose = false, closeDelivered = false;
 
   ~Server() {
     drop(client);
@@ -299,6 +299,17 @@ struct SetupPortal::Server {
       drop(client);
       return !closing;
     }
+    if (awaitingClose) {
+      // send() only queued the response. Keep the AP alive while the
+      // browser receives our FIN. A reset, extra data or timeout discards
+      // the intent; only an orderly peer close permits the handoff.
+      char byte;
+      const int n = recv(client, &byte, 1, 0);
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+      closeDelivered = n == 0;
+      drop(client);
+      return false;
+    }
     if (!chunks[chunk]) {
       const int n = recv(client, request + used, sizeof(request)-1-used, 0);
       if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -350,8 +361,8 @@ struct SetupPortal::Server {
     else if (size_t(n) == size) {
       offset = 0;
       if (!chunks[++chunk]) {
-        closeDelivered = closing;
-        drop(client);
+        if (closing && shutdown(client, SHUT_WR) == 0) awaitingClose = true;
+        else drop(client);
       }
     } else offset += n;
     return true;

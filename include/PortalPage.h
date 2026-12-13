@@ -129,8 +129,8 @@ async function settings(values){
     el('saveRepo').disabled=!d.ota||!!d.otaStaged||serviceBusy;
     el('otaCancel').hidden=!d.otaStaged;
     el('otaIntent').textContent=d.otaStaged?
-      (d.otaStaged==='install'?'Namestitev':'Preverjanje')+
-      ' je pripravljeno. Pritisni Zapri sejo spodaj.': '';
+      (d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
+      ' Pritisni Zapri sejo spodaj.': '';
     if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
       el('repo').value=savedRepo;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;

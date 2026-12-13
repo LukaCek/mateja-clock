@@ -148,7 +148,8 @@ def test_setup_socket_lifetime(tmp_path):
           }
           // A staged OTA intent may only be handed off after the entire
           // explicit close response has been sent, not on accept or error.
-          for (bool fail : {false,true}) {
+          for (int scenario : {0,1,2}) {
+            const bool fail = scenario == 1;
             SetupPortal::Server s;
             assert(s.begin(80,-1));
             s.services.staged = true;
@@ -162,12 +163,20 @@ def test_setup_socket_lifetime(tmp_path):
             bool serving = true;
             for (int i=2;i<100 && serving;++i) serving=s.serve(i,clockService);
             failSend = false;
-            assert(!serving && s.closeDelivered==!fail);
+            assert(!s.closeDelivered && serving==!fail);
             char response[1024]{};
             const auto bytes=recv(peer,response,sizeof(response)-1,MSG_WAITALL);
             if(fail) assert(bytes==0);
             else assert(bytes>0 && strstr(response,closedOta));
+            if (scenario==2) {
+              assert(!s.serve(3000,clockService));
+              assert(!s.closeDelivered);
+            }
             close(peer);
+            if (scenario==0) {
+              assert(!s.serve(110,clockService));
+              assert(s.closeDelivered);
+            }
           }
           for (int fd : {listener, dns, accepted}) {
             assert(fd >= 0 && fcntl(fd, F_GETFD) == -1 && errno == EBADF);

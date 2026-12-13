@@ -618,11 +618,11 @@ const TimeService::Snapshot& schedulerClock() {
   return clockTime.snapshot();
 }
 
-bool tinyWavCanOverlapNtfy(NetworkOwner owner) {
+bool tinyWavCanOverlapTls(NetworkOwner owner) {
 #if defined(MATEJA_TINY_PCM_WAV)
-  // The handshake admission budget includes Tiny WAV. Once pause is requested,
-  // let the existing owner unwind in parallel if current heap also admits WAV.
-  return (owner == NetworkOwner::Ntfy ||
+  // Let a cancelling TLS owner unwind in parallel only if current heap
+  // also admits Tiny WAV. Never stop its socket from the alarm path.
+  return (owner == NetworkOwner::Ntfy || owner == NetworkOwner::Ota ||
           (owner == NetworkOwner::Setup && !setupPortal.active())) && ntfyClient.paused() &&
          tinywav::startupMemoryAvailable();
 #else
@@ -670,7 +670,7 @@ void showRinging() {
   const bool fullyQuiescent = workerQuiescent && ntfyClient.quiescent() &&
                               networkOwner == NetworkOwner::None;
   alarmAudio.startForWorkerCancellation(
-      volume, fullyQuiescent || (workerQuiescent && tinyWavCanOverlapNtfy(networkOwner)),
+      volume, fullyQuiescent || (workerQuiescent && tinyWavCanOverlapTls(networkOwner)),
       recognizedAtMs);
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   const uint32_t drawStarted = micros();
@@ -3306,6 +3306,16 @@ void loop() {
   static uint32_t lastEvaluationUs = 0;
   const uint32_t evaluationUs = micros();
   if (lastEvaluationUs) schedulerGap.record(evaluationUs - lastEvaluationUs);
+  // Isolate the actual schedule evaluation gaps during this OTA operation
+  // from setup, boot and previous operations. Include its last pump turn.
+  static GapStats otaGaps;
+  static bool measuringOta = false;
+  if (measuringOta) otaGaps.record(evaluationUs - lastEvaluationUs);
+  if (measuringOta && !otaService->needsNetworkExclusivity()) {
+    otaGaps.print("ota_scheduler");
+    otaGaps = {};
+    measuringOta = false;
+  }
   lastEvaluationUs = evaluationUs;
   if (alarmService.update(schedulerClock())) showRinging();
   if (!setupPortal.active())
@@ -3373,7 +3383,7 @@ void loop() {
   const auto audioNetworkOwner = networkLease().owner();
   if (alarmAudio.externalTakeoverPending() &&
       ((ntfyClient.quiescent() && audioNetworkOwner == NetworkOwner::None) ||
-       tinyWavCanOverlapNtfy(audioNetworkOwner)) &&
+       tinyWavCanOverlapTls(audioNetworkOwner)) &&
       (immichSync == nullptr || immichSync->processingQuiescent())) {
     if (alarmAudio.tryDeferredExternal(true)) {
       Serial.printf("[PHOTO_WORKER] alarm_to_wav_ms=%lu\n",
@@ -3445,6 +3455,7 @@ void loop() {
     otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
   const bool otaExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
+  measuringOta = otaExclusive;
   ImmichSyncService::Conditions immichConditions;
   immichConditions.browsing = browsingMemories();
   immichConditions.invitationVisible = screenMode == ScreenMode::AnniversaryInvitation &&

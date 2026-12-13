@@ -94,7 +94,9 @@ currently saved repository. Saving a repository never starts OTA.
 1. Select the action and confirm. The request is staged in the current
    setup session only; nothing is downloaded yet.
 2. Press **Zapri sejo** in the browser. Only a completed explicit browser
-   close response transfers the request into the main-loop queue.
+   close response transfers the request into the main-loop queue. The AP
+   stays up for the browser to close its side of the connection within the
+   existing three-second socket deadline. A reset or timeout discards it.
    Closing with the physical button, timeout, alarm, USB restart/stop,
    or an unsuccessful close response discards the staged request.
 3. After the AP shuts down, its TLS worker drains, and normal station
@@ -102,14 +104,19 @@ currently saved repository. Saving a repository never starts OTA.
    valid time. The existing alarm safety window is checked before
    dispatch. An alarm, expiry or reopening setup cancels the intent.
 4. The existing OTA engine performs the requested operation. No new
-   network task, credentials, partition or persistent install flag.
+   credentials, partition or persistent install flag are required.
    Open setup again after the operation finishes to see the last checked
    version or error. If a newer image boots, the installed version is
    authoritative. Installation always rechecks the latest release.
 
-The old USB commands remain available outside setup. OTA's existing
-synchronous HTTPS connection path is unchanged; hardware qualification
-must measure scheduler/alarm responsiveness during real GitHub HTTPS.
+The USB commands remain available outside setup. The CYD paused alarm
+evaluation for 13.30 seconds during a synchronous GitHub manifest check.
+A temporary task now owns DNS, TLS, redirects and response headers. On
+cancellation it can finish an in-flight call, but the main loop keeps
+evaluating alarms and discards the result. Only after handoff does the
+loop read the body, write flash or select a boot slot. Image verification
+and flash operations remain synchronous. `[UI] ota_scheduler` reports
+evaluation gaps for one operation, including the last pump turn.
 The portal does not implement Internet-based remote control; a person
 near the clock opens the local setup session and confirms the action.
 

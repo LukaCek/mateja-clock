@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
@@ -51,13 +52,16 @@ class OtaService {
 
  private:
   bool loadRepository(bool sdMounted);
-  bool checkManifest(bool installRequested);
+  void startConnection(bool firmware);
+  static void connectTask(void* context);
+  void finishConnection(const Conditions& conditions);
+  bool beginManifest();
   void pumpManifest(const Conditions& conditions);
   void processManifest();
   bool beginFirmwareDownload();
   void pumpFirmwareDownload(const Conditions& conditions);
-  bool openUrl(const char* initialUrl, std::uint32_t expectedSize,
-               bool requireLength);
+  const char* openUrl(const char* initialUrl, std::uint32_t expectedSize,
+                      bool requireLength);
   bool allowedUrl(const char* url) const;
   void finishDownload();
   void abortDownload(const char* reason, bool cancelled);
@@ -73,6 +77,12 @@ class OtaService {
   bool configured_ = false;
   bool installRequested_ = false;
   bool requestPending_ = false;
+  // Only the temporary connector touches HTTP/TLS until it publishes done.
+  // Loop owns policy, OTA state, flash, the body pump and boot selection.
+  bool connecting_ = false, firmwareConnection_ = false;
+  std::atomic<bool> connectionDone_{false}, cancelConnection_{false};
+  const char* connectionError_ = nullptr;
+  const char* cancelReason_ = nullptr;
   portalota::Deferred portalRequest_;
   char manifestJson_[2049] = {0};
   std::uint32_t manifestExpected_ = 0;
