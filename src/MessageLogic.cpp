@@ -751,6 +751,10 @@ int serializeMessageJson(const InboxMessage& message, char* output,
   position = appendBoolean(output, size, position, message.read);
   position = appendRaw(output, size, position, ",\"seen\":");
   position = appendBoolean(output, size, position, message.seenAckSent);
+  if (message.channel) {
+    position = appendRaw(output, size, position, ",\"channel\":");
+    position = appendInteger(output, size, position, message.channel);
+  }
   position = appendRaw(output, size, position, "}");
   return position;
 }
@@ -783,6 +787,8 @@ bool parseMessageJson(const char* line, InboxMessage& output) {
   std::int64_t timeValue = 0;
   bool readValue = false;
   bool seenValue = false;
+  std::int64_t channel = 0;
+  bool channelSeen = false;
   for (;;) {
     skipWhitespace(current);
     if (*current == '}') {
@@ -826,6 +832,10 @@ bool parseMessageJson(const char* line, InboxMessage& output) {
         return false;
       }
       readSeen = true;
+    } else if (keyEquals(key, keyLength, keyEscaped, "channel")) {
+      if (channelSeen || !parseInteger(current, channel) || channel < 0 ||
+          channel > UINT32_MAX) return false;
+      channelSeen = true;
     } else if (keyEquals(key, keyLength, keyEscaped, "seen")) {
       if (seenSeen || !parseBoolean(current, seenValue)) {
         return false;
@@ -874,6 +884,7 @@ bool parseMessageJson(const char* line, InboxMessage& output) {
   std::memcpy(parsed.text, textBuffer, textNormalizedLength + 1);
   parsed.read = readSeen && readValue;
   parsed.seenAckSent = seenSeen && seenValue;
+  parsed.channel = uint32_t(channel);
   output = parsed;
   return true;
 }

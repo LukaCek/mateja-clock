@@ -137,7 +137,7 @@ const MessageService::Summary& MessageService::at(std::size_t index) const {
 
 MessageService::AddResult MessageService::addIncoming(
     const messagelogic::InboxMessage& incoming) {
-  if (hasId(incoming.id)) {
+  if (hasId(incoming.id, incoming.channel)) {
     return AddResult::kDuplicate;
   }
   if (!sdMounted_) {
@@ -145,6 +145,7 @@ MessageService::AddResult MessageService::addIncoming(
   }
   char pruneId[messagelogic::kMaxIdBytes] = {0};
   bool prune = false;
+  uint32_t pruneChannel = 0;
   if (count_ >= kIndexCapacity) {
     // Drop the single oldest READ message first; never silently delete
     // unread ones. Passing the id to persist keeps file and index in sync.
@@ -164,13 +165,14 @@ MessageService::AddResult MessageService::addIncoming(
     }
     std::strncpy(pruneId, index_[oldestRead].id, sizeof(pruneId) - 1);
     prune = true;
+    pruneChannel = index_[oldestRead].channel;
   }
-  if (!persistMessages(&incoming, prune ? pruneId : nullptr)) {
+  if (!persistMessages(&incoming, prune ? pruneId : nullptr, pruneChannel)) {
     Serial.println("[MSG] store write failed; replay will retry");
     return AddResult::kStorageWriteFailed;
   }
   if (prune) {
-    removeFromIndex(pruneId);
+    removeFromIndex(pruneId, pruneChannel);
   }
   addToIndex(incoming);
   return AddResult::kAccepted;
@@ -198,7 +200,7 @@ bool MessageService::openDetail(std::size_t index, char* sender,
     if (!messagelogic::parseMessageJson(line, message)) {
       continue;
     }
-    if (std::strcmp(message.id, targetId) != 0) {
+    if (message.channel != index_[index].channel || std::strcmp(message.id, targetId) != 0) {
       continue;
     }
     reader.close();
@@ -240,7 +242,7 @@ bool MessageService::markAckSentAtIndex(std::size_t index) {
 
 int MessageService::firstPendingAckIndex() const {
   for (std::size_t index = 0; index < count_; ++index) {
-    if (index_[index].read && !index_[index].seenAckSent) {
+    if (index_[index].channel == channel_ && index_[index].read && !index_[index].seenAckSent) {
       return static_cast<int>(index);
     }
   }
@@ -251,7 +253,7 @@ void MessageService::lastProcessedId(char* out, std::size_t size) const {
   if (out == nullptr || size == 0) {
     return;
   }
-  std::strncpy(out, lastProcessedId_, size - 1);
+  std::strncpy(out, processedChannel_ == channel_ ? lastProcessedId_ : "", size - 1);
   out[size - 1] = '\0';
 }
 
@@ -266,7 +268,7 @@ bool MessageService::saveProcessedId(const char* id) {
   }
   char buffer[kProcessedBufferBytes];
   const int written = std::snprintf(
-      buffer, sizeof(buffer), "{\"version\":1,\"lastProcessedId\":\"%s\"}", id);
+      buffer, sizeof(buffer), "{\"version\":1,\"lastProcessedId\":\"%s\",\"channel\":%u}", id, unsigned(channel_));
   if (written <= 0 || static_cast<std::size_t>(written) >= sizeof(buffer)) {
     return false;
   }
@@ -295,7 +297,8 @@ bool MessageService::saveProcessedId(const char* id) {
                      kProcessedBackupPath)) {
     return false;
   }
-  std::strncpy(lastProcessedId_, id, sizeof(lastProcessedId_) - 1);
+  processedChannel_ = channel_;
+  if (lastProcessedId_ != id) std::strncpy(lastProcessedId_, id, sizeof(lastProcessedId_) - 1);
   lastProcessedId_[sizeof(lastProcessedId_) - 1] = '\0';
   return true;
 }
@@ -327,7 +330,7 @@ int MessageService::indexOfId(const char* id) const {
     return -1;
   }
   for (std::size_t index = 0; index < count_; ++index) {
-    if (std::strcmp(index_[index].id, id) == 0) {
+    if (index_[index].channel == channel_ && std::strcmp(index_[index].id, id) == 0) {
       return static_cast<int>(index);
     }
   }
@@ -375,7 +378,7 @@ bool MessageService::loadStore() {
       ++skipped;
       continue;
     }
-    if (hasId(message.id)) {
+    if (hasId(message.id, message.channel)) {
       ++skipped;
       continue;
     }
@@ -414,6 +417,8 @@ bool MessageService::loadProcessedIndex() {
       static_cast<std::size_t>(end - quote) >= sizeof(lastProcessedId_)) {
     return false;
   }
+  const char* channel = std::strstr(end, "\"channel\":");
+  processedChannel_ = channel ? strtoul(channel+10, nullptr, 10) : 0;
   std::memcpy(lastProcessedId_, quote, static_cast<std::size_t>(end - quote));
   lastProcessedId_[end - quote] = '\0';
   return true;
@@ -461,7 +466,7 @@ bool MessageService::commitTmpFile(const char* path, const char* tmpPath,
 }
 
 bool MessageService::persistMessages(
-    const messagelogic::InboxMessage* newMessage, const char* pruneId) {
+    const messagelogic::InboxMessage* newMessage, const char* pruneId, uint32_t pruneChannel) {
   SdArbiter::Guard sd(25);
   if (!sd) return false;
   if (!sdMounted_ || !ensureDirectory()) {
@@ -516,16 +521,16 @@ bool MessageService::persistMessages(
         continue;
       }
       if (newMessage != nullptr &&
-          std::strcmp(message.id, newMessage->id) == 0) {
+          message.channel == newMessage->channel && std::strcmp(message.id, newMessage->id) == 0) {
         continue;  // duplicate defensive skip (index dedupe is primary)
       }
-      if (pruneId != nullptr && std::strcmp(message.id, pruneId) == 0) {
+      if (pruneId && message.channel == pruneChannel && std::strcmp(message.id, pruneId) == 0) {
         continue;  // pruned message is removed from the file too
       }
       // Merge in-memory read/ack state into the stored line so flags we
       // changed after the last save are not lost.
       for (std::size_t index = 0; index < count_; ++index) {
-        if (std::strcmp(index_[index].id, message.id) == 0) {
+        if (index_[index].channel == message.channel && std::strcmp(index_[index].id, message.id) == 0) {
           message.read = index_[index].read;
           message.seenAckSent = index_[index].seenAckSent;
           break;
@@ -585,6 +590,7 @@ void MessageService::summaryFromMessage(const messagelogic::InboxMessage& in,
   out.preview[sizeof(out.preview) - 1] = '\0';
   out.read = in.read;
   out.seenAckSent = in.seenAckSent;
+  out.channel = in.channel;
 }
 
 void MessageService::addToIndex(const messagelogic::InboxMessage& incoming) {
@@ -598,9 +604,9 @@ void MessageService::addToIndex(const messagelogic::InboxMessage& incoming) {
   ++count_;
 }
 
-std::size_t MessageService::removeFromIndex(const char* id) {
+std::size_t MessageService::removeFromIndex(const char* id, uint32_t channel) {
   for (std::size_t index = 0; index < count_; ++index) {
-    if (std::strcmp(index_[index].id, id) == 0) {
+    if (index_[index].channel == channel && std::strcmp(index_[index].id, id) == 0) {
       for (std::size_t shift = index; shift + 1 < count_; ++shift) {
         index_[shift] = index_[shift + 1];
       }
@@ -611,9 +617,9 @@ std::size_t MessageService::removeFromIndex(const char* id) {
   return 0;
 }
 
-bool MessageService::hasId(const char* id) const {
+bool MessageService::hasId(const char* id, uint32_t channel) const {
   for (std::size_t index = 0; index < count_; ++index) {
-    if (std::strcmp(index_[index].id, id) == 0) {
+    if (index_[index].channel == channel && std::strcmp(index_[index].id, id) == 0) {
       return true;
     }
   }

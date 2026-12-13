@@ -19,6 +19,7 @@ struct Config {
   char ackTopic[kMaxTopicBytes] = {0};
   char accessToken[kMaxAccessTokenBytes] = {0};
   char caCert[kMaxCaCertBytes] = {0};
+  char channel[11] = {0}; // Start epoch of this routing generation; empty for legacy.
   bool valid = false;
 };
 

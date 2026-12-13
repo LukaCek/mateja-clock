@@ -128,11 +128,20 @@ void testNullAndOversizedDocumentRejected() {
 
 }  // namespace
 
+void testRoutingEpoch() {
+  const char* json = R"({"base_url":"https://host","inbox_topic":"test","ack_topic":"","access_token":"","channel":"1800000001"})";
+  auto cfg = ntfyconfig::Parse(json, std::strlen(json));
+  TEST_ASSERT_TRUE(cfg.valid);
+  TEST_ASSERT_EQUAL_STRING("1800000001", cfg.channel);
+  json = R"({"base_url":"https://host","inbox_topic":"test","ack_topic":"","access_token":"","channel":"4294967296"})";
+  TEST_ASSERT_FALSE(ntfyconfig::Parse(json, std::strlen(json)).valid);
+}
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
   UNITY_BEGIN();
   RUN_TEST(testValidConfig);
+  RUN_TEST(testRoutingEpoch);
   RUN_TEST(testEmptyAckUsesInboxAndEmptyTokenAllowed);
   RUN_TEST(testCertificateAndEscapesDecoded);
   RUN_TEST(testWhitespaceOrderAndUnknownValuesAllowed);

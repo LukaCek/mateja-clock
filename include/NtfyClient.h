@@ -19,6 +19,7 @@ class NtfyClient {
     const char* ackTopic;
     const char* token;
     const char* caCert;
+    uint32_t channel = 0;
   };
   enum class StreamState : uint8_t {
     kIdle, kConnecting, kAwaitHeader, kChunkSize, kChunkData, kChunkCrLf, kFinished
@@ -28,6 +29,8 @@ class NtfyClient {
   NtfyClient(const NtfyClient&) = delete;
   NtfyClient& operator=(const NtfyClient&) = delete;
   void begin(const Config& config, MessageService& store);
+  bool parked() const { return !task_ || (paused() && parked_.load() && quiescent()); }
+  void reload(const Config& config);
   void update(bool wifiConnected, bool storageAllowed = true);
   void setPaused(bool value) {
     portENTER_CRITICAL(&admissionMux_);
@@ -74,6 +77,7 @@ class NtfyClient {
   Config config_{}; // Immutable after begin, points to firmware-lifetime storage.
   MessageService* store_ = nullptr;
   TaskHandle_t task_ = nullptr;
+  std::atomic<bool> parked_{false};
   portMUX_TYPE checkpointMux_ = portMUX_INITIALIZER_UNLOCKED;
   portMUX_TYPE admissionMux_ = portMUX_INITIALIZER_UNLOCKED;
   char checkpoint_[messagelogic::kMaxIdBytes] = {};

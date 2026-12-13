@@ -198,6 +198,7 @@ void testStoreRoundtrip() {
   std::strcat(source.text, messagelogic::heartTokenUtf8());
   source.read = true;
   source.seenAckSent = false;
+  source.channel = 1800000001;
   char json[messagelogic::kMaxLineBytes];
   const int serialized = messagelogic::serializeMessageJson(
       source, json, sizeof(json));
@@ -210,6 +211,7 @@ void testStoreRoundtrip() {
   TEST_ASSERT_EQUAL_STRING(source.text, parsed.text);
   TEST_ASSERT_TRUE(parsed.read);
   TEST_ASSERT_FALSE(parsed.seenAckSent);
+  TEST_ASSERT_EQUAL_UINT32(source.channel, parsed.channel);
 }
 
 void testStoreRoundtripEscapesStrings() {

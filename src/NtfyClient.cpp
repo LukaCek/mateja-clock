@@ -83,10 +83,17 @@ extern "C" int __wrap_mbedtls_ssl_handshake(mbedtls_ssl_context* context) {
 #endif
 
 void NtfyClient::begin(const Config& config, MessageService& store) {
-  if (task_) { Serial.println("[NTFY] begin rejected: actor already running"); return; }
+  if (task_ && !parked()) return;
   config_=config; store_=&store;
+  store_->selectChannel(config.channel);
   publishCheckpoint();
   ackRequested_=store_->firstPendingAckIndex()>=0;
+  if (task_) {
+    ackReady_.store(false);
+    ackBackoffMs_ = ackRetryAtMs_ = 0;
+    restart_.store(true);
+    return;
+  }
   if (!config_.baseUrl || !config_.baseUrl[0] || !config_.inboxTopic ||
       !config_.inboxTopic[0] || !config_.caCert || !config_.caCert[0]) return;
 #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
@@ -102,6 +109,11 @@ void NtfyClient::begin(const Config& config, MessageService& store) {
                 static_cast<unsigned>(kTaskStackBytes));
 }
 
+void NtfyClient::reload(const Config& config) {
+  if (!store_ || !parked()) return;
+  begin(config, *store_);
+}
+
 void NtfyClient::publishCheckpoint() {
   char id[messagelogic::kMaxIdBytes] = {}; store_->lastProcessedId(id,sizeof(id));
   portENTER_CRITICAL(&checkpointMux_);
@@ -115,6 +127,7 @@ void NtfyClient::consumeRecord() {
   messagelogic::InboxMessage incoming;
   const auto result=messagelogic::preIngestLine(scratch_,std::strlen(scratch_),incoming);
   if (result!=messagelogic::IngestResult::kAccepted) return;
+  incoming.channel = config_.channel;
   const auto added=store_->addIncoming(incoming);
   if (added==MessageService::AddResult::kAccepted || added==MessageService::AddResult::kDuplicate) {
     if (store_->saveProcessedId(incoming.id)) publishCheckpoint();
@@ -165,6 +178,11 @@ void NtfyClient::run() {
       const auto ack=ackPhase_.load();
       if (ack==AckPhase::kConnecting || ack==AckPhase::kPublishing) workerFinishAck(false);
       workerClose();
+      if (paused_.load()) {
+        parked_.store(true);
+        while (paused_.load()) vTaskDelay(pdMS_TO_TICKS(5));
+        parked_.store(false);
+      }
     } else if (restart_.exchange(false)) {
       const auto ack=ackPhase_.load();
       if (ack==AckPhase::kConnecting || ack==AckPhase::kPublishing) workerFinishAck(false);
@@ -296,7 +314,10 @@ void NtfyClient::workerStartStream() {
   portENTER_CRITICAL(&checkpointMux_); std::memcpy(lastId,checkpoint_,sizeof(lastId));
   portEXIT_CRITICAL(&checkpointMux_);
   char since[messagelogic::kMaxIdBytes+8];
-  if (!messagelogic::makeSinceParam(lastId,since,sizeof(since))) std::strcpy(since,"since=latest");
+  if (!messagelogic::makeSinceParam(lastId,since,sizeof(since))) {
+    if (config_.channel) snprintf(since,sizeof(since),"since=%u",unsigned(config_.channel));
+    else std::strcpy(since,"since=latest");
+  }
   char request[768];
   int n=std::snprintf(request,sizeof(request),
     "GET /%s/json?%s HTTP/1.1\r\nHost: %s\r\nConnection: keep-alive\r\nUser-Agent: %s\r\nAccept: application/json\r\n",

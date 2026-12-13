@@ -58,6 +58,10 @@ class Parser {
         field = 1U << 4;
         destination = output.caCert;
         capacity = sizeof(output.caCert);
+      } else if (std::strcmp(key, "channel") == 0) {
+        field = 1U << 5;
+        destination = output.channel;
+        capacity = sizeof(output.channel);
       }
 
       if (field != 0) {
@@ -91,6 +95,10 @@ class Parser {
       std::memcpy(output.ackTopic, output.inboxTopic,
                   std::strlen(output.inboxTopic) + 1);
     }
+    if (*output.channel && (std::strlen(output.channel) != 10 ||
+        std::strspn(output.channel, "0123456789") != 10 ||
+        std::strcmp(output.channel, "1000000000") < 0 ||
+        std::strcmp(output.channel, "4294967295") > 0)) return false;
     output.valid = true;
     return true;
   }

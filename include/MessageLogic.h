@@ -21,6 +21,7 @@ constexpr std::size_t kHeartTokenLength = 3;
 const char* heartTokenUtf8();
 
 struct InboxMessage {
+  std::uint32_t channel = 0;
   char id[kMaxIdBytes] = {0};
   std::int64_t time = 0;
   char sender[kMaxTitleBytes] = {0};

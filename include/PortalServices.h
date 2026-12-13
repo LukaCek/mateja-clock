@@ -4,10 +4,13 @@
 class PortalWifi;
 class TimeService;
 class ImmichSyncService;
+class NtfyClient;
+namespace ntfyconfig { struct Config; }
 
 class PortalServices {
  public:
   static void attach(ImmichSyncService* sync);
+  static void notifications(NtfyClient&, ntfyconfig::Config*);
   static bool drained();
   ~PortalServices();
   void submit(PortalWifi&, char* body);

@@ -10,6 +10,7 @@ class MessageService : public MessageStatusProvider {
   static constexpr std::size_t kIndexCapacity = messagelogic::kMaxMessages;
 
   struct Summary {
+    uint32_t channel = 0;
     char id[messagelogic::kMaxIdBytes] = {0};
     std::int64_t time = 0;
     char sender[48] = {0};
@@ -21,6 +22,7 @@ class MessageService : public MessageStatusProvider {
   MessageService();
 
   void begin(bool sdMounted);
+  void selectChannel(uint32_t channel) { channel_ = channel; }
 
   MessageStatus status() const override;
 
@@ -69,12 +71,13 @@ class MessageService : public MessageStatusProvider {
   bool commitTmpFile(const char* path, const char* tmpPath,
                      const char* backupPath) const;
   bool persistMessages(const messagelogic::InboxMessage* newMessage = nullptr,
-                       const char* pruneId = nullptr);
+                       const char* pruneId = nullptr, uint32_t pruneChannel = 0);
   void summaryFromMessage(const messagelogic::InboxMessage& incoming,
                           Summary& out);
   void addToIndex(const messagelogic::InboxMessage& incoming);
-  std::size_t removeFromIndex(const char* id);
-  bool hasId(const char* id) const;
+  std::size_t removeFromIndex(const char* id, uint32_t channel);
+  bool hasId(const char* id, uint32_t channel) const;
+  uint32_t channel_ = 0, processedChannel_ = 0;
 
   Summary index_[kIndexCapacity];
   std::size_t count_;

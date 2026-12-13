@@ -3139,11 +3139,13 @@ void setup() {
   ntfyConfig.inboxTopic = storedNtfy.inboxTopic;
   ntfyConfig.ackTopic = storedNtfy.ackTopic;
   ntfyConfig.token = storedNtfy.accessToken;
+  ntfyConfig.channel = strtoul(storedNtfy.channel, nullptr, 10);
   ntfyConfig.caCert = kMATEJA_NTFY_CA_CERT;  // public GTS Root R4 trust anchor
   if (storedNtfy.caCert[0] != '\0') {
     ntfyConfig.caCert = storedNtfy.caCert;
   }
   if (sdMounted) ntfyClient.begin(ntfyConfig, messageService);
+  PortalServices::notifications(ntfyClient, sdMounted ? ntfyRuntimeConfig : nullptr);
 
   homeScreen.setPhotoStartResult(photoStartResult);
   homeScreen.showInitial();
@@ -3453,7 +3455,12 @@ void loop() {
   }
   const bool workerQuiescent = immichSync == nullptr ||
                                immichSync->processingQuiescent();
+  // Finish delivery of the last old-channel mailbox before allowing a change.
+  if (setupPortal.active() && ntfyClient.parked() && !ringing &&
+      networkLease().owner() == NetworkOwner::None)
+    ntfyClient.update(false, true);
   const bool setupReady = !otaExclusive && workerQuiescent && ntfyClient.quiescent() &&
+      ntfyClient.parked() &&
       (!immichSync || !immichSync->ownsNetwork()) &&
       networkLease().owner() == NetworkOwner::None;
   if (setupPortal.update(setupReady, ringing || alarmAudio.isPlaying(), clockTime,

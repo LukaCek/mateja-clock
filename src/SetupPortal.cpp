@@ -42,7 +42,7 @@ border-radius:18px;padding:18px;background:#28211f;margin:18px 0}
 div{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid #493932}
 p,span{color:#dcc6b9}button{width:100%;padding:14px;border:0;border-radius:14px;
 background:#ffa48c;color:#271a16;font:inherit;font-weight:bold}
-input:not([type=checkbox]),select{display:block;width:100%;margin:6px 0 14px;padding:12px;
+input:not([type=checkbox]),select,textarea{display:block;width:100%;margin:6px 0 14px;padding:12px;
 background:#191615;border:1px solid #816357;color:inherit;font:inherit;border-radius:10px}
 button{margin:6px 0}button:disabled{opacity:.5}#networks button,#cancel{background:#473632;color:inherit}
 #networks,#networks div{display:block;overflow-wrap:anywhere}#networks button{padding:7px;width:auto;margin-right:8px}
@@ -79,6 +79,19 @@ constexpr char footer[] = R"HTML(</b></div></section>
 <p>Izberi album z 2–128 fotografijami. Shranjevanje ne zamenja fotografij na uri. Sinhronizacija se nadaljuje po koncu seje.</p>
 <button id="probe" class="secondary">Preizkusi dostop</button>
 <button id="photos">Preveri in shrani album</button></details></section>
+<section><details><summary>Sporočila · NTFY</summary>
+<label>Strežnik HTTPS<input id="server" maxlength="127" type="url"></label>
+<label>Tema za sporočila<input id="inbox" maxlength="64" autocapitalize="off"></label>
+<label>Tema za potrdila (prazno = ista tema)<input id="ack" maxlength="64" autocapitalize="off"></label>
+<p id="security"></p>
+<label>Prijava<select id="auth"><option value="keep">Ohrani</option><option value="replace">Nov žeton</option><option value="none">Brez prijave</option></select></label>
+<label id="tokenLabel" hidden>Žeton<input id="bearer" type="password" maxlength="128" autocomplete="new-password"></label>
+<label>Potrdilo CA<select id="ca"><option value="keep">Ohrani</option><option value="default">Privzeto potrdilo ure</option><option value="custom">Novo potrdilo PEM</option></select></label>
+<label id="pemLabel" hidden>Javno potrdilo CA<textarea id="pem" maxlength="2048"></textarea></label>
+<p>Ob menjavi strežnika ali potrdila znova vnesi žeton. Nova pot za sporočila začne veljati od spremembe. Stara sporočila ostanejo brez preusmerjanja potrdil.</p>
+<p>Preizkus preveri branje. Ne pošlje sporočila in ne preveri pravic za pošiljanje.</p>
+<button id="ntfyTest" class="secondary">Preizkusi branje</button>
+<button id="ntfy">Preveri in shrani NTFY</button></details></section>
 <output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button>
 <script src="/app.js" defer></script>
 <form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";

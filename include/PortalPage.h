@@ -108,9 +108,11 @@ async function settings(values){
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
+    el('security').textContent=(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
     if(!initialized){
       el('photoUrl').value=d.url;
       el('album').value=d.album;
+      for(const field of ['server','inbox','ack'])el(field).value=d[field]||'';
       initialized=true;
     }
     if(d.albums){
@@ -123,7 +125,11 @@ async function settings(values){
       el('next').hidden=!d.albums.more;
     }
     if(serviceBusy)poll=setTimeout(()=>settings(),1000);
-    if(!serviceBusy&&d.result==='Nastavitve so shranjene.')el('photoKey').value='';
+    if(!serviceBusy&&d.result==='Nastavitve so shranjene.'){
+      el('photoKey').value=el('bearer').value=el('pem').value='';
+      el('auth').value=el('ca').value='keep';
+      el('pemLabel').hidden=el('tokenLabel').hidden=true;
+    }
   }catch{
     el('feedback').textContent='Preveri povezavo in osveži stran.';
   }finally{fetching=false}
@@ -136,5 +142,12 @@ el('next').onclick=()=>photos('albums',page+1);
 el('prev').onclick=()=>photos('albums',page-1);
 el('choices').onchange=e=>el('album').value=e.target.value;
 el('abort').onclick=()=>settings({op:'cancel'});
+el('auth').onchange=()=>el('tokenLabel').hidden=el('auth').value!=='replace';
+el('ca').onchange=()=>el('pemLabel').hidden=el('ca').value!=='custom';
+for(const op of ['ntfy','ntfyTest'])el(op).onclick=()=>settings({
+  op,url:el('server').value.trim(),inbox:el('inbox').value.trim(),ack:el('ack').value.trim(),
+  auth:el('auth').value,token:el('auth').value==='replace'?el('bearer').value:'',
+  ca:el('ca').value,pem:el('ca').value==='custom'?el('pem').value.replace(/\r?\n/g,'|'):''
+});
 send();
 )JS";
