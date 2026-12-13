@@ -52,21 +52,37 @@ jobs:
           python-version: "3.12"
 
       - name: Install PlatformIO
-        run: python -m pip install platformio==6.1.18
+        run: python -m pip install platformio==6.1.18 -r tools/requirements.txt
 
       - name: Run native tests
         run: pio test -e native
 
-      - name: Build firmware
-        run: >-
-          pio run -e cyd_photo_test
+      - name: Python, storage and architecture contracts
+        run: python -m pytest -q tests
+
+      - name: Tiny PCM sanitizers and adapter model
+        run: |
+          mkdir -p /tmp/opencode
+          bash experimental/tiny-wav/tests/run_host_tests.sh
+
+      - name: Build normal Tiny CYD firmware
+        run: pio run -e cyd_tiny_wav_development
 
       - name: Prepare release assets
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          cp .pio/build/cyd_photo_test/firmware.bin mateja-clock.bin
+          image=.pio/build/cyd_tiny_wav_development/firmware.bin
+          test -s "$image"
+          test "$(stat -c %s "$image")" -le 2031616
+          grep -aFq "$GITHUB_SHA" "$image"
+          grep -aFq 'mateja2' "$image"
+          if grep -aEq 'mc2trial|mc2dev|GRACE_DIAG|RTC_DIAG|TINY_DIAG|worker-delay |audiofail|photo-swap-bench|test-isolation|ANNIVERSARY_SIM|MSGRO.*inject|alarm reset-day' "$image"; then
+            echo 'Unexpected diagnostic marker in release' >&2
+            exit 1
+          fi
+          cp "$image" mateja-clock.bin
           python tools/generate_release_manifest.py \
             --version "$VERSION" \
             --firmware mateja-clock.bin \
