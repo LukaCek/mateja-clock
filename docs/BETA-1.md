@@ -2,8 +2,9 @@
 
 Branch `feature/storage-v2-qualification`, version **1.1.1** (unchanged OTA
 semantic version), original firmware `ce5d1540e7a1acb1a075be5ac14a018ce5d3902d`.
-See [temporary phone portal](#temporary-phone-portal) for the current
-build, [anniversary interaction](#anniversary-interaction)
+See [saved Wi-Fi networks](#saved-wi-fi-networks) for the current
+build, [temporary phone portal](#temporary-phone-portal),
+[anniversary interaction](#anniversary-interaction)
 and [incremental gallery publication](#incremental-gallery-publication)
 for the preceding activation work.
 Use the full `[BETA]` revision and local SHA-256, not the version alone.
@@ -587,9 +588,10 @@ consistent downward trend. This short run cannot exclude slow leaks.
   The edit response body then failed (`metadata_edits`, also seen before
   this change). No new generation was published. NTFY subsequently
   returned HTTP 200. Network recovery was verified, not a complete sync.
-* No external association, DHCP, mobile captive discovery or human
-  phone scan was verified. The workstation's Wi-Fi scan was denied.
-  Verify those paths with a separate phone before relying on provisioning.
+* The workstation's Wi-Fi scan was denied. **Subsequent user acceptance:**
+  the owner verified QR scanning, joining the setup network and opening
+  the Phase 2.1 portal on a real phone. Automatic captive discovery was
+  not separately confirmed.
 
 ### Installed Phase 2.1 beta
 
@@ -614,6 +616,108 @@ and a fixture reboot showed 80/76, viewed **yes**. Automated input did
 not enter or complete the gallery. The cause is unknown; continuity of
 the initial flag is unverified. No attempt was made to rewrite it.
 Immediately before and after the normal installation the flag was **yes**.
+
+## Saved Wi-Fi networks
+
+Phase 2.2, 2026-12-13. The existing ten-minute session supports up to ten
+distinct SSIDs, manual hidden-network entry, password replacement, keeping
+the current password, explicit open networks and confirmed removal. The
+clock displays only the setup password. The website reports pre-session
+and current connection state; it never receives saved passwords. Other
+configuration sections remain marked as future work.
+
+The loop tries the last successful profile first. On failure it requests
+one asynchronous scan if there are alternatives, tries visible matches
+by strongest RSSI and then hidden profiles. Each profile gets one 15 s
+attempt per round with 60 s backoff after exhaustion. The SDK can retry
+its first disconnect internally. Healthy links are left alone. No automatic
+AP. No additional task, partition change or firmware dependency.
+
+### Editing and security
+
+`SetupPolicy.h` handles bounded fragmented requests; `SetupEdit.h` handles
+bounded form decoding, typed outcomes and candidate validation. `PortalWifi`
+owns the Wi-Fi-specific test and publishes through `TimeService` and the
+[Wi-Fi A/B group](STORAGE-V2.md#phase-22-wi-fi-group). Future groups can
+reuse the form, session and transport and commit independently.
+
+HTTP and DNS bind both the AP address and its lwIP device. Wi-Fi POSTs
+require local Host, exact Origin, a rotating session nonce, URL-encoded
+form and explicit length. Limits: 2,048 header bytes, 512 body bytes,
+one active request, three seconds. The empty close POST checks Host and
+Origin. Script and style are local; responses are non-cacheable. SSIDs
+are escaped for JSON and rendered as text. No password is prefilled.
+
+During testing, the AP stays up while STA joins. Matching association,
+security and a nonzero IP are required within 15 s. No internet test is
+required; NTFY, Immich and OTA stay suspended. The ESP32 shares one
+channel; a phone may need to rejoin using the same QR. Neither a test
+nor a successful commit resets the session deadline.
+
+### Device results
+
+The diagnostic used read-only access to production NVS, the existing
+network in RAM and **synthetic** records in a separate NVS namespace.
+An on-device TCP client submitted two successive authenticated HTTP
+edits (keep password, change hidden flag) and read back saved status
+after each. Both obtained IP, the AP remained WPA2, and the page served
+again. The same client received zero response bytes at the ordinary STA
+address. This is local isolation evidence, not an external LAN test.
+
+An early diagnostic cancellation exposed a radio shutdown race; one
+attempt lost STA recovery and a subsequent trial rebooted. Final cleanup
+stops the listeners and AP, disconnects STA, clears RAM station settings
+and allows 500 ms for queued events before driver teardown and reconnect.
+On the corrected build, cancellation during association returned to Home,
+STA and NTFY HTTP 200 without reboot. A separate scheduled alarm during
+association preempted the session; muted WAV was proved at **410 ms**.
+STOP restored station operation. The isolated record survived restart.
+Two full 10-profile records were measured and fixture keys removed.
+
+| Sample (bytes) | Phase 2.1 | Phase 2.2 corrected fixture |
+|---|---:|---:|
+| Lowest page-serving free heap | 130,304 | 122,168 |
+| Lowest sampled during two AP+STA tests | — | 121,620 |
+| Smallest largest block during those tests | — | 73,716 |
+| Before / after two sessions with NTFY | 96,432 / 94,856 | 93,352 / 90,448 |
+| Loop / touch stack margin | 8,644 / 2,284 | 8,364 / 2,300 |
+
+Phase 2.2 includes a 6 KiB diagnostic TCP receive buffer vs 4 KiB
+previously. Largest block before and after the two sessions was 42,996
+bytes. Observed maxima during the two successful edits: scheduler
+**38.144 ms**, touch dispatch **38.189 ms**. Single-profile blob writes
+took 6.605 and 7.430 ms; separate full-list writes took 39.801 and
+11.995 ms. These are samples, not worst-case guarantees.
+
+Chromium at 360 × 720 with simulated responses exercised add, hidden
+SSID, password toggle, edit, open network and confirmed deletion.
+Host tests cover unavailable/incorrect candidates, timeout and alarm
+discard, malformed requests, migration, interrupted commits, corrupted
+readback, capacity, signal ranking, no-network backoff and alarm during
+scan. No incorrect password was tried against production. The 600 s
+deadline was tested on hardware in 2.1; expiry mid-edit was simulated.
+Real-phone editing, channel-change behavior and movement between two
+physical APs, including downstream service recovery there, remain open.
+
+### Installed Phase 2.2 beta
+
+Tiny 1.1.1 `066c3b403685c8fa100eaf5664d3d3829e33ed65`,
+1,446,544 bytes (+10,880 vs Phase 2.1), SHA-256
+`3aa9a1ed60e0162fe008f3be019903db8fe2c186cd385f1b3082534233bccc2a`.
+PlatformIO reports 75,524 static RAM bytes (+880) and 1,439,969 flash
+bytes (+10,884). Both Tiny and legacy builds passed. [Firmware CI](https://github.com/LukaCek/mateja-clock/actions/runs/49050862589)
+passed 273 native and 49 Python tests plus 26,100 PCM and 455 adapter
+assertions. Local companion source tests: 16 passed, no companion upload.
+
+Only the CYD OTA0 application was flashed. Application and unchanged
+OTA selection matched by digest. First boot migrated the production
+profile to a verified 116-byte record (revision 2, 7.257 ms blob write).
+A second verified boot loaded one profile without another migration or
+Wi-Fi write. Both boots connected, obtained NTP time and received NTFY
+HTTP 200. No test profiles were added to production. All 80 numbered
+photo file sizes matched, baseline 80/reveal 76 remained viewed, and
+the disabled alarm and handled occurrence matched preflight. The normal
+beta logged next and random renders at 309 and 215 ms respectively.
 
 ## Recovery
 

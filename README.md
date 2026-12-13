@@ -94,10 +94,10 @@ Use `--replace` only when intentionally replacing an existing clock photo datase
 
 ## Firmware
 
-For NTP time the clock reads its WPA2 2.4 GHz credentials from NVS.
-Create the ignored local
-header from the example, fill in the network, and push it to the clock once
-over USB:
+The clock remembers up to ten 2.4 GHz Wi-Fi networks in NVS. Use
+[phone setup](#phone-setup) to test and save a network. For local USB
+recovery, create the ignored header from the example and provision one
+profile (the matching SSID is updated, other profiles are kept):
 
 ```bash
 cp include/wifi_credentials.example.h include/wifi_credentials.h
@@ -105,7 +105,7 @@ cp include/wifi_credentials.example.h include/wifi_credentials.h
 ./.venv/bin/python tools/upload_wifi_config.py
 ```
 
-Power-cycle the clock afterwards so it loads the new config. The real
+The USB recovery path trusts the supplied credentials without a radio test. The real
 `wifi.json` is never committed. The firmware builds and boots without the file:
 it stays responsive offline and shows `--:--` only without a valid time source.
 
@@ -187,15 +187,29 @@ The alarm always outranks messages: it never shows a popup, and a ringing alarm 
 
 Tap the bottom-right alarm control to open the Slovenian settings screen. Toggle the enable switch, wrap hour/minute with `+`/`−`, select weekdays with the P–N buttons, and press `Shrani` to save to internal flash.
 
-For **phone setup**, tap the gear beside `Budilka`, then `Nastavi prek telefona`.
+### Phone setup
+
+Tap the gear beside `Budilka`, then `Nastavi prek telefona`.
 Scan the Wi-Fi QR or join `MatejaClock-Setup` using the password shown on
 the clock. Stay connected even if the phone reports no internet. Open
-`http://192.168.4.1/` if the page doesn't appear. The Phase 2.1 page shows
-the firmware version and photo count; configuration editing is still pending.
+`http://192.168.4.1/` if the page doesn't appear. The portal shows firmware
+version, photo count, saved networks and connection status.
+
+Use **Dodaj Wi-Fi omrežje** to enter an SSID, including a hidden one, or
+**Uredi** to edit that network. Choose a new password, keep the current one
+when editing, or explicitly select an open network. **Preizkusi in shrani**
+requires association and a local IP, not internet access. If the phone drops
+off during a channel change, reconnect with the same QR and reload the page.
+You can make several changes before closing. At ten networks, use **Odstrani**
+and confirm a deletion to free a slot. No automatic eviction.
+
 Use `Zapri sejo` on the phone or `Prekliči` on the clock. An alarm or the
-ten-minute deadline also ends the session. A new session gets a new password;
+ten-minute deadline also ends the session. Completed saves survive closure;
+pending edits are discarded. A new session gets a new password;
 forget the previous network on the phone if it tries the old one.
-See [CYD results and limits](docs/BETA-1.md#temporary-phone-portal).
+See [CYD results and limits](docs/BETA-1.md#saved-wi-fi-networks).
+
+### Alarm operation
 
 At the configured time the clock shows `Dobro jutro ♥` with the current local clock time and plays `/clock/audio/alarm.wav`. Press **Dremež +10 min** to snooze (re-rings after 10 minutes) or **Ugasni** to stop. While Snooze is active, Home shows a compact coral `Zzz` pill at the right-center; tap it to cancel Snooze and resolve the original scheduled occurrence. Stopping keeps the alarm enabled and resolves that exact local scheduled occurrence (local date plus configured HH:MM). A later alarm-time edit on the same day produces a different occurrence and can ring normally. A debug `!alarm reset-day` clears the handled occurrence for an immediate re-test.
 

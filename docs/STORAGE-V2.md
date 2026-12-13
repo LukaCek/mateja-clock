@@ -46,6 +46,33 @@ is conservative; NVS can still reject writes because of page fragmentation.
 The pinned Arduino startup's automatic format-on-error is suppressed by
 linker wrapping `nvs_flash_init`; errors propagate instead.
 
+### Phase 2.2 Wi-Fi group
+
+The inventory above predates the saved-network list. The outer envelope,
+namespace and keys `4a`/`4b` are unchanged. The payload is `WF`, format
+byte 1, count and preferred index, followed by 0–10 occupied records
+(33-byte SSID, 65-byte password including terminators, one hidden byte).
+One profile takes 104 payload bytes. Ten take **995 bytes / 1,007 bytes
+including the header per copy**. On the CYD, two full blobs consumed
+68–69 entries depending on chunk placement. The isolated namespace used
+70–71 including `wrev` and a test ownership key, excluding its namespace
+entry. `nvs_get_stats` measured 328–329 free of 630 **while the existing
+production groups were still present**. At least 202 entries remained
+above the 126-entry GC reserve, or 178 after the alarm allowance.
+Only fixture-owned keys were removed.
+
+The loader recognizes the legacy JSON payload and validates the first
+profile before staging a new revision. A failed migration can still use
+the old record. The Wi-Fi-only `wrev` publication limit advances after
+commit, CRC and byte-for-byte readback. A staged newer blob without the
+publication update is ignored on reboot. No profile is evicted. Deleting
+the final profile writes a valid empty list so SD import cannot revive it.
+Deletion is logical, not secure erasure of old flash pages. Profile lists
+are excluded from SD snapshots; re-provision after disaster recovery.
+Pre-2.2 firmware cannot decode the list; keep a private copy of credentials
+for USB recovery before downgrading. A routine successful reconnect to
+the preferred network does not write NVS.
+
 The 45-second slideshow interval, 30-second invitation poll, time zone,
 display rotation, touch mapping, album convention and audio pipeline are
 code constants. Screen blanking, slideshow cursor, transient UI, snooze
