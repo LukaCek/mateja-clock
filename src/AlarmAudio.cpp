@@ -8,6 +8,7 @@
 #include <cstdio>
 
 #include "SdArbiter.h"
+#include "RingtoneStore.h"
 #include "hardware_pins.h"
 #include "NtfyOwnerPolicy.h"
 
@@ -192,9 +193,10 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
 
 bool AlarmAudio::startExternal() {
   if (!mediaAvailable_) return false;
-  const char* path = kAlarmPath;
+  const char* path = ringtone::activePath();
+  bool allowOriginal = strcmp(path,kAlarmPath)!=0;
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
-  if (diagnosticWavPath_ != nullptr) path = diagnosticWavPath_;
+  if (diagnosticWavPath_ != nullptr) { path = diagnosticWavPath_; allowOriginal = false; }
 #endif
   logTinyMemory("before-start");
   const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT;
@@ -217,11 +219,19 @@ bool AlarmAudio::startExternal() {
   if (!SdArbiter::take(kSdWaitMs)) {
     return false;
   }
-  if (
+  auto connect = [&](const char* candidate) {
 #if !defined(MATEJA_TINY_PCM_WAV)
-      !SD.exists(kAlarmPath) || !wavIsPlayable(kAlarmPath) ||
+    if (!SD.exists(candidate) || !wavIsPlayable(candidate)) return false;
 #endif
-      !audio_.connecttoFS(SD, path)) {
+    return audio_.connecttoFS(SD,candidate);
+  };
+  bool connected=connect(path);
+  if(!connected && allowOriginal) {
+    audio_.stopSong();
+    path=kAlarmPath;
+    connected=connect(path);
+  }
+  if (!connected) {
     SdArbiter::give();
     logTinyMemory("start-failed");
     return false;
