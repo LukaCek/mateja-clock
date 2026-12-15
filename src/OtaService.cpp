@@ -150,6 +150,15 @@ void OtaService::cancelPortalRequest() {
 }
 
 void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
+  // One asset-only attempt after a newly OTA-installed image passes local
+  // health validation. Never auto-install firmware or retry repeatedly.
+  // Leave the reservation to the usual network-owner arbitration.
+  if(melodySyncAfterOta_ && !portalRequest_.active() && stationRestored &&
+     c.wifiConnected && c.timeValid && c.rebootSafe &&
+     !c.alarmActive && !c.alarmAudioPlaying && canQueuePortalRequest()){
+    melodySyncAfterOta_=false;
+    if(!requestMelodySync()) Serial.println("[OTA_MELODIES] automatic request not admitted");
+  }
   const auto decision = portalRequest_.next(millis(), stationRestored,
       c.wifiConnected, c.timeValid, c.alarmActive || c.alarmAudioPlaying, c.rebootSafe);
   if (decision == portalota::Decision::Wait) return;
@@ -201,6 +210,7 @@ bool OtaService::requestUpdate() {
 
 bool OtaService::requestMelodySync() {
   if(!sdMounted_ || !canQueuePortalRequest())return false;
+  melodySyncAfterOta_=false;
   melodies_.reset(new(std::nothrow) MelodySession);
   if(!melodies_)return false;
   const int n=snprintf(melodies_->url,sizeof(melodies_->url),
@@ -240,6 +250,7 @@ void OtaService::updateFirstBootHealth() {
       millis() - healthStartedMs_ >= kHealthDelayMs) {
     if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
       pendingVerify_ = false;
+      melodySyncAfterOta_=configured_ && sdMounted_;
       Serial.println("[OTA] first boot validated");
     }
   }
@@ -272,6 +283,11 @@ void OtaService::update(const Conditions& conditions) {
   if (melodies_ && busy() && (!conditions.rebootSafe || !conditions.timeValid ||
       !conditions.wifiConnected || conditions.alarmAudioPlaying)) {
     abortDownload("melody sync safety window or connection lost",true);
+    return;
+  }
+  if(melodies_ && melodies_->nextPending){
+    melodies_->nextPending=false;
+    nextMelody();
     return;
   }
   if (state_ == otalogic::OtaState::kDownloading) {
@@ -456,7 +472,7 @@ void OtaService::processMelodyManifest() {
     auto& e=m.entries[m.count++];e.slot=slot;e.size=size;strcpy(e.sha,sha);
   }
   snprintf(availableVersion_,sizeof(availableVersion_),"%s",m.version);
-  nextMelody();
+  m.nextPending=true; // JSON heap is released before starting another TLS connection.
 }
 
 void OtaService::nextMelody() {
@@ -546,7 +562,7 @@ void OtaService::finishMelodyDownload() {
   closeHttp();
   if(!m.upload.finish()){abortDownload("melody publication failed",false);return;}
   ++m.downloaded;++m.next;m.file=false;
-  nextMelody();
+  m.nextPending=true;
 }
 
 bool OtaService::beginFirmwareDownload() {

@@ -90,7 +90,7 @@ class OtaService {
   struct MelodySession {
     MelodyEntry entries[5];
     uint8_t count=0,next=0,downloaded=0,skipped=0;
-    bool file=false;
+    bool file=false,nextPending=false;
     char version[24]={0},url[256]={0};
     uint8_t buffer[alarmmelody::chunkBytes];
     size_t buffered=0;
@@ -98,6 +98,7 @@ class OtaService {
   };
   std::unique_ptr<MelodySession> melodies_;
   bool sdMounted_=false;
+  bool melodySyncAfterOta_=false;
   bool configured_ = false;
   bool installRequested_ = false;
   bool requestPending_ = false;

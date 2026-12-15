@@ -2,6 +2,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
+import struct
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,11 +14,11 @@ spec = importlib.util.spec_from_file_location("pack", Path(__file__).with_name("
 pack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pack)
 
-def wav(channels=1):
+def wav(channels=1, amplitude=1000):
     f = io.BytesIO()
     with wave.open(f, "wb") as w:
         w.setparams((channels, 2, 22050, 0, "NONE", "not compressed"))
-        w.writeframes(b"\0\0" * 2205 * channels)
+        w.writeframes(b"".join(struct.pack("<h", round(amplitude*math.sin(2*math.pi*440*i/22050)))*channels for i in range(44100)))
     return f.getvalue()
 
 class MelodyPackageTest(unittest.TestCase):
@@ -32,7 +34,7 @@ class MelodyPackageTest(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
                     self.assertEqual(len(data), item["size"])
     def test_bad_wav(self):
-        for data in (wav(2), wav()[:-1], b"bad"):
+        for data in (wav(2), wav()[:-1], b"bad", wav(amplitude=0), wav(amplitude=10000)):
             with self.assertRaises((ValueError, wave.Error)):
                 pack.inspect(data)
     def test_duplicate_or_traversal(self):

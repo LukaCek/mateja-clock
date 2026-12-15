@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import re
+import struct
 import wave
 import zipfile
 
@@ -19,14 +20,28 @@ def inspect(data):
         raise ValueError("Invalid WAV size")
     if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 != len(data):
         raise ValueError("Invalid RIFF length")
+    if len(data)<44 or data[8:16]!=b"WAVEfmt " or data[36:40]!=b"data" or struct.unpack_from("<IHHIIHHI", data,16)!=(16,1,1,22050,44100,2,16,0x61746164) or int.from_bytes(data[40:44],"little")!=len(data)-44:
+        raise ValueError("Noncanonical PCM header")
     with wave.open(io.BytesIO(data), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (1, 2, 22050, "NONE"):
             raise ValueError("Unsupported WAV format")
         frames = wav.getnframes()
-        if not 1 <= frames <= 22050 * 45:
+        if not 22050 * 2 <= frames <= 22050 * 45:
             raise ValueError("Unsupported duration")
-        if len(wav.readframes(frames)) != frames * 2:
+        pcm=wav.readframes(frames)
+        if len(pcm) != frames * 2:
             raise ValueError("Truncated PCM")
+    # Match the firmware's integer source-level admission guards exactly.
+    energy=first_energy=total=0
+    for i,(sample,) in enumerate(struct.iter_unpack("<h",pcm)):
+        if abs(sample)>9175:
+            raise ValueError("Source peak too high")
+        total+=sample
+        energy+=sample*sample
+        if i<44100:
+            first_energy+=sample*sample
+    if not 164*164*frames <= energy <= 1300*1300*frames or first_energy<104*104*44100 or abs(total)>100*frames:
+        raise ValueError("Source level, initial audibility or DC guard failed")
     return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
             "frames": frames, "duration_seconds": frames / 22050}
 
@@ -35,7 +50,7 @@ def build(out, version, assets=ASSETS):
         raise ValueError("Use a numeric x.y.z asset version")
     source = json.loads((assets / "manifest.json").read_text(encoding="utf-8"))
     items = source["melodies"]
-    if not 1 <= len(items) <= 32:
+    if not 1 <= len(items) <= 5:
         raise ValueError("Invalid melody count")
     entries, seen, files = [], set(), {}
     for item in items:
@@ -58,6 +73,8 @@ def build(out, version, assets=ASSETS):
                 "format": {"codec": "pcm_s16le", "sample_rate": 22050, "channels": 1},
                 "melodies": entries}
     raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+    if len(raw)>2048:
+        raise ValueError("Manifest exceeds the current firmware limit")
     out.mkdir(parents=True, exist_ok=True)
     (out / "melodies-manifest.json").write_bytes(raw)
     for filename, data in files.items():
