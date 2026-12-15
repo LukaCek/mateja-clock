@@ -33,8 +33,8 @@ Unfinished checks and corresponding observed values are distinguished below. Rec
 | C01 | Power disconnected; verify accessible board GND to U5 pin 7 | U5 pin 7 identified on ground plane; SD shell used as the ground reference |
 | C02 | Power disconnected; verify speaker connector terminals map to U5 pins 5 and 8 | Continuity: U5 pin 5 to left terminal (nearest SPEAKER label); pin 8 to right terminal |
 | V01 | Power on; board 5 V rail to confirmed GND, display on, idle | pending |
-| V02 | 3.3 V rail to GND, display on, idle | pending |
-| V03 | U5 pin 6 VDD to GND, display on, idle | pending |
+| V02 | 3.3 V rail to GND, display on, idle | 3.3 V DC; second power bank |
+| V03 | U5 pin 6 VDD to GND, via the S5 pad verified by continuity | About 3.3 V DC initially; 3.289 V DC after stopping playback |
 | V04 | U5 pin 1 shutdown to GND, idle | pending |
 | V05 | U5 pin 2 bypass to GND, idle | pending |
 | V06 | U5 pin 5 / mapped speaker terminal to GND, idle | 1.56 V DC; idle, speaker disconnected, USB power bank |
@@ -45,7 +45,7 @@ Unfinished checks and corresponding observed values are distinguished below. Rec
 | N01 | Differential AC voltage across connected speaker, idle display on, normal high impedance AC V | Approximately 9–23 mV AC; repeated variation, not steady; speaker connected, USB power bank |
 | N02 | Same as N01, display blanked | Approximately 6–30 mV AC in heart/night display; near 6–7 mV at times, 17 mV also observed, brief indicated 30 mV; speaker connected |
 | A01 | Later: attended, bounded low-level 100/200/400 Hz sine, differential AC RMS and DC offset across connected speaker | pending |
-| A02 | Later: repeat V01 and V03 during bounded playback | pending |
+| A02 | Supply during scheduled melody on second power bank; compare to idle | U5 VDD: 3.289 V DC indicated during playback and after stopping; USB 5 V not measured |
 
 ## Additional owner observations
 
@@ -62,6 +62,8 @@ The owner noticed display flicker with the first power bank and reported steadie
 ## Attended listening observations
 
 With the second USB power bank, the owner still heard a brief buzz at a photo transition. A real scheduled alarm started and the owner heard a slight transient at the start; it was not bothersome to him. These are separate observations, not proof of separate root causes. Volume setting and final C3 accessory reconnection were not confirmed in this test. This is not a pass for the complete production-alarm checklist.
+
+The physical SNOOZE button immediately silenced the alarm, and the same alarm later rang again after the snooze interval. Luka reported stopping the melody afterward; a separate repeatability or STOP test was not performed. During the re-ring, the DMM indicated 3.289 V DC at the verified S5/U5 VDD point, unchanged after stopping. This rules out a sustained drop large enough to show on that meter in this test, not a short transient.
 
 ## Safety and interpretation
 
