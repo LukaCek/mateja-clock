@@ -1,0 +1,48 @@
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import wave
+import zipfile
+
+spec = importlib.util.spec_from_file_location("pack", Path(__file__).with_name("package_alarm_melodies.py"))
+pack = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pack)
+
+def wav(channels=1):
+    f = io.BytesIO()
+    with wave.open(f, "wb") as w:
+        w.setparams((channels, 2, 22050, 0, "NONE", "not compressed"))
+        w.writeframes(b"\0\0" * 2205 * channels)
+    return f.getvalue()
+
+class MelodyPackageTest(unittest.TestCase):
+    def test_asset_pack(self):
+        with tempfile.TemporaryDirectory() as d:
+            output = Path(d)
+            m = pack.build(output, "1.0.0")
+            self.assertEqual(len(m["melodies"]), 5)
+            with zipfile.ZipFile(output / "mateja-clock-melodies.zip") as z:
+                self.assertEqual(json.loads(z.read("manifest.json")), m)
+                for item in m["melodies"]:
+                    data = z.read(item["filename"])
+                    self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
+                    self.assertEqual(len(data), item["size"])
+    def test_bad_wav(self):
+        for data in (wav(2), wav()[:-1], b"bad"):
+            with self.assertRaises((ValueError, wave.Error)):
+                pack.inspect(data)
+    def test_duplicate_or_traversal(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for items in ([{"id":"../alarm"}], [{"id":"test","name":"Test"},{"id":"test","name":"Test"}]):
+                (root/"manifest.json").write_text(json.dumps({"melodies":items}))
+                (root/"test.wav").write_bytes(wav())
+                with self.assertRaises(ValueError):
+                    pack.build(root/"out", "1.0.0", root)
+
+if __name__ == "__main__":
+    unittest.main()
