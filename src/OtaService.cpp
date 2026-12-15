@@ -471,7 +471,7 @@ void OtaService::processMelodyManifest() {
     seen|=uint16_t(1u<<slot);
     auto& e=m.entries[m.count++];e.slot=slot;e.size=size;strcpy(e.sha,sha);
   }
-  snprintf(availableVersion_,sizeof(availableVersion_),"%s",m.version);
+  // Asset versions are not verified firmware offers.
   m.nextPending=true; // JSON heap is released before starting another TLS connection.
 }
 

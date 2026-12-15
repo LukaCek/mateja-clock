@@ -50,6 +50,11 @@ int main() {
     int writes = flash.writes;
     assert(boot(false) && saveAlarm(c, key) && flash.writes == writes);
   }
+  assert(melodyIndex() == 0 && !saveMelodyIndex(9));
+  for (uint8_t slot : {1, 2, 3, 4, 5, 6, 7, 8, 0}) {
+    assert(saveMelodyIndex(slot) && boot(false) && melodyIndex() == slot);
+    assert(c.softwareEnabled && c.hour == 6 && c.minute == 55 && key == yesterday);
+  }
   setenv("TZ", "UTC0", 1);
   tzset();
   std::tm time{};

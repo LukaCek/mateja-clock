@@ -175,6 +175,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
   wavStarted_ = false;
   wavProven_ = false;
   wavRestartAttempted_ = false;
+  connectedSlot_ = 0;
   wavProvedAtMs_ = 0;
   wavLastFilePos_ = 0;
   wavDeadlineBaseMs_ = recognizedAtMs;
@@ -245,6 +246,7 @@ bool AlarmAudio::startExternal() {
     logTinyMemory("start-failed");
     return false;
   }
+  connectedSlot_ = path == alarmmelody::path(selected) ? selected : 0;
   sdHeld_ = true;
   logTinyMemory("after-start");
 
@@ -427,7 +429,7 @@ void AlarmAudio::printStatus() const {
       "proved=%s forced_fail=%s gpio=26\n",
       playing_ ? "yes" : "no", sourceStatus_, audioPath_,
       static_cast<unsigned>(volume_), static_cast<unsigned>(libraryVolume()),
-      kAlarmPath, fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
+      alarmmelody::path(connectedSlot_), fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
       static_cast<unsigned long>(recognitionToAudibleMs()),
       static_cast<unsigned long>(recognitionToWavMs()),
       wavProven_ ? "yes" : "no", forcedWavFail_ ? "yes" : "no");

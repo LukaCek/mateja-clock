@@ -26,7 +26,7 @@ constexpr char headers[] =
     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
     "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
     "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
-    "script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+    "script-src 'self'; connect-src 'self'; media-src blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
 constexpr char jsHeaders[] = "HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n"
     "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n";
 constexpr char jsonHeaders[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"
@@ -71,15 +71,22 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 </fieldset></form><output id="result" aria-live="polite"></output>
 <p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></details></section>
 <section><details><summary>Melodija budilke</summary>
-<p id="melodyState"></p><button id="otaMelodies" class="secondary" disabled>Prenesi melodije iz GitHuba</button>
-<p>Prenos se začne po zaprtju seje. Budilka ima prednost; nameščene melodije se ohranijo.</p><label>Izberi nameščeno melodijo<select id="melodyChoice"></select></label>
-<button id="melodySave">Shrani melodijo</button>
-<p>Nove melodije prenesi na telefon pred povezavo z uro. Izberi datoteko WAV (mono PCM16, 22.050 Hz, 2–45 s, brez dodatnih blokov, prilagojena glasnost). Obstoječih datotek ne prepisujemo.</p>
+<p id="melodyState" aria-live="polite"></p>
+<label>Nameščene melodije<select id="melodyChoice"></select></label>
+<button id="melodySave" disabled>Shrani melodijo</button>
+<p id="melodyMissing"></p><button id="otaMelodies" class="secondary" disabled>Prenesi manjkajoče melodije iz GitHuba</button>
+<p id="melodyHint" aria-live="polite"></p>
+<details><summary>Naloži WAV s telefona</summary>
+<p>Za svoj posnetek izberi »Moja melodija«. Za poimenovane melodije uporabi ustrezno datoteko iz paketa. Obstoječih datotek ni mogoče prepisati.</p>
+<p>WAV: mono PCM16, 22.050 Hz, 2–45 s, brez dodatnih blokov, prilagojena glasnost.</p>
 <label>Cilj prenosa<select id="melodyTarget"></select></label>
 <label>Datoteka WAV<input id="melodyFile" type="file" accept=".wav,audio/wav"></label>
-<button id="melodyUpload">Naloži WAV</button><button id="melodyCancel" class="secondary" hidden>Prekliči prenos</button>
+<p id="previewLabel" hidden>Poslušaj na telefonu, ne na uri:</p>
+<audio id="melodyPreview" style="width:100%" hidden controls preload="none"></audio>
+<button id="melodyUpload" disabled>Naloži WAV</button>
+<p>Nalaganje ne zažene zvoka in ne spremeni izbrane melodije.</p></details>
+<button id="melodyCancel" class="secondary" hidden>Prekliči prenos</button>
 <p id="melodyProgress" aria-live="polite"></p>
-<p>Nalaganje ne zažene zvoka in ne spremeni izbrane melodije.</p>
 </details></section>
 <section><details><summary>Fotografije · Immich</summary>
 <p id="photoState"></p>

@@ -33,6 +33,9 @@ uint16_t alarmmelody::available() {
 }
 bool MelodyUpload::begin(uint8_t slot,uint32_t bytes,uint32_t checksum,bool requireCrc) {
   if(active() || slot==0 || slot>=alarmmelody::count || !alarmmelody::sizeOk(bytes))return false;
+  // Manual imports must not accidentally occupy an immutable catalog slot.
+  // OTA instead verifies the release manifest's SHA-256 before finish().
+  if(requireCrc && !alarmmelody::matchesCatalog(slot,checksum))return false;
   SdArbiter::Guard guard;
   if(!guard || SD.exists(alarmmelody::path(slot)))return false;
   if(!directory("/clock")||!directory("/clock/audio")||!directory("/clock/audio/melodies"))return false;

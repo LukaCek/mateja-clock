@@ -16,7 +16,7 @@ MAX_BYTES = 2 * 1024 * 1024
 ID = re.compile(r"[a-z0-9_]{1,48}")
 
 def inspect(data):
-    if not 44 <= len(data) <= MAX_BYTES:
+    if len(data) % 2 or not 44 <= len(data) <= MAX_BYTES:
         raise ValueError("Invalid WAV size")
     if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 != len(data):
         raise ValueError("Invalid RIFF length")

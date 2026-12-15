@@ -102,6 +102,7 @@ class AlarmAudio {
   // Held across the entire external-WAV playback so worker/sync/photo SD work
   // cannot starve the audio library's reads. Released on stop/fallback.
   bool sdHeld_ = false;
+  uint8_t connectedSlot_ = 0;
   uint32_t recognizedAtMs_ = 0;
   uint32_t firstAudibleStartMs_ = 0;
   uint32_t wavStartMs_ = 0;

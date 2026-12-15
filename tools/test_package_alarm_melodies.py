@@ -33,6 +33,13 @@ class MelodyPackageTest(unittest.TestCase):
                     data = z.read(item["filename"])
                     self.assertEqual(hashlib.sha256(data).hexdigest(), item["sha256"])
                     self.assertEqual(len(data), item["size"])
+    def test_partial_sample(self):
+        data = bytearray(wav()) + b'\0'
+        struct.pack_into('<I', data, 4, len(data)-8)
+        struct.pack_into('<I', data, 40, len(data)-44)
+        with self.assertRaises(ValueError):
+            pack.inspect(data)
+
     def test_bad_wav(self):
         for data in (wav(2), wav()[:-1], b"bad", wav(amplitude=0), wav(amplitude=10000)):
             with self.assertRaises((ValueError, wave.Error)):

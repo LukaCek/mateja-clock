@@ -36,4 +36,6 @@ class PortalServices {
   MelodyUpload melodyUpload_;
   uint16_t melodyMask_ = 1;
   bool melodyScanned_ = false;
+  bool chunkReply_ = false;
+  char chunkJson_[224]{};
 };

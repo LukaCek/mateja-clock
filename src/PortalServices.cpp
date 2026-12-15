@@ -381,6 +381,7 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     } else if (!strcmp(op,"melodyChunk") && form.count==3 &&
                alarmmelody::number(form.get("offset"),offset,alarmmelody::maxBytes)) {
       ok=melodyUpload_.append(offset,form.get("data"));
+      chunkReply_=ok;
     } else if (!strcmp(op,"melodyFinish") && form.count==1) {
       ok=melodyUpload_.finish();
       melodyMask_=alarmmelody::available();
@@ -515,6 +516,15 @@ void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
 }
 
 const char* PortalServices::describe(const PortalWifi& wifi) {
+  // Avoid reloading photo settings and allocating a full response ~460 times
+  // per built-in WAV. Token is 32 hexadecimal characters from PortalWifi.
+  if (chunkReply_) {
+    chunkReply_ = false;
+    const int n = snprintf(chunkJson_, sizeof(chunkJson_),
+        "{\"token\":\"%s\",\"result\":\"%s\",\"melodyUploading\":true,\"melodyOffset\":%lu}",
+        wifi.token, saved, static_cast<unsigned long>(melodyUpload_.offset()));
+    return n > 0 && size_t(n) < sizeof(chunkJson_) ? chunkJson_ : "{}";
+  }
   auto photos = storedPhotos();
   DynamicJsonDocument doc(3072);
   doc["token"] = wifi.token;

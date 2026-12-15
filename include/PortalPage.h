@@ -230,12 +230,21 @@ for(const op of ['ntfy','ntfyTest'])el(op).onclick=()=>settings({
 });
 function drawMelodies(d){
   const choice=el('melodyChoice'), target=el('melodyTarget');
-  const chosen=choice.value, dest=target.value;
+  const dest=target.value,missing=[];
   choice.replaceChildren();target.replaceChildren();
   melodyNames.forEach((name,id)=>{
     if(d.melodyMask&(1<<id))choice.add(new Option(name,String(id)));
-    else if(id)target.add(new Option(name,String(id)));
+    else if(id&&id<6)missing.push(name);
   });
+  for(const id of [6,7,8,1,2,3,4,5]){
+    if(!(d.melodyMask&(1<<id)))target.add(new Option(melodyNames[id],String(id)));
+  }
+  el('melodyMissing').textContent=!d.sd?'Kartica SD ni na voljo.':missing.length?
+    'Manjkajo: '+missing.join(', '):'Vseh pet melodij je nameščenih.';
+  el('otaMelodies').hidden=!missing.length||!d.sd;
+  el('melodyHint').textContent=d.otaStaged==='melodies'?'Prenos je pripravljen. Pritisni Zapri sejo spodaj.':
+    !d.sd||!missing.length?'':!d.repo?'Najprej nastavi repozitorij v razdelku za posodobitve.':
+    'Prenos se začne po zaprtju seje. Budilka ima prednost.';
   choice.value=String(d.melodyId);
   if(choice.selectedIndex<0)choice.value='0';
   if([...target.options].some(o=>o.value===dest))target.value=dest;
@@ -246,6 +255,15 @@ function drawMelodies(d){
   el('melodyUpload').disabled=blocked||!target.options.length||!!d.melodyUploading||melodyTransferring;
   el('melodyCancel').hidden=!d.melodyUploading&&!melodyTransferring;
 }
+el('melodyFile').onchange=()=>{
+  const file=el('melodyFile').files[0],player=el('melodyPreview');
+  player.pause();
+  if(player.src)URL.revokeObjectURL(player.src);
+  player.removeAttribute('src');
+  player.hidden=el('previewLabel').hidden=!file;
+  if(file)player.src=URL.createObjectURL(file);
+  player.load();
+};
 el('melodySave').onclick=()=>settings({op:'melodySelect',id:el('melodyChoice').value});
 async function melodyRequest(values){
   const r=await fetch('/settings',{method:'POST',cache:'no-store',
@@ -253,7 +271,10 @@ async function melodyRequest(values){
     body:new URLSearchParams(values).toString()});
   if(!r.ok)throw Error('Povezava ni uspela.');
   const d=await r.json();
-  if(d.token!==token||d.result!=='Nastavitve so shranjene.')throw Error(d.result||'Prenos ni uspel.');
+  // PortalServices renews the session token on every accepted POST.
+  if(!d.token||d.token===token)throw Error('Osveži stran in preveri stanje prenosa.');
+  token=d.token;
+  if(d.result!=='Nastavitve so shranjene.')throw Error(d.result||'Prenos ni uspel.');
   return d;
 }
 function melodyCrc(data){

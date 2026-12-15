@@ -8,6 +8,11 @@ constexpr uint8_t count = 9;
 constexpr uint32_t maxBytes = 44 + 22050u * 2u * 45u;
 constexpr uint32_t minBytes = 44 + 22050u * 2u * 2u;
 constexpr size_t chunkBytes = 1536;
+// File identity for manual imports, not a cryptographic authenticity check.
+inline bool matchesCatalog(uint8_t slot, uint32_t crc) {
+  static const uint32_t catalog[] = {0, 0xcae86c80, 0x07f2aeba, 0x89f73be9, 0x7d6550ba, 0x997a0620};
+  return slot > 0 && slot < count && (slot >= 6 || crc == catalog[slot]);
+}
 inline const char* path(uint8_t id) {
   static const char* const paths[count] = {
     "/clock/audio/alarm.wav",
