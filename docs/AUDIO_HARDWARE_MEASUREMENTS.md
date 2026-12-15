@@ -22,29 +22,38 @@ Date: 2026-12-15. Owner-reported measurements and visual identification; no firm
 - BM235 manual, 18 August 2017: https://storage.eleshop.eu/files/BM235-Manual-EEVblog_update_Aug_2017.pdf
 - Normal AC voltage ranges specified 45–440 Hz (2% + 3 digits; tighter at 50–60 Hz). Do not use DMM to qualify broadband music, startup transient peaks, or RF noise. AC mV range has separate input peak/DC-bias and frequency limits.
 
-## Pending measurements
+## Measurements and remaining checks
 
-All entries below are **NOT MEASURED**. Record polarity, meter mode/range, supply source, firmware, display state and volume where applicable. Use only voltage/resistance sockets COM and V/ohm; never current range across an output.
+Unfinished checks and corresponding observed values are distinguished below. Record polarity, meter mode/range, supply source, firmware, display state and volume where applicable. Use only voltage/resistance sockets COM and V/ohm; never current range across an output.
 
 | ID | Conditions / points | Result |
 | --- | --- | --- |
-| R01 | Power disconnected; short probe tips, ohms | pending |
-| R02 | Speaker unplugged from PCB; measure directly across leads; subtract R01 | pending |
-| C01 | Power disconnected; verify accessible board GND to U5 pin 7 | pending |
-| C02 | Power disconnected; verify speaker connector terminals map to U5 pins 5 and 8 | pending |
+| R01 | Power disconnected; short probe tips, ohms | 0 Ω displayed; continuity beep with tips shorted |
+| R02 | Speaker unplugged from PCB; measure directly across leads; subtract R01 | 6.0 Ω settled, about 6.4 Ω initially (owner-reported direct measurement); did not subtract a separate lead reading because the short displayed 0 Ω |
+| C01 | Power disconnected; verify accessible board GND to U5 pin 7 | U5 pin 7 identified on ground plane; SD shell used as the ground reference |
+| C02 | Power disconnected; verify speaker connector terminals map to U5 pins 5 and 8 | Continuity: U5 pin 5 to left terminal (nearest SPEAKER label); pin 8 to right terminal |
 | V01 | Power on; board 5 V rail to confirmed GND, display on, idle | pending |
 | V02 | 3.3 V rail to GND, display on, idle | pending |
 | V03 | U5 pin 6 VDD to GND, display on, idle | pending |
 | V04 | U5 pin 1 shutdown to GND, idle | pending |
 | V05 | U5 pin 2 bypass to GND, idle | pending |
-| V06 | U5 pin 5 / mapped speaker terminal to GND, idle | pending |
-| V07 | U5 pin 8 / mapped speaker terminal to GND, idle | pending |
-| V08 | DC differential across connected speaker, pin 5 minus pin 8, idle | pending |
+| V06 | U5 pin 5 / mapped speaker terminal to GND, idle | 1.56 V DC; idle, speaker disconnected, USB power bank |
+| V07 | U5 pin 8 / mapped speaker terminal to GND, idle | Approximately 1.56 V DC; idle, speaker disconnected, USB power bank |
+| V08a | DC differential at connector, speaker disconnected, pin 5 minus pin 8, idle | About 7 mV indicated; USB power bank |
+| V08 | DC differential across connected speaker, idle | pending |
 | V09 | Repeat V01,V02,V03,V08 with display blanked | pending |
-| N01 | Differential AC voltage across connected speaker, idle display on, normal high impedance AC V | pending |
-| N02 | Same as N01, display blanked | pending |
+| N01 | Differential AC voltage across connected speaker, idle display on, normal high impedance AC V | Approximately 9–23 mV AC; repeated variation, not steady; speaker connected, USB power bank |
+| N02 | Same as N01, display blanked | Approximately 6–30 mV AC in heart/night display; near 6–7 mV at times, 17 mV also observed, brief indicated 30 mV; speaker connected |
 | A01 | Later: attended, bounded low-level 100/200/400 Hz sine, differential AC RMS and DC offset across connected speaker | pending |
 | A02 | Later: repeat V01 and V03 during bounded playback | pending |
+
+## Additional owner observations
+
+- R1 and R2 each read approximately 10 kΩ in circuit with power disconnected. R1 initially showed OL in continuity mode; the 10 kΩ reading is from resistance mode.
+- R7 and R8 each settled near 0 Ω in circuit and both are marked `000`. This does not establish a cause for the pop.
+- C5 appeared undamaged on visual inspection; capacitance was not measured.
+- With all power and the speaker disconnected, each speaker connector terminal read approximately 10 kΩ to the SD shell used as GND. Resistance directly between the terminals was not measured.
+- For N01 and N02 the BM235 was in ordinary AC voltage mode, not VFD. These are displayed readings, not captured peak values or a measurement of audible level. The ranges overlap and the observations do not establish that either display state is quieter or identify the cause of the noise.
 
 ## Safety and interpretation
 
