@@ -4,6 +4,18 @@ import pytest
 from tools.export_legacy_disabled import disabled_settings
 
 
+def test_melody_upload(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    exe = tmp_path / 'melody'
+    subprocess.run([
+        'g++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-fsanitize=undefined', '-fno-sanitize-recover=all',
+        '-Itests/store', '-Iinclude', 'tests/store/melody.cpp',
+        'src/MelodyUpload.cpp', '-o', str(exe),
+    ], check=True, cwd=root)
+    subprocess.run([exe], check=True, cwd=root)
+
+
 def test_real_device_store_faults(tmp_path):
     root = Path(__file__).resolve().parents[1]
     exe = tmp_path / "store"

@@ -2,7 +2,7 @@ name: Beta CI
 
 on:
   push:
-    branches: ["feature/storage-v2-qualification"]
+    branches: ["feature/storage-v2-qualification", "feature/gentle-alarm-melodies"]
   pull_request:
 
 permissions:
@@ -24,7 +24,7 @@ jobs:
       - name: Native regressions
         run: pio test -e native
       - name: Python, storage and architecture contracts
-        run: python -m pytest -q tests
+        run: python -m pytest -q tests tools/test_package_alarm_melodies.py
       - name: Tiny PCM sanitizers and adapter model
         run: |
           mkdir -p /tmp/opencode

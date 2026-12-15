@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <atomic>
+#include <memory>
+#include "MelodyUpload.h"
 
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
@@ -39,6 +41,7 @@ class OtaService {
   const char* available() const { return availableVersion_; }
   const char* error() const { return lastError_; }
   bool requestUpdate();
+  bool requestMelodySync();
   bool canQueuePortalRequest() const;
   bool queuePortalRequest(portalota::Action action);
   void tickPortalRequest(const Conditions&, bool stationRestored);
@@ -58,6 +61,11 @@ class OtaService {
   bool beginManifest();
   void pumpManifest(const Conditions& conditions);
   void processManifest();
+  void processMelodyManifest();
+  void nextMelody();
+  bool beginMelodyDownload();
+  void pumpMelodyDownload(const Conditions& conditions);
+  void finishMelodyDownload();
   bool beginFirmwareDownload();
   void pumpFirmwareDownload(const Conditions& conditions);
   const char* openUrl(const char* initialUrl, std::uint32_t expectedSize,
@@ -74,6 +82,23 @@ class OtaService {
   char repository_[96] = {0};
   char manifestUrl_[256] = {0};
   char firmwareUrl_[256] = {0};
+  struct MelodyEntry {
+    uint8_t slot=0;
+    uint32_t size=0;
+    char sha[65]={0};
+  };
+  struct MelodySession {
+    MelodyEntry entries[5];
+    uint8_t count=0,next=0,downloaded=0,skipped=0;
+    bool file=false,nextPending=false;
+    char version[24]={0},url[256]={0};
+    uint8_t buffer[alarmmelody::chunkBytes];
+    size_t buffered=0;
+    MelodyUpload upload;
+  };
+  std::unique_ptr<MelodySession> melodies_;
+  bool sdMounted_=false;
+  bool melodySyncAfterOta_=false;
   bool configured_ = false;
   bool installRequested_ = false;
   bool requestPending_ = false;

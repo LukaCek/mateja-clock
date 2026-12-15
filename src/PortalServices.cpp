@@ -362,16 +362,49 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     result_ = "Najprej zapri sejo v brskalniku ali prekliči zahtevo OTA.";
     return;
   }
-  if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall")) {
+  if (!strncmp(op,"melody",6)) {
+    uint32_t slot=0,bytes=0,crc=0,offset=0;
+    bool ok=false;
+    if (!strcmp(op,"melodyCancel") && form.count==1) {
+      melodyUpload_.cancel();ok=true;
+    } else if (!sdMounted) {
+      melodyUpload_.cancel();
+    } else if (!strcmp(op,"melodySelect") && form.count==2 &&
+               !melodyUpload_.active() && alarmmelody::number(form.get("id"),slot,alarmmelody::count-1)) {
+      melodyMask_=alarmmelody::available();
+      ok=(melodyMask_&(1u<<slot)) && storage::saveMelodyIndex(uint8_t(slot));
+    } else if (!strcmp(op,"melodyBegin") && form.count==4 &&
+               alarmmelody::number(form.get("id"),slot,alarmmelody::count-1) &&
+               alarmmelody::number(form.get("bytes"),bytes,alarmmelody::maxBytes) &&
+               alarmmelody::number(form.get("crc"),crc,UINT32_MAX)) {
+      ok=melodyUpload_.begin(uint8_t(slot),bytes,crc);
+    } else if (!strcmp(op,"melodyChunk") && form.count==3 &&
+               alarmmelody::number(form.get("offset"),offset,alarmmelody::maxBytes)) {
+      ok=melodyUpload_.append(offset,form.get("data"));
+      chunkReply_=ok;
+    } else if (!strcmp(op,"melodyFinish") && form.count==1) {
+      ok=melodyUpload_.finish();
+      melodyMask_=alarmmelody::available();
+    }
+    result_=ok?saved:storageError;
+    return;
+  }
+  if (melodyUpload_.active()) {
+    result_="Najprej dokončaj ali prekliči prenos melodije.";
+    return;
+  }
+  if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall") || !strcmp(op,"otaMelodies")) {
     const char* confirm = form.get("confirm");
     const char* repo = form.get("repo");
     if (form.count != 3 || !confirm || strcmp(confirm,"yes") || !repo ||
-        !ota || !ota->canQueuePortalRequest() || strcmp(repo,ota->repository())) {
+        !ota || !ota->canQueuePortalRequest() || strcmp(repo,ota->repository()) ||
+        (!strcmp(op,"otaMelodies") && !sdMounted)) {
       result_ = "Preveri shranjeni repozitorij in stanje posodobitev.";
       return;
     }
-    otaAction_ = !strcmp(op,"otaInstall") ? portalota::Action::Install :
-                                           portalota::Action::Check;
+    otaAction_ = !strcmp(op,"otaMelodies") ? portalota::Action::Melodies :
+                 !strcmp(op,"otaInstall") ? portalota::Action::Install :
+                                            portalota::Action::Check;
     result_ = "Zahteva je pripravljena. Za začetek pritisni Zapri sejo v brskalniku.";
     return;
   }
@@ -483,11 +516,28 @@ void PortalServices::tick(PortalWifi& wifi, TimeService& clock, uint32_t now) {
 }
 
 const char* PortalServices::describe(const PortalWifi& wifi) {
+  // Avoid reloading photo settings and allocating a full response ~460 times
+  // per built-in WAV. Token is 32 hexadecimal characters from PortalWifi.
+  if (chunkReply_) {
+    chunkReply_ = false;
+    const int n = snprintf(chunkJson_, sizeof(chunkJson_),
+        "{\"token\":\"%s\",\"result\":\"%s\",\"melodyUploading\":true,\"melodyOffset\":%lu}",
+        wifi.token, saved, static_cast<unsigned long>(melodyUpload_.offset()));
+    return n > 0 && size_t(n) < sizeof(chunkJson_) ? chunkJson_ : "{}";
+  }
   auto photos = storedPhotos();
   DynamicJsonDocument doc(3072);
   doc["token"] = wifi.token;
   doc["busy"] = busy();
   doc["result"] = result_;
+  if (!melodyScanned_) {
+    melodyMask_=sdMounted?alarmmelody::available():1;
+    melodyScanned_=true;
+  }
+  doc["melodyMask"]=melodyMask_;
+  doc["melodyId"]=storage::melodyIndex();
+  doc["melodyUploading"]=melodyUpload_.active();
+  doc["melodyOffset"]=melodyUpload_.offset();
   doc["url"] = photos.baseUrl;
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;
@@ -501,7 +551,8 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
     doc["available"] = ota->available();
     doc["otaError"] = ota->error();
     doc["otaAllowed"] = ota->canQueuePortalRequest();
-    doc["otaStaged"] = otaAction_ == portalota::Action::Install ? "install" :
+    doc["otaStaged"] = otaAction_ == portalota::Action::Melodies ? "melodies" :
+                       otaAction_ == portalota::Action::Install ? "install" :
                        otaAction_ == portalota::Action::Check ? "check" : "";
   }
   if (anniversaryData) {

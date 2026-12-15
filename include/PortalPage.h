@@ -6,6 +6,8 @@ const el=id=>document.getElementById(id);
 const form=el('edit'), pass=el('password'), mode=el('mode'), result=el('result');
 let token='', busy=false, timer, serviceBusy=false, initialized=false, page=0;
 let wifiSummary='', savedRepo='';
+let melodyTransferring=false, melodyCancelled=false;
+const melodyNames=['Originalna melodija','Jutranja rosa','Gozdno jutro','Sončni vzhod','Tihi travnik','Ob potočku','Moja melodija 1','Moja melodija 2','Moja melodija 3'];
 const messages=['','Preveri ime in geslo (8–63 znakov ali 64 šestnajstiških števk).',
  'To omrežje že obstaja. Izberi Uredi.','Seznam je poln. Najprej odstrani omrežje.',
  'Preizkušam povezavo …','Povezava ni uspela. Preveri omrežje in geslo. Nastavitve niso spremenjene.',
@@ -32,8 +34,6 @@ function edit(item){
 }
 function draw(data){
   token=data.token;
-  el('sessionState').dataset.ready='yes';
-  el('sessionState').textContent='Lokalna povezava z uro';
   busy=data.result===4;
   el('total').textContent=data.items.length+'/10';
   el('connection').textContent=data.connected>=0?'Povezano: '+data.items[data.connected][0]:
@@ -43,14 +43,8 @@ function draw(data){
   list.textContent='';
   data.items.forEach(([ssid,hidden],i)=>{
     const row=document.createElement('div');
-    row.className='network-row';
-    const name=document.createElement('span');
-    name.className='network-name';
-    name.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
-    row.appendChild(name);
-    const actions=document.createElement('span');
-    actions.className='network-actions';
-    row.appendChild(actions);
+    row.textContent=ssid+(hidden?' · skrito':'')+(i===data.connected?' · povezano':'');
+    row.appendChild(document.createElement('br'));
     for(const label of ['Uredi','Odstrani']){
       const b=document.createElement('button');
       b.textContent=label;
@@ -60,7 +54,7 @@ function draw(data){
         if(label==='Uredi')edit([ssid,hidden]);
         else if(confirm('Odstranim omrežje »'+ssid+'«?'))send({op:'delete',ssid,confirm:'yes'});
       };
-      actions.appendChild(b);
+      row.appendChild(b);
     }
     list.appendChild(row);
   });
@@ -70,6 +64,7 @@ function draw(data){
   if(busy)timer=setTimeout(()=>send(),1200);
 }
 async function send(values){
+  if(melodyTransferring)return;
   clearTimeout(timer);
   busy=true;
   let opts={cache:'no-store'};
@@ -86,8 +81,6 @@ async function send(values){
     draw(await r.json());
     if(!busy)settings();
   }catch{
-    el('sessionState').dataset.ready='no';
-    el('sessionState').textContent='Povezava ni potrjena';
     result.textContent='Preveri povezavo z uro in osveži stran. Seja je morda zaključena.';
   }
 }
@@ -102,7 +95,7 @@ form.onsubmit=e=>{
 };
 let poll,fetching=false,operation='',retries=0;
 async function settings(values){
-  if(fetching||busy||(serviceBusy&&values&&values.op!=='cancel'))return;
+  if(melodyTransferring||fetching||busy||(serviceBusy&&values&&values.op!=='cancel'))return;
   clearTimeout(poll);
   fetching=serviceBusy=true;
   const opts={cache:'no-store'};
@@ -118,9 +111,8 @@ async function settings(values){
     if(!d.token)throw Error();
     retries=0;
     token=d.token;
-    el('sessionState').dataset.ready='yes';
-    el('sessionState').textContent='Lokalna povezava z uro';
     serviceBusy=d.busy;
+    drawMelodies(d);
     el('feedback').textContent=d.result;
     el('abort').hidden=!serviceBusy;
     el('build').textContent='Nameščena različica: '+d.version+' · revizija: '+(d.revision||'ni podatka');
@@ -138,15 +130,17 @@ async function settings(values){
       (d.available?' · Preverjena različica: '+d.available:'')+
       (d.otaError?' · '+(otaError[d.otaError]||d.otaError):'');
     el('otaCheck').disabled=el('otaInstall').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy;
+    el('otaMelodies').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy||!d.sd||!!d.melodyUploading;
     el('saveRepo').disabled=!d.ota||!!d.otaStaged||serviceBusy;
     el('otaCancel').hidden=!d.otaStaged;
     el('otaIntent').textContent=d.otaStaged?
-      (d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
+      (d.otaStaged==='melodies'?'Prenos melodij je pripravljen.':d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
       ' Pritisni Zapri sejo spodaj.': '';
     if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
       el('repo').value=savedRepo;
     el('photoState').textContent=(d.name||'Ni albuma')+' · Sinhronizacija: '+d.sync;
     const metrics=el('metrics');
+    metrics.style.display='block';
     metrics.replaceChildren();
     for(const [label,value] of [
       ['Revizija',d.revision||'Ni podatka'],['Wi-Fi zdaj',d.online?'Povezano':'Ni povezave'],
@@ -158,12 +152,8 @@ async function settings(values){
       ['Zadnje napake',[d.syncError&&d.syncError!=='none'?'Immich: '+d.syncError:'',
         d.notifyError?'NTFY: napaka povezave':'',d.ota==='failed'?'OTA: napaka posodobitve':''].filter(Boolean).join(' · ')||'Ni zabeleženih napak']
     ]){
-      const p=document.createElement('div');
-      p.className='metric';
-      const key=document.createElement('span'), val=document.createElement('b');
-      key.textContent=label;
-      val.textContent=value;
-      p.append(key,val);
+      const p=document.createElement('p');
+      p.textContent=label+': '+value;
       metrics.appendChild(p);
     }
     el('security').textContent=(d.topics?'Temi sta nastavljeni':'Temi nista nastavljeni')+' · '+(d.bearer?'Žeton je nastavljen':'Brez žetona')+' · '+(d.custom?'Lastno potrdilo':'Privzeto potrdilo');
@@ -196,8 +186,6 @@ async function settings(values){
       operation='';
     }
   }catch{
-    el('sessionState').dataset.ready='no';
-    el('sessionState').textContent='Povezava ni potrjena';
     el('feedback').textContent='Preveri povezavo in osveži stran.';
     if(++retries<=6)poll=setTimeout(()=>settings(),1800);
   }finally{fetching=false}
@@ -216,7 +204,7 @@ el('saveRepo').onclick=()=>{
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
     settings({op:'ota',repo,confirm:'yes'});
 };
-for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico']]){
+for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico'],['otaMelodies','Prenesem manjkajoče melodije']]){
   el(id).onclick=()=>{
     if(!savedRepo||el('repo').value.trim()!==savedRepo){
       el('feedback').textContent='Najprej shrani repozitorij.';
@@ -240,5 +228,102 @@ for(const op of ['ntfy','ntfyTest'])el(op).onclick=()=>settings({
   auth:el('auth').value,token:el('auth').value==='replace'?el('bearer').value:'',
   ca:el('ca').value,pem:el('ca').value==='custom'?el('pem').value.replace(/\r?\n/g,'|'):''
 });
+function drawMelodies(d){
+  const choice=el('melodyChoice'), target=el('melodyTarget');
+  const dest=target.value,missing=[];
+  choice.replaceChildren();target.replaceChildren();
+  melodyNames.forEach((name,id)=>{
+    if(d.melodyMask&(1<<id))choice.add(new Option(name,String(id)));
+    else if(id&&id<6)missing.push(name);
+  });
+  for(const id of [6,7,8,1,2,3,4,5]){
+    if(!(d.melodyMask&(1<<id)))target.add(new Option(melodyNames[id],String(id)));
+  }
+  el('melodyMissing').textContent=!d.sd?'Kartica SD ni na voljo.':missing.length?
+    'Manjkajo: '+missing.join(', '):'Vseh pet melodij je nameščenih.';
+  el('otaMelodies').hidden=!missing.length||!d.sd;
+  el('melodyHint').textContent=d.otaStaged==='melodies'?'Prenos je pripravljen. Pritisni Zapri sejo spodaj.':
+    !d.sd||!missing.length?'':!d.repo?'Najprej nastavi repozitorij v razdelku za posodobitve.':
+    'Prenos se začne po zaprtju seje. Budilka ima prednost.';
+  choice.value=String(d.melodyId);
+  if(choice.selectedIndex<0)choice.value='0';
+  if([...target.options].some(o=>o.value===dest))target.value=dest;
+  el('melodyState').textContent='Shranjeno: '+(melodyNames[d.melodyId]||melodyNames[0])+
+    ((d.melodyMask&(1<<d.melodyId))?'':' · manjka, uporabljen bo original');
+  const blocked=!!d.busy||!!d.otaStaged||!d.sd;
+  el('melodySave').disabled=blocked||!!d.melodyUploading||melodyTransferring;
+  el('melodyUpload').disabled=blocked||!target.options.length||!!d.melodyUploading||melodyTransferring;
+  el('melodyCancel').hidden=!d.melodyUploading&&!melodyTransferring;
+}
+el('melodyFile').onchange=()=>{
+  const file=el('melodyFile').files[0],player=el('melodyPreview');
+  player.pause();
+  if(player.src)URL.revokeObjectURL(player.src);
+  player.removeAttribute('src');
+  player.hidden=el('previewLabel').hidden=!file;
+  if(file)player.src=URL.createObjectURL(file);
+  player.load();
+};
+el('melodySave').onclick=()=>settings({op:'melodySelect',id:el('melodyChoice').value});
+async function melodyRequest(values){
+  const r=await fetch('/settings',{method:'POST',cache:'no-store',
+    headers:{'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams(values).toString()});
+  if(!r.ok)throw Error('Povezava ni uspela.');
+  const d=await r.json();
+  // PortalServices renews the session token on every accepted POST.
+  if(!d.token||d.token===token)throw Error('Osveži stran in preveri stanje prenosa.');
+  token=d.token;
+  if(d.result!=='Nastavitve so shranjene.')throw Error(d.result||'Prenos ni uspel.');
+  return d;
+}
+function melodyCrc(data){
+  let crc=0xffffffff;
+  for(const x of data){
+    crc^=x;
+    for(let b=0;b<8;b++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  }
+  return (crc^0xffffffff)>>>0;
+}
+el('melodyCancel').onclick=async()=>{
+  if(melodyTransferring){melodyCancelled=true;return;}
+  if(fetching||busy||serviceBusy)return;
+  try{await melodyRequest({op:'melodyCancel'});}catch{}
+  settings();
+};
+el('melodyUpload').onclick=async()=>{
+  if(melodyTransferring||fetching||busy||serviceBusy)return;
+  const file=el('melodyFile').files[0],id=el('melodyTarget').value;
+  if(!file||!id||file.size<88244||file.size>1984544){el('melodyProgress').textContent='Izberi WAV dolžine 2–45 s.';return;}
+  melodyTransferring=true;melodyCancelled=false;
+  el('melodySave').disabled=el('melodyUpload').disabled=true;
+  el('melodyCancel').hidden=false;
+  clearTimeout(poll);clearTimeout(timer);
+  try{
+    const data=new Uint8Array(await file.arrayBuffer());
+    const started=await melodyRequest({op:'melodyBegin',id,bytes:data.length,crc:melodyCrc(data)});
+    if(!started.melodyUploading||started.melodyOffset!==0)throw Error('Prenos se ni začel.');
+    for(let offset=0;offset<data.length;){
+      if(melodyCancelled)throw Error('Prenos preklican.');
+      const chunk=data.subarray(offset,offset+1536);
+      let hex='';
+      for(const b of chunk)hex+=b.toString(16).padStart(2,'0');
+      const d=await melodyRequest({op:'melodyChunk',offset,data:hex});
+      offset+=chunk.length;
+      if(d.melodyOffset!==offset||!d.melodyUploading)throw Error('Neusklajen prenos.');
+      el('melodyProgress').textContent='Nalaganje: '+Math.floor(100*offset/data.length)+' %';
+    }
+    if(melodyCancelled)throw Error('Prenos preklican.');
+    const done=await melodyRequest({op:'melodyFinish'});
+    if(done.melodyUploading||!(done.melodyMask&(1<<Number(id))))throw Error('Datoteka ni potrjena.');
+    el('melodyProgress').textContent='Melodija je naložena. Izberi jo in shrani.';
+  }catch(e){
+    try{await melodyRequest({op:'melodyCancel'});}catch{}
+    el('melodyProgress').textContent=e.message+' Prejšnje melodije so ohranjene.';
+  }finally{
+    melodyTransferring=false;
+    settings();
+  }
+};
 send();
 )JS";

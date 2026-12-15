@@ -8,6 +8,8 @@
 #include <cstdio>
 
 #include "SdArbiter.h"
+#include "DeviceStore.h"
+#include "MelodyUpload.h"
 #include "hardware_pins.h"
 #include "NtfyOwnerPolicy.h"
 
@@ -173,6 +175,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
   wavStarted_ = false;
   wavProven_ = false;
   wavRestartAttempted_ = false;
+  connectedSlot_ = 0;
   wavProvedAtMs_ = 0;
   wavLastFilePos_ = 0;
   wavDeadlineBaseMs_ = recognizedAtMs;
@@ -192,6 +195,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
 
 bool AlarmAudio::startExternal() {
   if (!mediaAvailable_) return false;
+  const uint8_t selected = storage::melodyIndex();
   const char* path = kAlarmPath;
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   if (diagnosticWavPath_ != nullptr) path = diagnosticWavPath_;
@@ -217,15 +221,32 @@ bool AlarmAudio::startExternal() {
   if (!SdArbiter::take(kSdWaitMs)) {
     return false;
   }
-  if (
+  // Preserve the explicit diagnostic path. Production selections are fixed
+  // IDs, checked under the existing SD lease, with legacy WAV fallback.
+  if (path == kAlarmPath && selected && alarmmelody::validFile(selected))
+    path = alarmmelody::path(selected);
+  auto connect = [&](const char* chosen) {
 #if !defined(MATEJA_TINY_PCM_WAV)
-      !SD.exists(kAlarmPath) || !wavIsPlayable(kAlarmPath) ||
+    if (!SD.exists(chosen) || !wavIsPlayable(chosen)) return false;
 #endif
-      !audio_.connecttoFS(SD, path)) {
+    return audio_.connecttoFS(SD, chosen);
+  };
+  bool connected = connect(path);
+  if (!connected && path != kAlarmPath
+#if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
+      && diagnosticWavPath_ == nullptr
+#endif
+      ) {
+    audio_.stopSong();
+    path = kAlarmPath;
+    connected = connect(path);
+  }
+  if (!connected) {
     SdArbiter::give();
     logTinyMemory("start-failed");
     return false;
   }
+  connectedSlot_ = path == alarmmelody::path(selected) ? selected : 0;
   sdHeld_ = true;
   logTinyMemory("after-start");
 
@@ -408,7 +429,7 @@ void AlarmAudio::printStatus() const {
       "proved=%s forced_fail=%s gpio=26\n",
       playing_ ? "yes" : "no", sourceStatus_, audioPath_,
       static_cast<unsigned>(volume_), static_cast<unsigned>(libraryVolume()),
-      kAlarmPath, fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
+      alarmmelody::path(connectedSlot_), fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
       static_cast<unsigned long>(recognitionToAudibleMs()),
       static_cast<unsigned long>(recognitionToWavMs()),
       wavProven_ ? "yes" : "no", forcedWavFail_ ? "yes" : "no");
