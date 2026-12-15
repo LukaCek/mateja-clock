@@ -55,6 +55,10 @@ Unfinished checks and corresponding observed values are distinguished below. Rec
 - With all power and the speaker disconnected, each speaker connector terminal read approximately 10 kΩ to the SD shell used as GND. Resistance directly between the terminals was not measured.
 - For N01 and N02 the BM235 was in ordinary AC voltage mode, not VFD. These are displayed readings, not captured peak values or a measurement of audible level. The ranges overlap and the observations do not establish that either display state is quieter or identify the cause of the noise.
 
+## Repeat after changing USB power source
+
+The owner noticed display flicker with the first power bank and reported steadier display operation after switching to a second one. No supply rail or ripple was measured, and the USB cable was not independently confirmed unchanged. With the speaker connected, no playback, and the BM235 across the speaker terminals in normal AC voltage mode, the second power bank gave a steady indicated value near 0 V AC in both the normal display and heart/night display states. The first power bank readings are retained in N01/N02. The result supports a power-source-dependent difference in this setup; a zero display is not proof of no ripple, noise, or startup transients.
+
 ## Safety and interpretation
 
 BTL speaker outputs are not ground. Do not ground either output, connect an earth-referenced scope clip to a speaker terminal, or bridge IC pins. Use insulated probes on accessible verified points; power off before moving clips. Disconnect all power before resistance or continuity checks. No need to desolder anything. Stop if unexpected DC differential, supply sag, heating, distortion, or loss of control.
