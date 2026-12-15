@@ -1,6 +1,10 @@
 #include "OtaService.h"
 
 #include "DeviceStore.h"
+#include "SdArbiter.h"
+#include <SD.h>
+#include <ArduinoJson.h>
+#include <new>
 #include <esp_partition.h>
 #include <esp_system.h>
 
@@ -80,6 +84,7 @@ bool extractHost(const char* url, char* output, std::size_t capacity) {
 extern "C" bool verifyRollbackLater() { return true; }
 
 void OtaService::begin(bool sdMounted) {
+  sdMounted_=sdMounted;
   configured_ = loadRepository(sdMounted);
   mbedtls_sha256_init(&sha_);
 
@@ -134,7 +139,7 @@ bool OtaService::queuePortalRequest(portalota::Action action) {
   if (!canQueuePortalRequest() || !portalRequest_.queue(action, millis())) return false;
   availableVersion_[0] = lastError_[0] = 0;
   Serial.printf("[OTA] portal request waiting for station action=%s\n",
-                action == portalota::Action::Install ? "install" : "check");
+                action == portalota::Action::Install ? "install" : action == portalota::Action::Melodies ? "melodies" : "check");
   return true;
 }
 
@@ -154,7 +159,8 @@ void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
   } else if (decision == portalota::Decision::Timeout) {
     fail("Wi-Fi/time unavailable after setup");
   } else {
-    const bool accepted = action == portalota::Action::Install ?
+    const bool accepted = action == portalota::Action::Melodies ? requestMelodySync() :
+                          action == portalota::Action::Install ?
                           requestUpdate() : requestCheck();
     if (!accepted) fail("portal OTA request rejected");
   }
@@ -190,6 +196,19 @@ bool OtaService::requestUpdate() {
   availableVersion_[0] = lastError_[0] = 0;
   installRequested_ = true;
   requestPending_ = true;
+  return true;
+}
+
+bool OtaService::requestMelodySync() {
+  if(!sdMounted_ || !canQueuePortalRequest())return false;
+  melodies_.reset(new(std::nothrow) MelodySession);
+  if(!melodies_)return false;
+  const int n=snprintf(melodies_->url,sizeof(melodies_->url),
+      "https://github.com/%s/releases/latest/download/melodies-manifest.json",repository_);
+  if(n<=0 || size_t(n)>=sizeof(melodies_->url)){melodies_.reset();return false;}
+  availableVersion_[0]=lastError_[0]=0;
+  installRequested_=false;
+  requestPending_=true;
   return true;
 }
 
@@ -250,8 +269,14 @@ void OtaService::update(const Conditions& conditions) {
     startConnection(false);
     return;
   }
+  if (melodies_ && busy() && (!conditions.rebootSafe || !conditions.timeValid ||
+      !conditions.wifiConnected || conditions.alarmAudioPlaying)) {
+    abortDownload("melody sync safety window or connection lost",true);
+    return;
+  }
   if (state_ == otalogic::OtaState::kDownloading) {
-    pumpFirmwareDownload(conditions);
+    if(melodies_)pumpMelodyDownload(conditions);
+    else pumpFirmwareDownload(conditions);
     return;
   }
   if (state_ == otalogic::OtaState::kChecking) {
@@ -286,9 +311,14 @@ void OtaService::startConnection(bool firmware) {
 
 void OtaService::connectTask(void* context) {
   auto& self = *static_cast<OtaService*>(context);
-  self.connectionError_ = self.firmwareConnection_
-      ? self.openUrl(self.firmwareUrl_, self.manifest_.size, true)
-      : self.openUrl(self.manifestUrl_, 0, false);
+  if(self.melodies_) {
+    const auto& m=*self.melodies_;
+    self.connectionError_=self.openUrl(m.url,m.file?m.entries[m.next].size:0,m.file);
+  } else {
+    self.connectionError_ = self.firmwareConnection_
+        ? self.openUrl(self.firmwareUrl_, self.manifest_.size, true)
+        : self.openUrl(self.manifestUrl_, 0, false);
+  }
   if (self.connectionError_ || self.cancelConnection_) self.closeHttp();
   self.connectionDone_.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
@@ -307,6 +337,7 @@ void OtaService::finishConnection(const Conditions& c) {
   connecting_ = false;
   if (cancelReason_) abortDownload(cancelReason_, true);
   else if (connectionError_) fail(connectionError_);
+  else if (melodies_ && melodies_->file) beginMelodyDownload();
   else if (firmwareConnection_) beginFirmwareDownload();
   else beginManifest();
 }
@@ -344,7 +375,10 @@ void OtaService::pumpManifest(const Conditions& conditions) {
   if (read <= 0) return;
   manifestReceived_ += static_cast<std::uint32_t>(read);
   lastDataMs_ = millis();
-  if (manifestReceived_ == manifestExpected_) processManifest();
+  if (manifestReceived_ == manifestExpected_) {
+    if(melodies_)processMelodyManifest();
+    else processManifest();
+  }
 }
 
 void OtaService::processManifest() {
@@ -377,6 +411,142 @@ void OtaService::processManifest() {
                 manifest_.version, static_cast<unsigned>(manifest_.size));
   state_ = otalogic::OtaState::kIdle;
   if (installRequested_) startConnection(true);
+}
+
+void OtaService::processMelodyManifest() {
+  closeHttp();
+  manifestJson_[manifestReceived_]=0;
+  auto& m=*melodies_;
+  DynamicJsonDocument doc(3072);
+  if(deserializeJson(doc,manifestJson_) || doc["schema"]!=1 ||
+     !doc["product"].is<const char*>() || strcmp(doc["product"].as<const char*>(),"mateja-clock-melodies") ||
+     !doc["format"]["codec"].is<const char*>() ||
+     strcmp(doc["format"]["codec"].as<const char*>(),"pcm_s16le") ||
+     doc["format"]["sample_rate"]!=22050 || doc["format"]["channels"]!=1) {
+    fail("melody manifest invalid");return;
+  }
+  const char* version=doc["version"].as<const char*>();
+  otalogic::SemVer sem;
+  if(!version || strlen(version)>=sizeof(m.version) || !otalogic::parseSemVer(version,sem)){
+    fail("melody version invalid");return;
+  }
+  strcpy(m.version,version);
+  JsonArrayConst list=doc["melodies"].as<JsonArrayConst>();
+  if(list.isNull() || list.size()==0 || list.size()>5){fail("melody count invalid");return;}
+  uint16_t seen=0;
+  for(JsonObjectConst item:list){
+    const char* id=item["id"].as<const char*>();
+    const char* filename=item["filename"].as<const char*>();
+    const char* sha=item["sha256"].as<const char*>();
+    uint8_t slot=0;
+    if(id && filename){
+      for(uint8_t i=1;i<=5;++i){
+        const char* name=strrchr(alarmmelody::path(i),'/')+1;
+        const size_t n=strlen(name)-4;
+        if(!strcmp(filename,name) && strlen(id)==n && !strncmp(id,name,n)){slot=i;break;}
+      }
+    }
+    const uint32_t size=item["size"].as<uint32_t>();
+    if(!slot || (seen&(1u<<slot)) || !item["size"].is<uint32_t>() ||
+       !alarmmelody::sizeOk(size) || !sha || strlen(sha)!=64 ||
+       strspn(sha,"0123456789abcdef")!=64){
+      fail("melody entry invalid");return;
+    }
+    seen|=uint16_t(1u<<slot);
+    auto& e=m.entries[m.count++];e.slot=slot;e.size=size;strcpy(e.sha,sha);
+  }
+  snprintf(availableVersion_,sizeof(availableVersion_),"%s",m.version);
+  nextMelody();
+}
+
+void OtaService::nextMelody() {
+  auto& m=*melodies_;
+  while(m.next<m.count){
+    const auto& e=m.entries[m.next];
+    bool exists=false,valid=false;
+    {
+      SdArbiter::Guard guard;
+      if(!guard){fail("melody SD busy");return;}
+      exists=SD.exists(alarmmelody::path(e.slot));
+      if(exists)valid=alarmmelody::validFile(e.slot);
+    }
+    if(exists){
+      if(!valid){fail("existing melody invalid; repair on SD");return;}
+      ++m.skipped;++m.next;continue; // Preserve existing/custom audio.
+    }
+    const char* name=strrchr(alarmmelody::path(e.slot),'/')+1;
+    const int n=snprintf(m.url,sizeof(m.url),
+        "https://github.com/%s/releases/download/v%s/%s",repository_,m.version,name);
+    if(n<=0 || size_t(n)>=sizeof(m.url)){fail("melody URL invalid");return;}
+    // Do not open the SD file or hold a lease while TLS connects.
+    m.file=true;
+    startConnection(false);
+    return;
+  }
+  Serial.printf("[OTA_MELODIES] complete downloaded=%u preserved=%u\n",unsigned(m.downloaded),unsigned(m.skipped));
+  melodies_.reset();
+  state_=otalogic::OtaState::kIdle;
+}
+
+bool OtaService::beginMelodyDownload() {
+  auto& m=*melodies_;
+  const auto& e=m.entries[m.next];
+  if(!m.upload.begin(e.slot,e.size,0,false)){
+    abortDownload("melody SD stage failed",false);return false;
+  }
+  received_=0;m.buffered=0;lastDataMs_=millis();
+  mbedtls_sha256_free(&sha_);mbedtls_sha256_init(&sha_);
+  if(mbedtls_sha256_starts_ret(&sha_,0)!=0){
+    abortDownload("melody SHA-256 init failed",false);return false;
+  }
+  shaOpen_=true;
+  state_=otalogic::OtaState::kDownloading;
+  return true;
+}
+
+void OtaService::pumpMelodyDownload(const Conditions& c) {
+  if(!c.rebootSafe || c.alarmActive || c.alarmAudioPlaying || !c.timeValid || !c.wifiConnected){
+    abortDownload("melody sync preempted",true);return;
+  }
+  auto& m=*melodies_;
+  const auto& e=m.entries[m.next];
+  const int available=stream_?stream_->available():0;
+  if(available<=0){
+    if(!stream_ || !stream_->connected() || millis()-lastDataMs_>=kReadIdleTimeoutMs)
+      abortDownload("melody connection lost or timeout",false);
+    return;
+  }
+  const size_t n=min<size_t>(min<size_t>(size_t(available),sizeof(m.buffer)-m.buffered),e.size-received_);
+  const int got=stream_->read(m.buffer+m.buffered,n);
+  if(got<=0)return;
+  lastDataMs_=millis();
+  if(mbedtls_sha256_update_ret(&sha_,m.buffer+m.buffered,size_t(got))!=0){
+    abortDownload("melody hash failed",false);return;
+  }
+  received_+=uint32_t(got);m.buffered+=size_t(got);
+  if(m.buffered==sizeof(m.buffer) || received_==e.size){
+    if(!m.upload.appendRaw(received_-uint32_t(m.buffered),m.buffer,m.buffered)){
+      abortDownload("melody SD write or WAV validation failed",false);return;
+    }
+    m.buffered=0;
+  }
+  if(received_==e.size)finishMelodyDownload();
+}
+
+void OtaService::finishMelodyDownload() {
+  auto& m=*melodies_;
+  const auto& e=m.entries[m.next];
+  unsigned char digest[32];char hex[65];
+  if(!shaOpen_ || mbedtls_sha256_finish_ret(&sha_,digest)!=0){
+    abortDownload("melody SHA-256 finish failed",false);return;
+  }
+  shaOpen_=false;mbedtls_sha256_free(&sha_);
+  bytesToHex(digest,sizeof(digest),hex);
+  if(strcmp(hex,e.sha)){abortDownload("melody SHA-256 mismatch",false);return;}
+  closeHttp();
+  if(!m.upload.finish()){abortDownload("melody publication failed",false);return;}
+  ++m.downloaded;++m.next;m.file=false;
+  nextMelody();
 }
 
 bool OtaService::beginFirmwareDownload() {
@@ -536,6 +706,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
 
 void OtaService::abortDownload(const char* reason, bool cancelled) {
   closeHttp();
+  melodies_.reset();
   if (otaOpen_) {
     esp_ota_abort(otaHandle_);
     otaOpen_ = false;
@@ -550,6 +721,7 @@ void OtaService::abortDownload(const char* reason, bool cancelled) {
 }
 
 void OtaService::fail(const char* reason) {
+  melodies_.reset();
   std::snprintf(lastError_, sizeof(lastError_), "%s", reason);
   state_ = otalogic::OtaState::kFailed;
   Serial.printf("[OTA] failed reason=%s\n", reason);

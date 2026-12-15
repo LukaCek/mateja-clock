@@ -71,7 +71,8 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 </fieldset></form><output id="result" aria-live="polite"></output>
 <p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></details></section>
 <section><details><summary>Melodija budilke</summary>
-<p id="melodyState"></p><label>Izberi nameščeno melodijo<select id="melodyChoice"></select></label>
+<p id="melodyState"></p><button id="otaMelodies" class="secondary" disabled>Prenesi melodije iz GitHuba</button>
+<p>Prenos se začne po zaprtju seje. Budilka ima prednost; nameščene melodije se ohranijo.</p><label>Izberi nameščeno melodijo<select id="melodyChoice"></select></label>
 <button id="melodySave">Shrani melodijo</button>
 <p>Nove melodije prenesi na telefon pred povezavo z uro. Izberi datoteko WAV (mono PCM16, 22.050 Hz, 2–45 s, brez dodatnih blokov, prilagojena glasnost). Obstoječih datotek ne prepisujemo.</p>
 <label>Cilj prenosa<select id="melodyTarget"></select></label>

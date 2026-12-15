@@ -31,7 +31,7 @@ uint16_t alarmmelody::available() {
   for(uint8_t i=1;i<count;++i)if(validFile(i))mask|=uint16_t(1u<<i);
   return mask;
 }
-bool MelodyUpload::begin(uint8_t slot,uint32_t bytes,uint32_t checksum) {
+bool MelodyUpload::begin(uint8_t slot,uint32_t bytes,uint32_t checksum,bool requireCrc) {
   if(active() || slot==0 || slot>=alarmmelody::count || !alarmmelody::sizeOk(bytes))return false;
   SdArbiter::Guard guard;
   if(!guard || SD.exists(alarmmelody::path(slot)))return false;
@@ -41,7 +41,7 @@ bool MelodyUpload::begin(uint8_t slot,uint32_t bytes,uint32_t checksum) {
   File f=SD.open(tmp,FILE_WRITE);
   if(!f || f.size()!=0)return false;
   f.close();
-  slot_=slot;bytes_=bytes;offset_=0;expected_=checksum;crc_=0xffffffffu;
+  slot_=slot;bytes_=bytes;offset_=0;expected_=checksum;crc_=0xffffffffu;requireCrc_=requireCrc;
   energy_=firstEnergy_=0; samples_=firstSamples_=0;sum_=0;
   return true;
 }
@@ -63,8 +63,14 @@ bool MelodyUpload::append(uint32_t offset,const char* hex) {
   if(!n || n>alarmmelody::chunkBytes || n>bytes_-offset_ || (n&1) ||
      (offset_==0 && n<44))return false;
   uint8_t buf[alarmmelody::chunkBytes];
-  if(!alarmmelody::unhex(hex,buf,n) ||
-      (offset_==0 && !alarmmelody::headerOk(buf,bytes_))){cancel();return false;}
+  if(!alarmmelody::unhex(hex,buf,n)){cancel();return false;}
+  return appendRaw(offset,buf,n);
+}
+bool MelodyUpload::appendRaw(uint32_t offset,const uint8_t* buf,size_t n) {
+  if(!active() || offset!=offset_ || !buf || !n || n>alarmmelody::chunkBytes ||
+     n>bytes_-offset_ || (n&1) || (offset_==0 && (n<44 || !alarmmelody::headerOk(buf,bytes_)))){
+    cancel();return false;
+  }
   SdArbiter::Guard guard;
   if(!guard){cancel();return false;}
   char tmp[96];temporary(slot_,tmp);
@@ -88,7 +94,7 @@ bool MelodyUpload::append(uint32_t offset,const char* hex) {
 bool MelodyUpload::finish() {
   if(!active())return false;
   const uint8_t slot=slot_;cancel();
-  if(offset_!=bytes_ || (crc_^0xffffffffu)!=expected_ || !samples_ || !firstSamples_)return false;
+  if(offset_!=bytes_ || (requireCrc_ && (crc_^0xffffffffu)!=expected_) || !samples_ || !firstSamples_)return false;
   // Reject silence, excessive source-level RMS and obvious DC offset.
   // Approximately -46 to -28 dBFS RMS; initial two seconds >= -50 dBFS.
   const uint64_t minSquare=uint64_t(164)*164,maxSquare=uint64_t(1300)*1300;

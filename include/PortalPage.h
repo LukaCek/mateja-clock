@@ -130,10 +130,11 @@ async function settings(values){
       (d.available?' · Preverjena različica: '+d.available:'')+
       (d.otaError?' · '+(otaError[d.otaError]||d.otaError):'');
     el('otaCheck').disabled=el('otaInstall').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy;
+    el('otaMelodies').disabled=!d.otaAllowed||!!d.otaStaged||serviceBusy||!d.sd||!!d.melodyUploading;
     el('saveRepo').disabled=!d.ota||!!d.otaStaged||serviceBusy;
     el('otaCancel').hidden=!d.otaStaged;
     el('otaIntent').textContent=d.otaStaged?
-      (d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
+      (d.otaStaged==='melodies'?'Prenos melodij je pripravljen.':d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
       ' Pritisni Zapri sejo spodaj.': '';
     if(!serviceBusy&&d.result==='Nastavitve so shranjene.'&&operation==='ota')
       el('repo').value=savedRepo;
@@ -203,7 +204,7 @@ el('saveRepo').onclick=()=>{
   if(repo&&confirm('Zaupam viru posodobitev '+repo+' in ga želim shraniti.'))
     settings({op:'ota',repo,confirm:'yes'});
 };
-for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico']]){
+for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovejšo razpoložljivo različico'],['otaMelodies','Prenesem manjkajoče melodije']]){
   el(id).onclick=()=>{
     if(!savedRepo||el('repo').value.trim()!==savedRepo){
       el('feedback').textContent='Najprej shrani repozitorij.';
@@ -279,7 +280,8 @@ el('melodyUpload').onclick=async()=>{
   clearTimeout(poll);clearTimeout(timer);
   try{
     const data=new Uint8Array(await file.arrayBuffer());
-    await melodyRequest({op:'melodyBegin',id,bytes:data.length,crc:melodyCrc(data)});
+    const started=await melodyRequest({op:'melodyBegin',id,bytes:data.length,crc:melodyCrc(data)});
+    if(!started.melodyUploading||started.melodyOffset!==0)throw Error('Prenos se ni začel.');
     for(let offset=0;offset<data.length;){
       if(melodyCancelled)throw Error('Prenos preklican.');
       const chunk=data.subarray(offset,offset+1536);
@@ -291,7 +293,8 @@ el('melodyUpload').onclick=async()=>{
       el('melodyProgress').textContent='Nalaganje: '+Math.floor(100*offset/data.length)+' %';
     }
     if(melodyCancelled)throw Error('Prenos preklican.');
-    await melodyRequest({op:'melodyFinish'});
+    const done=await melodyRequest({op:'melodyFinish'});
+    if(done.melodyUploading||!(done.melodyMask&(1<<Number(id))))throw Error('Datoteka ni potrjena.');
     el('melodyProgress').textContent='Melodija je naložena. Izberi jo in shrani.';
   }catch(e){
     try{await melodyRequest({op:'melodyCancel'});}catch{}

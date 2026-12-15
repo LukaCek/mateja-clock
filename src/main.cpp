@@ -2470,8 +2470,12 @@ void executeCommand(const char* command) {
       Serial.printf("[OTA] update request=%s\n",
                     !setupPortal.stationRestored() ? "rejected" :
                      otaService->requestUpdate() ? "accepted" : "rejected");
+    } else if (std::strcmp(action, "melodies") == 0) {
+      Serial.printf("[OTA] melody request=%s\n",
+                    !setupPortal.stationRestored() ? "rejected" :
+                     otaService->requestMelodySync() ? "accepted" : "rejected");
     } else {
-      Serial.println("[OTA] usage: !ota status|check|update");
+      Serial.println("[OTA] usage: !ota status|check|update|melodies");
     }
     return;
   }

@@ -392,16 +392,18 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     result_="Najprej dokončaj ali prekliči prenos melodije.";
     return;
   }
-  if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall")) {
+  if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall") || !strcmp(op,"otaMelodies")) {
     const char* confirm = form.get("confirm");
     const char* repo = form.get("repo");
     if (form.count != 3 || !confirm || strcmp(confirm,"yes") || !repo ||
-        !ota || !ota->canQueuePortalRequest() || strcmp(repo,ota->repository())) {
+        !ota || !ota->canQueuePortalRequest() || strcmp(repo,ota->repository()) ||
+        (!strcmp(op,"otaMelodies") && !sdMounted)) {
       result_ = "Preveri shranjeni repozitorij in stanje posodobitev.";
       return;
     }
-    otaAction_ = !strcmp(op,"otaInstall") ? portalota::Action::Install :
-                                           portalota::Action::Check;
+    otaAction_ = !strcmp(op,"otaMelodies") ? portalota::Action::Melodies :
+                 !strcmp(op,"otaInstall") ? portalota::Action::Install :
+                                            portalota::Action::Check;
     result_ = "Zahteva je pripravljena. Za začetek pritisni Zapri sejo v brskalniku.";
     return;
   }
@@ -539,7 +541,8 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
     doc["available"] = ota->available();
     doc["otaError"] = ota->error();
     doc["otaAllowed"] = ota->canQueuePortalRequest();
-    doc["otaStaged"] = otaAction_ == portalota::Action::Install ? "install" :
+    doc["otaStaged"] = otaAction_ == portalota::Action::Melodies ? "melodies" :
+                       otaAction_ == portalota::Action::Install ? "install" :
                        otaAction_ == portalota::Action::Check ? "check" : "";
   }
   if (anniversaryData) {

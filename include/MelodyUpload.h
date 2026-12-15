@@ -5,7 +5,8 @@
 // SD lease survives a request; preemption leaves only an ignored .part file.
 class MelodyUpload {
  public:
-  bool begin(uint8_t slot, uint32_t bytes, uint32_t checksum);
+  bool begin(uint8_t slot, uint32_t bytes, uint32_t checksum, bool requireCrc=true);
+  bool appendRaw(uint32_t offset,const uint8_t* data,size_t n);
   bool append(uint32_t offset, const char* hex);
   bool finish();
   void cancel() { slot_=0; }
@@ -13,6 +14,7 @@ class MelodyUpload {
   uint32_t offset() const { return offset_; }
  private:
   uint8_t slot_=0;
+  bool requireCrc_=true;
   uint32_t bytes_=0, offset_=0, expected_=0, crc_=0xffffffffu;
   uint64_t energy_=0, firstEnergy_=0;
   uint32_t samples_=0, firstSamples_=0;

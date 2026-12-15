@@ -2,7 +2,7 @@
 #include <cstdint>
 
 namespace portalota {
-enum class Action : uint8_t { None, Check, Install };
+enum class Action : uint8_t { None, Check, Install, Melodies };
 enum class Decision : uint8_t { Wait, Dispatch, Timeout, Alarm };
 constexpr uint32_t kReconnectDeadlineMs = 120000;
 
