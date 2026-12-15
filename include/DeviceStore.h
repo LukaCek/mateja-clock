@@ -10,6 +10,8 @@ bool healthy();
 bool loadAlarm(bool mounted, alarmclock::AlarmConfig&, int64_t&);
 bool saveAlarm(const alarmclock::AlarmConfig&, int64_t);
 uint8_t brightness();
+uint8_t melodyIndex();
+bool saveMelodyIndex(uint8_t value);
 bool saveBrightness(uint8_t value);
 bool relationship(anniversary::RelationshipDate& date);
 bool saveRelationship(const anniversary::RelationshipDate& date);

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "PortalOtaPolicy.h"
+#include "MelodyUpload.h"
 
 class PortalWifi;
 class TimeService;
@@ -32,4 +33,7 @@ class PortalServices {
   const char* result_ = "";
   char* response_ = nullptr;
   char* albums_ = nullptr;
+  MelodyUpload melodyUpload_;
+  uint16_t melodyMask_ = 1;
+  bool melodyScanned_ = false;
 };

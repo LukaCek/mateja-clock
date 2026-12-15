@@ -35,96 +35,30 @@ constexpr char page[] = R"HTML(<!doctype html><html lang="sl"><meta charset="utf
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Mateja Clock · Nastavitve</title>
 <style>
-:root{color-scheme:light;--paper:#f5f2ee;--surface:#fffdfb;--ink:#302a28;
---muted:#6d625d;--line:#ded7d1;--accent:#8d494e;--accent-hover:#74383d;
---wash:#f3e5e3;--green:#48664d;--radius:9px}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:640px;margin:auto;padding:28px 20px 36px}
-header{margin-bottom:26px}
-.brandline{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:17px;border-bottom:1px solid var(--line)}
-.brand{font:600 24px/1.1 Georgia,serif;letter-spacing:-.7px;color:var(--ink)}
-.brand i{font-style:normal;color:var(--accent)}
-.brandline a{font-size:13px;font-weight:600;color:var(--muted);text-decoration:none;padding:8px 0}
-h1{font-size:28px;line-height:1.2;letter-spacing:-.7px;font-weight:650;margin:25px 0 7px}
-h2{font-size:13px;font-weight:650;margin:0 0 10px;color:var(--muted)}
-p{margin:0 0 12px;color:var(--muted);overflow-wrap:anywhere}
-.intro{max-width:40ch;font-size:15px;margin-bottom:12px}
-.session{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin:0}
-.session:before{content:"";width:8px;height:8px;border-radius:50%;background:#a89484;flex:none}
-.session[data-ready="yes"]{color:var(--green)}
-.session[data-ready="yes"]:before{background:var(--green)}
-.group{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;margin-bottom:23px}
-section+section{border-top:1px solid var(--line)}
-summary{display:flex;align-items:center;gap:12px;min-height:76px;padding:14px 16px;cursor:pointer;list-style:none}
-summary::-webkit-details-marker{display:none}
-summary:after{content:"";border-right:1.6px solid var(--muted);border-top:1.6px solid var(--muted);
-width:8px;height:8px;transform:rotate(45deg);margin:0 4px 0 auto;flex:none}
-details[open]>summary:after{transform:rotate(135deg)}
-details[open]>summary{border-bottom:1px solid var(--line)}
-.summary-label{display:block;min-width:0;flex:1}
-.summary-label strong{display:block;font-size:16px;font-weight:650}
-.summary-label small{display:block;font-size:13px;color:var(--muted);margin-top:3px;line-height:1.35}
-.symbol{width:24px;height:24px;flex:none;color:var(--accent)}
-.symbol svg{width:24px;height:24px;display:block;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.count{font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
-.content{padding:18px 16px 20px;overflow-wrap:anywhere}
-.content>p:last-child{margin-bottom:0}
-label{display:block;font-size:14px;font-weight:550;margin:0 0 12px}
-input:not([type=checkbox]),select,textarea{display:block;width:100%;min-height:44px;margin:6px 0 0;
-padding:10px 11px;background:var(--surface);border:1px solid #bfb3aa;color:var(--ink);
-font:400 16px/1.4 system-ui,sans-serif;border-radius:6px}
-textarea{min-height:90px;resize:vertical}
-input::placeholder{color:#82766e;opacity:1}
-input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;vertical-align:middle;margin:0 7px 0 0}
-button{display:block;width:100%;min-height:44px;margin:9px 0 0;padding:10px 13px;border:1px solid transparent;
-border-radius:6px;background:var(--accent);color:white;font:600 14px/1.35 system-ui,sans-serif;cursor:pointer}
-button:hover:not(:disabled){background:var(--accent-hover)}
-button.secondary,#cancel,#networks button{background:transparent;color:var(--ink);border-color:#cfc4bc}
-button.secondary:hover:not(:disabled),#cancel:hover:not(:disabled),#networks button:hover:not(:disabled){background:var(--wash)}
-button:disabled{opacity:.48;cursor:default}
-a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-fieldset{border:0;margin:0;padding:0;min-width:0}
-#edit{border-top:1px solid var(--line);margin-top:17px;padding-top:16px}
-#entry input[type=password],#entry input[type=text]{margin-bottom:10px}
-#choices{margin-top:10px}
-#networks{margin:12px 0}
-.network-row{border-top:1px solid var(--line);padding:11px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.network-name{flex:1;min-width:110px;font-weight:550;overflow-wrap:anywhere}
-.network-actions{display:flex;gap:6px;flex-wrap:wrap}
-#networks button{width:auto;margin:0;min-height:38px;font-size:13px;padding:7px 10px}
-#networks button:last-child{color:var(--accent)}
-.metric{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:10px 0;margin:0;font-size:14px}
-.metric span{color:var(--muted);flex:1}
-.metric b{font-weight:550;text-align:right;max-width:58%;overflow-wrap:anywhere}
-#metrics .metric:last-child{border-bottom:0}
-.note{font-size:13px;color:var(--muted);line-height:1.5;margin:12px 0}
-.status{background:var(--paper);border-radius:6px;padding:10px 12px;font-size:14px;color:var(--ink);margin:0 0 14px}
-.status:empty,#otaIntent:empty,output:empty{display:none}
-output{display:block;color:var(--accent);font-size:14px;font-weight:550;overflow-wrap:anywhere}
-#result:not(:empty){margin:12px 0}
-#otaIntent:not(:empty){background:var(--wash);padding:10px 12px;border-radius:6px;color:var(--accent);margin-top:12px}
-.footer{border-top:1px solid var(--line);padding-top:16px;scroll-margin-top:12px}
-.footer p{font-size:13px}
-.feedback{position:sticky;bottom:0;background:var(--paper);z-index:2;display:flow-root}
-#feedback:not(:empty){border:1px solid var(--line);background:var(--surface);padding:11px 12px;border-radius:6px;margin:8px 0}
-#abort{margin:0 0 8px}
-@media(min-width:520px){main{padding:40px 32px}.content{padding:22px 24px}summary{padding:16px 24px}}
-@media(max-width:350px){main{padding:18px 12px}summary{padding:12px;gap:9px}.content{padding:14px 12px}.metric{display:block}.metric b{display:block;text-align:left;max-width:none}}
-</style>
-<main>
-<header><div class="brandline"><span class="brand">mateja<i>.</i></span><a href="#session-end">Zapri sejo</a></div>
-<h1>Nastavitve ure</h1><p class="intro">Uredi nastavitve neposredno na uri. Internet na telefonu ni potreben.</p>
-<p class="session" id="sessionState" role="status">Vzpostavljam lokalno povezavo …</p></header>
-<h2>Sistem</h2><div class="group">
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4M7 11h3l2-3 2 6 2-3h1"/></svg></span><span class="summary-label"><strong>Stanje naprave</strong><small>Različica, pomnilnik in povezave</small></span></summary><div class="content"><div class="metric"><span>Različica</span><b>)HTML" MATEJA_CLOCK_VERSION
-    "</b></div><div class=\"metric\"><span>Fotografije na uri</span><b>";
+*{box-sizing:border-box}body{margin:0 auto;padding:32px 20px;max-width:520px;
+background:#191615;color:#fff4e6;font:16px/1.5 system-ui,sans-serif}
+h1,h2,p{margin:0 0 12px}h1{font-size:30px}h2{font-size:18px}
+small{color:#ffa48c;letter-spacing:2px}section{border:1px solid #493932;
+border-radius:18px;padding:18px;background:#28211f;margin:18px 0}
+div{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid #493932}
+p,span{color:#dcc6b9}button{width:100%;padding:14px;border:0;border-radius:14px;
+background:#ffa48c;color:#271a16;font:inherit;font-weight:bold}
+input:not([type=checkbox]),select,textarea{display:block;width:100%;margin:6px 0 14px;padding:12px;
+background:#191615;border:1px solid #816357;color:inherit;font:inherit;border-radius:10px}
+button{margin:6px 0}button:disabled{opacity:.5}#networks button,#cancel{background:#473632;color:inherit}
+#networks,#networks div{display:block;overflow-wrap:anywhere}#networks button{padding:7px;width:auto;margin-right:8px}
+fieldset{border:0;margin:0;padding:0}output{color:#ffa48c;display:block;margin:10px 0}
+summary{cursor:pointer;font-size:18px;font-weight:bold}details[open] summary{margin-bottom:14px}
+section{overflow-wrap:anywhere}button.secondary{color:inherit;background:#473632}
+aside{position:sticky;bottom:0;background:#191615;display:flow-root}
+</style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
+<p>Začasna povezava z uro. Sejo lahko zapreš tukaj ali na uri.</p>
+<section><details><summary>Stanje naprave</summary><div>Različica<b>)HTML" MATEJA_CLOCK_VERSION
+    "</b></div><div>Fotografije na uri<b>";
 constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
-<button id="refresh" class="secondary">Osveži stanje</button></div></details></section></div>
-<h2>Povezava in vsebina</h2><div class="group">
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 9a15 15 0 0 1 18 0M6 13a10 10 0 0 1 12 0M9 17a5 5 0 0 1 6 0"/><circle cx="12" cy="21" r=".7"/></svg></span><span class="summary-label"><strong>Wi-Fi</strong><small>Shranjena omrežja</small></span><span id="total" class="count"></span></summary><div class="content"><p class="status" id="connection">Povezujem se z uro …</p>
-<p class="note">Preizkus preveri le povezavo in naslov IP. Internet ni potreben. NTFY, Immich in posodobitve med sejo mirujejo.</p>
+<button id="refresh" class="secondary">Osveži stanje</button></details></section>
+<section><details open><summary>Wi-Fi <span id="total"></span></summary><p id="connection">Povezujem se z uro …</p>
+<p>Preizkus preveri le povezavo in naslov IP. Internet ni potreben. NTFY, Immich in posodobitve med sejo mirujejo.</p>
 <div id="networks"></div><button id="add" disabled>Dodaj Wi-Fi omrežje</button>
 <form id="edit" hidden autocomplete="off" method="post"><fieldset>
 <label>Ime omrežja (SSID)<input id="ssid" required maxlength="32" autocapitalize="off" spellcheck="false"></label>
@@ -135,9 +69,19 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <input id="visible" type="checkbox"> Pokaži geslo</label>
 <button>Preizkusi in shrani</button><button type="button" id="cancel">Zavrzi spremembe</button>
 </fieldset></form><output id="result" aria-live="polite"></output>
-<p class="note">Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></div></details></section>
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-5 4 4 4-5 5 6"/></svg></span><span class="summary-label"><strong>Fotografije</strong><small>Album Immich</small></span></summary><div class="content">
-<p id="photoState" class="status"></p>
+<p>Če telefon izgubi povezavo, se ponovno poveži z omrežjem ure in odpri to stran.</p></details></section>
+<section><details><summary>Melodija budilke</summary>
+<p id="melodyState"></p><label>Izberi nameščeno melodijo<select id="melodyChoice"></select></label>
+<button id="melodySave">Shrani melodijo</button>
+<p>Nove melodije prenesi na telefon pred povezavo z uro. Izberi datoteko WAV (mono PCM16, 22.050 Hz, 2–45 s, brez dodatnih blokov, prilagojena glasnost). Obstoječih datotek ne prepisujemo.</p>
+<label>Cilj prenosa<select id="melodyTarget"></select></label>
+<label>Datoteka WAV<input id="melodyFile" type="file" accept=".wav,audio/wav"></label>
+<button id="melodyUpload">Naloži WAV</button><button id="melodyCancel" class="secondary" hidden>Prekliči prenos</button>
+<p id="melodyProgress" aria-live="polite"></p>
+<p>Nalaganje ne zažene zvoka in ne spremeni izbrane melodije.</p>
+</details></section>
+<section><details><summary>Fotografije · Immich</summary>
+<p id="photoState"></p>
 <label>Strežnik HTTPS<input id="photoUrl" type="url" maxlength="127"></label>
 <label>Ključ API<input id="photoKey" type="password" maxlength="255" autocomplete="new-password" placeholder="Prazno: obdrži obstoječi ključ"></label>
 <button id="albums" class="secondary">Pridobi albume</button>
@@ -145,42 +89,40 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <button id="prev" class="secondary" hidden>Prejšnji albumi</button>
 <button id="next" class="secondary" hidden>Naslednji albumi</button>
 <label>ID albuma (tudi za ročni vnos)<input id="album" maxlength="36" autocapitalize="off"></label>
-<p class="note">Izberi album z 2–128 fotografijami. Shranjevanje ne zamenja fotografij na uri. Sinhronizacija se nadaljuje po koncu seje.</p>
+<p>Izberi album z 2–128 fotografijami. Shranjevanje ne zamenja fotografij na uri. Sinhronizacija se nadaljuje po koncu seje.</p>
 <button id="probe" class="secondary">Preizkusi dostop</button>
-<button id="photos">Preveri in shrani album</button></div></details></section>
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4V5Z"/><path d="M8 9h8M8 13h5"/></svg></span><span class="summary-label"><strong>Sporočila</strong><small>Povezava z NTFY</small></span></summary><div class="content">
+<button id="photos">Preveri in shrani album</button></details></section>
+<section><details><summary>Sporočila · NTFY</summary>
 <label>Strežnik HTTPS<input id="server" maxlength="127" type="url"></label>
-<p class="note">Za ohranitev obeh tem na istem strežniku pusti obe polji prazni.</p>
+<p>Za ohranitev obeh tem na istem strežniku pusti obe polji prazni.</p>
 <label>Tema za sporočila<input id="inbox" type="password" autocomplete="new-password" maxlength="64" autocapitalize="off"></label>
 <label>Tema za potrdila (prazno = ista tema)<input id="ack" type="password" autocomplete="new-password" maxlength="64" autocapitalize="off"></label>
-<p id="security" class="status"></p>
+<p id="security"></p>
 <label>Prijava<select id="auth"><option value="keep">Ohrani</option><option value="replace">Nov žeton</option><option value="none">Brez prijave</option></select></label>
 <label id="tokenLabel" hidden>Žeton<input id="bearer" type="password" maxlength="128" autocomplete="new-password"></label>
 <label>Potrdilo CA<select id="ca"><option value="keep">Ohrani</option><option value="default">Privzeto potrdilo ure</option><option value="custom">Novo potrdilo PEM</option></select></label>
 <label id="pemLabel" hidden>Javno potrdilo CA<textarea id="pem" maxlength="2048"></textarea></label>
-<p class="note">Ob menjavi strežnika ali potrdila znova vnesi žeton. Nova pot za sporočila začne veljati od spremembe. Stara sporočila ostanejo brez preusmerjanja potrdil.</p>
-<p class="note">Preizkus preveri branje. Ne pošlje sporočila in ne preveri pravic za pošiljanje.</p>
+<p>Ob menjavi strežnika ali potrdila znova vnesi žeton. Nova pot za sporočila začne veljati od spremembe. Stara sporočila ostanejo brez preusmerjanja potrdil.</p>
+<p>Preizkus preveri branje. Ne pošlje sporočila in ne preveri pravic za pošiljanje.</p>
 <button id="ntfyTest" class="secondary">Preizkusi branje</button>
-<button id="ntfy">Preveri in shrani NTFY</button></div></details></section>
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 9c0 4.5-8.5 10-8.5 10S3.5 13.5 3.5 9a4.5 4.5 0 0 1 8.5-2 4.5 4.5 0 0 1 8.5 2Z"/></svg></span><span class="summary-label"><strong>Najini spomini</strong><small>Začetek zveze in mesečnica</small></span></summary><div class="content">
+<button id="ntfy">Preveri in shrani NTFY</button></details></section>
+<section><details><summary>Obletnica</summary>
 <label>Začetek zveze<input id="date" type="date" min="2000-01-01"></label>
-<p class="note">Trajanje zveze se šteje v dopolnjenih mesecih od tega datuma. Osvežitev ostane 11. v mesecu. Pretekli spomini in oznake ogleda se ohranijo.</p>
-<button id="saveDate">Shrani datum</button></div></details></section></div>
-<h2>Vzdrževanje</h2><div class="group">
-<section><details><summary><span class="symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6M12 8v8m-3-3 3 3 3-3"/></svg></span><span class="summary-label"><strong>Posodobitve</strong><small>Firmware in vir OTA</small></span></summary><div class="content">
-<p id="build" class="note"></p><p id="update" class="status"></p>
+<p>Trajanje zveze se šteje v dopolnjenih mesecih od tega datuma. Osvežitev ostane 11. v mesecu. Pretekli spomini in oznake ogleda se ohranijo.</p>
+<button id="saveDate">Shrani datum</button></details></section>
+<section><details><summary>Posodobitve · OTA</summary>
+<p id="build"></p><p id="update"></p>
 <label>Repozitorij GitHub<input id="repo" placeholder="lastnik/projekt" maxlength="95" autocapitalize="off"></label>
-<p class="note">Uporabi le zaupanja vreden vir. Shranjevanje preveri obliko naslova, ne prenese ali namesti posodobitve.</p>
+<p>Uporabi le zaupanja vreden vir. Shranjevanje preveri obliko naslova, ne prenese ali namesti posodobitve.</p>
 <button id="saveRepo">Shrani repozitorij</button>
-<p class="note">Preverjanje ali namestitev se začne šele, ko zapreš sejo v brskalniku in se ura znova poveže z Wi-Fi. Med budilko se ne začne.</p>
+<p>Preverjanje ali namestitev se začne šele, ko zapreš sejo v brskalniku in se ura znova poveže z Wi-Fi. Med budilko se ne začne.</p>
 <button id="otaCheck" class="secondary" disabled>Preveri posodobitve</button>
 <button id="otaInstall" disabled>Namesti najnovejšo posodobitev</button>
 <p id="otaIntent" aria-live="polite"></p>
-<button id="otaCancel" class="secondary" hidden>Prekliči zahtevo OTA</button></div></details></section></div>
-<footer class="footer" id="session-end"><p>Ko končaš, zapri sejo. Ura se vrne v običajno delovanje.</p>
-<form action="/close" method="post"><button>Zapri sejo</button></form></footer>
-<aside class="feedback"><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>
-<script src="/app.js" defer></script></main></html>)HTML";
+<button id="otaCancel" class="secondary" hidden>Prekliči zahtevo OTA</button></details></section>
+<aside><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>
+<script src="/app.js" defer></script>
+<form action="/close" method="post"><button>Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
                             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 constexpr char closed[] = "<meta charset=utf-8><title>Mateja Clock</title>Seja je zaprta.";

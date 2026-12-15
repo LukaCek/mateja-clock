@@ -8,6 +8,8 @@
 #include <cstdio>
 
 #include "SdArbiter.h"
+#include "DeviceStore.h"
+#include "MelodyUpload.h"
 #include "hardware_pins.h"
 #include "NtfyOwnerPolicy.h"
 
@@ -192,6 +194,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
 
 bool AlarmAudio::startExternal() {
   if (!mediaAvailable_) return false;
+  const uint8_t selected = storage::melodyIndex();
   const char* path = kAlarmPath;
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   if (diagnosticWavPath_ != nullptr) path = diagnosticWavPath_;
@@ -217,11 +220,27 @@ bool AlarmAudio::startExternal() {
   if (!SdArbiter::take(kSdWaitMs)) {
     return false;
   }
-  if (
+  // Preserve the explicit diagnostic path. Production selections are fixed
+  // IDs, checked under the existing SD lease, with legacy WAV fallback.
+  if (path == kAlarmPath && selected && alarmmelody::validFile(selected))
+    path = alarmmelody::path(selected);
+  auto connect = [&](const char* chosen) {
 #if !defined(MATEJA_TINY_PCM_WAV)
-      !SD.exists(kAlarmPath) || !wavIsPlayable(kAlarmPath) ||
+    if (!SD.exists(chosen) || !wavIsPlayable(chosen)) return false;
 #endif
-      !audio_.connecttoFS(SD, path)) {
+    return audio_.connecttoFS(SD, chosen);
+  };
+  bool connected = connect(path);
+  if (!connected && path != kAlarmPath
+#if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
+      && diagnosticWavPath_ == nullptr
+#endif
+      ) {
+    audio_.stopSong();
+    path = kAlarmPath;
+    connected = connect(path);
+  }
+  if (!connected) {
     SdArbiter::give();
     logTinyMemory("start-failed");
     return false;

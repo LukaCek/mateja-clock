@@ -1,4 +1,5 @@
 #include "DeviceStore.h"
+#include "AlarmMelodyAssets.h"
 
 #include <Arduino.h>
 #include <SD.h>
@@ -44,6 +45,7 @@ bool opened, reliable, dirty;
 uint32_t due;
 uint8_t phase;
 uint8_t light = 230;
+uint8_t melody = 0;
 // The fence is advanced before modifying a critical slot. A torn transaction
 // or loss of the newest blob must never authorize the previous schedule.
 uint32_t fence;
@@ -225,6 +227,7 @@ bool validService(Group g, const char* data, size_t n) {
 
 void begin() {
   light = 230;
+  melody = 0;
   reliable = dirty = disaster = false;
   phase = 0;
   uint32_t reset;
@@ -235,9 +238,19 @@ void begin() {
   if (!opened || resetting) return;
   Pair d(Display);
   if (d.scan() && d.newest >= 0) light = *d.payload();
+  uint32_t chosen = 0;
+  if (readNumber("melody", chosen) && chosen < alarmmelody::count) melody = uint8_t(chosen);
 }
 bool healthy() { return reliable; }
 uint8_t brightness() { return light; }
+uint8_t melodyIndex() { return melody; }
+bool saveMelodyIndex(uint8_t value) {
+  if (!opened || resetting || value >= alarmmelody::count) return false;
+  if (value == melody) return true;
+  if (!number("melody", value)) return false;
+  melody = value;
+  return true;
+}
 bool saveBrightness(uint8_t value) {
   if (!Pair(Display).put(&value, 1)) return false;
   light = value;
@@ -546,7 +559,8 @@ bool factoryReset() {
       if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return false;
     }
   }
-  return nvs_commit(handle) == ESP_OK && number("wrev", 0) && number("migration", 2) &&
+  melody = 0;
+  return nvs_commit(handle) == ESP_OK && number("melody", 0) && number("wrev", 0) && number("migration", 2) &&
          number("reset", 2);
 }
 

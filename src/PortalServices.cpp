@@ -362,6 +362,36 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     result_ = "Najprej zapri sejo v brskalniku ali prekliči zahtevo OTA.";
     return;
   }
+  if (!strncmp(op,"melody",6)) {
+    uint32_t slot=0,bytes=0,crc=0,offset=0;
+    bool ok=false;
+    if (!strcmp(op,"melodyCancel") && form.count==1) {
+      melodyUpload_.cancel();ok=true;
+    } else if (!sdMounted) {
+      melodyUpload_.cancel();
+    } else if (!strcmp(op,"melodySelect") && form.count==2 &&
+               !melodyUpload_.active() && alarmmelody::number(form.get("id"),slot,alarmmelody::count-1)) {
+      melodyMask_=alarmmelody::available();
+      ok=(melodyMask_&(1u<<slot)) && storage::saveMelodyIndex(uint8_t(slot));
+    } else if (!strcmp(op,"melodyBegin") && form.count==4 &&
+               alarmmelody::number(form.get("id"),slot,alarmmelody::count-1) &&
+               alarmmelody::number(form.get("bytes"),bytes,alarmmelody::maxBytes) &&
+               alarmmelody::number(form.get("crc"),crc,UINT32_MAX)) {
+      ok=melodyUpload_.begin(uint8_t(slot),bytes,crc);
+    } else if (!strcmp(op,"melodyChunk") && form.count==3 &&
+               alarmmelody::number(form.get("offset"),offset,alarmmelody::maxBytes)) {
+      ok=melodyUpload_.append(offset,form.get("data"));
+    } else if (!strcmp(op,"melodyFinish") && form.count==1) {
+      ok=melodyUpload_.finish();
+      melodyMask_=alarmmelody::available();
+    }
+    result_=ok?saved:storageError;
+    return;
+  }
+  if (melodyUpload_.active()) {
+    result_="Najprej dokončaj ali prekliči prenos melodije.";
+    return;
+  }
   if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall")) {
     const char* confirm = form.get("confirm");
     const char* repo = form.get("repo");
@@ -488,6 +518,14 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["token"] = wifi.token;
   doc["busy"] = busy();
   doc["result"] = result_;
+  if (!melodyScanned_) {
+    melodyMask_=sdMounted?alarmmelody::available():1;
+    melodyScanned_=true;
+  }
+  doc["melodyMask"]=melodyMask_;
+  doc["melodyId"]=storage::melodyIndex();
+  doc["melodyUploading"]=melodyUpload_.active();
+  doc["melodyOffset"]=melodyUpload_.offset();
   doc["url"] = photos.baseUrl;
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;
