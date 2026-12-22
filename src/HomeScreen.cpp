@@ -1,5 +1,4 @@
 #include "HomeScreen.h"
-#include <cstdio>
 
 #include "AlarmIcon.h"
 #include "HomeLogic.h"
@@ -102,7 +101,6 @@ void HomeScreen::drawOverlay() {
   drawHeart();
   drawWifiWarning();
   drawMessages();
-  drawBatteryIndicator();
 
   char timeText[6] = "--:--";
   char dateText[48] = "";
@@ -153,30 +151,6 @@ void HomeScreen::drawWifiWarning() {
     display_.drawLine(10+dx,32,24+dx,46,kFallbackBackground);
   for (int dx = -1; dx <= 1; ++dx)
     display_.drawLine(10+dx,32,24+dx,46,kCoral);
-}
-
-void HomeScreen::refreshBatteryIndicator() {
-  if (batteryPercent_ != drawnBatteryPercent_) drawBatteryIndicator();
-}
-
-void HomeScreen::drawBatteryIndicator() {
-  // Fixed backing, never re-render the photo just because the battery changed.
-  constexpr int x=218, y=8;
-  display_.fillRoundRect(x,y,59,22,5,kFallbackBackground);
-  const uint16_t color=batteryPercent_ < 0 ? kMuted : (batteryPercent_ < 15 ? kCoral : kWarmWhite);
-  display_.drawRoundRect(x+4,y+6,15,10,2,color);
-  display_.fillRect(x+19,y+9,2,4,color);
-  if (batteryPercent_ >= 0) {
-    const int fill=(batteryPercent_*11+50)/100;
-    if (fill) display_.fillRect(x+6,y+8,fill,6,color);
-  }
-  char label[8]="--%";
-  if (batteryPercent_ >= 0) std::snprintf(label,sizeof(label),"~%d%%",batteryPercent_);
-  text_.setFont(u8g2_font_5x8_tf);
-  text_.setFontMode(1);
-  text_.setForegroundColor(color);
-  text_.drawUTF8(x+24,y+14,label);
-  drawnBatteryPercent_=batteryPercent_;
 }
 
 void HomeScreen::drawMessages(bool pressed) {

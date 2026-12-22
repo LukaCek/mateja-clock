@@ -994,7 +994,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       alarmSettings.setHardwareAllowed(alarmService.hardwareAllowed());
       alarmSettings.draw();
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
-      if (!requestSetup()) setupPortal.menu(display, unicodeText, true);
+      if (!requestSetup()) setupPortal.menu(display, unicodeText, true, home::batteryPercentFromMv(rtcLink.batteryMv()));
     }
     return;
   }
@@ -1009,7 +1009,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     const AlarmSettingsScreen::Action action = alarmSettings.handleTap(x, y);
     if (action == AlarmSettingsScreen::Action::Settings) {
       screenMode = ScreenMode::Settings;
-      setupPortal.menu(display, unicodeText, false);
+      setupPortal.menu(display, unicodeText, false, home::batteryPercentFromMv(rtcLink.batteryMv()));
     } else if (action == AlarmSettingsScreen::Action::Cancel) {
       showHome();
     } else if (action == AlarmSettingsScreen::Action::Save) {
@@ -3694,7 +3694,9 @@ void loop() {
   }
 
   const uint32_t now = millis();
-  homeScreen.setBatteryPercent(rtcLink.batteryKnown() ? home::batteryPercentFromMv(rtcLink.batteryMv()) : -1);
+  if (screenMode == ScreenMode::Settings && !brightness.screenBlanked()) {
+    setupPortal.updateBattery(display, unicodeText, home::batteryPercentFromMv(rtcLink.batteryMv()));
+  }
   if (screenMode == ScreenMode::Home && !monthlySyncActive()) {
     static bool previouslyHealthy = true;
     if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
@@ -3710,10 +3712,8 @@ void loop() {
       photoRenderedSinceDispatch = photoStartResult == PhotoService::StartResult::kReady;
       homeScreen.refresh();
     }
-    if (!brightness.screenBlanked() && !volumeOverlayVisible) {
-      homeScreen.refreshBatteryIndicator();
-      if (messagePopup.active()) messagePopup.draw(homeScreen.renderRevision());
-    }
+    if (messagePopup.active() && !brightness.screenBlanked() && !volumeOverlayVisible)
+      messagePopup.draw(homeScreen.renderRevision());
   }
   delay(2);
 }

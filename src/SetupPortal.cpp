@@ -369,7 +369,7 @@ struct SetupPortal::Server {
   }
 };
 
-void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
+void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy, int batteryPercent) {
   d.fillScreen(bg);
   clockui::button(d,8,7,34,30);
   clockui::arrow(d,25,22,false);
@@ -378,8 +378,34 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy) {
   controlLabel(t, "Nastavi prek telefona", 160, 81);
   label(t, u8"Wi-Fi, fotografije in sporočila", 160, 144, u8g2_font_helvR12_te, clockui::muted);
   label(t, u8"Obletnica in posodobitve", 160, 167, u8g2_font_helvR12_te, clockui::muted);
-  label(t, u8"Stanje naprave", 160, 190, u8g2_font_helvR12_te, clockui::muted);
+  drawnBatteryPercent_ = -2;
+  updateBattery(d, t, batteryPercent);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
+}
+
+void SetupPortal::updateBattery(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, int percent) {
+  percent = percent >= 0 && percent <= 100 ? percent : -1;
+  if (percent == drawnBatteryPercent_) return;
+  drawnBatteryPercent_ = percent;
+  // Only a small read-only settings card; the photo screen is untouched.
+  d.fillRoundRect(16, 179, 288, 33, 8, clockui::panel);
+  d.drawRoundRect(16, 179, 288, 33, 8, clockui::border);
+  const uint16_t accent = percent < 0 ? clockui::muted : (percent < 15 ? clockui::rose : clockui::sage);
+  d.drawRoundRect(29, 190, 18, 11, 2, accent);
+  d.fillRect(47, 193, 2, 5, accent);
+  if (percent > 0) {
+    const int fill = (percent * 14 + 50) / 100;
+    if (fill) d.fillRect(31, 192, fill, 7, accent);
+  }
+  // Match existing menu theme and keep glyph backgrounds correct.
+  clockui::font(t, u8g2_font_helvR12_te, clockui::ink, clockui::panel);
+  t.drawUTF8(59, 200, "Baterija");
+  char value[16] = "Ni podatka";
+  if (percent >= 0) snprintf(value, sizeof(value), "~%d%%", percent);
+  clockui::font(t, u8g2_font_helvB14_te,
+                percent >= 0 && percent < 15 ? clockui::rose : clockui::ink,
+                clockui::panel);
+  t.drawUTF8(288 - t.getUTF8Width(value), 201, value);
 }
 
 bool SetupPortal::request(bool ota, bool alarm, bool restart) {

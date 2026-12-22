@@ -23,8 +23,6 @@ class HomeScreen {
   bool randomPhoto();
   void showLibraryError();
   void refreshAlarm();
-  void setBatteryPercent(int percent) { batteryPercent_ = (percent >= 0 && percent <= 100) ? percent : -1; }
-  void refreshBatteryIndicator();
   void flashMessagesControl();
   void flashAlarmControl();
   bool wifiIndicatorChanged() const { return wifiOffline_ == time_.wifiConnected(); }
@@ -38,7 +36,6 @@ class HomeScreen {
   void drawHeart();
   void drawWifiWarning();
   void drawMessages(bool pressed = false);
-  void drawBatteryIndicator();
   void drawAlarm(bool pressed = false);
   void drawSnoozeIndicator();
 
@@ -53,6 +50,4 @@ class HomeScreen {
   uint32_t lastRenderMs_ = 0;
   uint32_t renderRevision_ = 0;
   bool wifiOffline_ = false;
-  int batteryPercent_ = -1;
-  int drawnBatteryPercent_ = -2;
 };

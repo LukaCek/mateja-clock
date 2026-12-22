@@ -8,7 +8,8 @@ class TimeService;
 
 class SetupPortal {
  public:
-  void menu(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text, bool busy);
+  void menu(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text, bool busy, int batteryPercent);
+  void updateBattery(Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text, int batteryPercent);
   bool request(bool ota, bool alarm, bool restart = false);
   void printStatus() const;
   void printCredentials() const;
@@ -26,5 +27,6 @@ class SetupPortal {
   bool cancel_ = false, resume_ = false;
   uint32_t stoppedAt_ = 0;
   uint32_t lastSeconds_ = 0;
+  int drawnBatteryPercent_ = -2;
   void stop();
 };
