@@ -1696,7 +1696,7 @@ void executeCommand(const char* command) {
   if (!strncmp(command,"bench play ",11)) {
     unsigned v=0, sec=0; char trailing;
     if (sscanf(command+11,"%u %u %c",&v,&sec,&trailing)!=2 ||
-        v<1 || v>20 || sec<1 || sec>8 ||
+        v<1 || v>100 || sec<1 || sec>8 ||
         alarmService.state()!=alarmclock::AlarmState::Armed ||
         alarmAudio.isPlaying() || !sdIsMounted || setupPortal.active() ||
         !clockTime.snapshot().valid || minutesUntilNextScheduledAlarm()<=2 ||
