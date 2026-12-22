@@ -169,6 +169,20 @@ void Player::setGain(uint16_t numerator, uint16_t denominator) {
   targetQ16_ = target;
 }
 
+#if defined(MATEJA_BOUNDED_AUDIO_TEST) && defined(MATEJA_BENCH_QUANT_EF)
+uint16_t Player::quantizeBench(int32_t scaled) {
+  // 8-bit DAC still; retain a fraction of error for following samples.
+  if (scaled == 0) { quantError_ = 0; return 0x8000; }
+  const int32_t adjusted = scaled + quantError_ * MATEJA_BENCH_QUANT_EF / 4;
+  int32_t q = adjusted >= 0 ? (adjusted + 128)/256 : -((-adjusted + 128)/256);
+  if (q < -128) q = -128;
+  if (q > 127) q = 127;
+  quantError_ = adjusted - q*256;
+  if (quantError_ < -256) quantError_ = -256;
+  if (quantError_ > 256) quantError_ = 256;
+  return static_cast<uint16_t>((q + 128)*256);
+}
+#endif
 uint16_t Player::render(int16_t sample) {
   if (response_ == Response::Alarm) {
     // Unity-DC binomial low-pass before quantization. Tame the measured
@@ -181,12 +195,22 @@ uint16_t Player::render(int16_t sample) {
     history_[0] = sample;
     sample = static_cast<int16_t>(sum / 16);
   }
-  if (!rampLeft_) return toDacSampleRatio(sample, gainNumerator_, gainDenominator_);
+  if (!rampLeft_) {
+#if defined(MATEJA_BOUNDED_AUDIO_TEST) && defined(MATEJA_BENCH_QUANT_EF)
+    return quantizeBench(static_cast<int32_t>(sample)*gainNumerator_/gainDenominator_);
+#else
+    return toDacSampleRatio(sample, gainNumerator_, gainDenominator_);
+#endif
+  }
   // Advance only for new PCM, never on a retry of an already packed buffer.
   gainQ16_ += (targetQ16_ - gainQ16_) / rampLeft_;
   --rampLeft_;
   const int32_t scaled = sample * gainQ16_ / 65536;
+#if defined(MATEJA_BOUNDED_AUDIO_TEST) && defined(MATEJA_BENCH_QUANT_EF)
+  return quantizeBench(scaled);
+#else
   return static_cast<uint16_t>((scaled + 32768) & 0xFF00);
+#endif
 }
 
 bool Player::fail(Error code) {
@@ -243,6 +267,9 @@ void Player::stop() {
   sink_ = nullptr;
   playing_ = false;
   rendered_ = false;
+#if defined(MATEJA_BOUNDED_AUDIO_TEST) && defined(MATEJA_BENCH_QUANT_EF)
+  quantError_ = 0;
+#endif
   memset(history_, 0, sizeof(history_));
   rampLeft_ = 0;
   bytesRemaining_ = 0;

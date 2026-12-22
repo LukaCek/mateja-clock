@@ -90,6 +90,10 @@ class Player {
   Response response_;
   int16_t history_[4]{};
   bool rendered_ = false;
+#if defined(MATEJA_BOUNDED_AUDIO_TEST) && defined(MATEJA_BENCH_QUANT_EF)
+  int32_t quantError_ = 0;
+  uint16_t quantizeBench(int32_t scaled);
+#endif
   uint16_t rampLeft_ = 0;
   int32_t gainQ16_ = 0, targetQ16_ = 0;
   bool playing_ = false;
