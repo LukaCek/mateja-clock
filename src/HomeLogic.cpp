@@ -125,6 +125,22 @@ bool isHomeHeartTouch(std::uint16_t x, std::uint16_t y) {
   return x <= 38 && y <= 38;
 }
 
+int batteryPercentFromMv(std::uint16_t mv) {
+  if (mv < 2500 || mv > 4300) return -1;
+  struct Point { std::uint16_t mv; int percent; };
+  // Approximate open-circuit curve; state of charge varies with load and temperature.
+  constexpr Point points[] = {{3300,0},{3500,10},{3600,20},{3700,40},
+    {3800,60},{3900,75},{4000,85},{4100,95},{4200,100}};
+  if (mv <= points[0].mv) return 0;
+  for (std::size_t i=1;i<sizeof(points)/sizeof(points[0]);++i) {
+    if (mv <= points[i].mv) {
+      const auto a=points[i-1], b=points[i];
+      return a.percent + ((mv-a.mv)*(b.percent-a.percent)+(b.mv-a.mv)/2)/(b.mv-a.mv);
+    }
+  }
+  return 100;
+}
+
 bool formatVolumePercent(std::uint8_t percent, char* output,
                          std::size_t outputSize) {
   clearOutput(output, outputSize);

@@ -81,6 +81,14 @@ void RtcLinkService::requestStatus() {
   core_.requestStatusNow(monotonicMs());
 }
 
+bool RtcLinkService::batteryKnown() const {
+  return core_.batteryKnown(monotonicMs());
+}
+
+std::uint16_t RtcLinkService::batteryMv() const {
+  return batteryKnown() ? core_.batteryMv() : 0;
+}
+
 void RtcLinkService::printStatus() const {
   Serial.printf(
       "[RTC_LINK] connected=%s compat=%s rtc=%s epoch=%u switch=%s volume=%s "
@@ -105,4 +113,6 @@ void RtcLinkService::printStatus() const {
       static_cast<unsigned>(core_.rtcWritesSent()),
       static_cast<unsigned>(core_.setRtcResultsSeen()),
       static_cast<long long>(core_.lastSeenMs()));
+  Serial.printf("[BATTERY] valid=%u cell_mV=%u\n", batteryKnown() ? 1U : 0U,
+                static_cast<unsigned>(batteryMv()));
 }

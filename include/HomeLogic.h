@@ -17,6 +17,8 @@ bool formatSlovenianDate(int tmWday, int day, int tmMon, char* output,
                          std::size_t outputSize);
 bool formatUnreadBadge(std::uint32_t unreadCount, char* output,
                        std::size_t outputSize);
+// Approximate single-cell Li-ion voltage-derived level, not a fuel gauge.
+int batteryPercentFromMv(std::uint16_t cellMv);
 bool formatVolumePercent(std::uint8_t percent, char* output,
                          std::size_t outputSize);
 

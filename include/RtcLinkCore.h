@@ -18,6 +18,8 @@ class RtcLinkCore {
   static constexpr std::uint32_t kPingIntervalMs = 3000;
   static constexpr std::uint32_t kStatusIntervalMs = 30000;
   static constexpr std::uint32_t kLinkTimeoutMs = 12000;
+  static constexpr std::uint32_t kBatteryIntervalMs = 5000;
+  static constexpr std::uint32_t kBatteryTimeoutMs = 15000;
   static constexpr std::uint32_t kSetRtcTimeoutMs = 5000;
   // RTC resync policy: only rewrite the DS1302 when it differs from the
   // trusted NTP epoch by at least kSyncThresholdSec, and re-check at most
@@ -75,6 +77,8 @@ class RtcLinkCore {
   }
   bool volumeKnown() const { return volumeKnown_; }
   std::uint8_t volumePercent() const { return volume_; }
+  bool batteryKnown(std::int64_t nowMs) const;
+  std::uint16_t batteryMv() const { return batteryStatus_.cellMv; }
 
   // Returns how many SNOOZE_PRESSED events have arrived since the last call.
   std::uint32_t consumeSnoozePressed();
@@ -97,6 +101,7 @@ class RtcLinkCore {
   void handleFrame(const rtclink::Frame& frame, std::int64_t nowMs);
   void emitStatus(std::int64_t nowMs);
   void emitPing(std::int64_t nowMs);
+  void emitBatteryRequest(std::int64_t nowMs);
   bool queueFrame(const std::uint8_t* data, std::uint8_t length);
 
   rtclink::FrameParser parser_;
@@ -108,6 +113,9 @@ class RtcLinkCore {
   bool wantStatusAtTick_ = false;
   std::int64_t lastPingAtMs_ = 0;
   std::int64_t lastStatusAtMs_ = 0;
+  std::int64_t lastBatteryRequestAtMs_ = 0;
+  std::int64_t lastBatteryAtMs_ = 0;
+  rtclink::BatteryStatus batteryStatus_;
   std::int64_t lastSeenAtMs_ = 0;
   bool wasConnected_ = false;
 

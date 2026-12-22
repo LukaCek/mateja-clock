@@ -37,6 +37,7 @@
 #include "EmojiService.h"
 #include "FullReset.h"
 #include "HomeScreen.h"
+#include "HomeLogic.h"
 #include "ClockUi.h"
 #include "ImmichSyncService.h"
 #include "MessageScreens.h"
@@ -3693,6 +3694,7 @@ void loop() {
   }
 
   const uint32_t now = millis();
+  homeScreen.setBatteryPercent(rtcLink.batteryKnown() ? home::batteryPercentFromMv(rtcLink.batteryMv()) : -1);
   if (screenMode == ScreenMode::Home && !monthlySyncActive()) {
     static bool previouslyHealthy = true;
     if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
@@ -3708,8 +3710,10 @@ void loop() {
       photoRenderedSinceDispatch = photoStartResult == PhotoService::StartResult::kReady;
       homeScreen.refresh();
     }
-    if (messagePopup.active() && !brightness.screenBlanked() && !volumeOverlayVisible)
-      messagePopup.draw(homeScreen.renderRevision());
+    if (!brightness.screenBlanked() && !volumeOverlayVisible) {
+      homeScreen.refreshBatteryIndicator();
+      if (messagePopup.active()) messagePopup.draw(homeScreen.renderRevision());
+    }
   }
   delay(2);
 }

@@ -323,6 +323,43 @@ void testSetRtcResultClearsPending() {
   TEST_ASSERT_EQUAL_UINT32(1, core.setRtcResultsSeen());
 }
 
+void testBatteryRequestAndFreshInvalidState() {
+  RtcLinkCore core;
+  std::uint8_t buf[rtclink::kMaxFrame];
+  core.onTick(1000);  // first legacy status
+  core.clearOutFrame();
+  auto n=rtclink::encodePong(buf,sizeof(buf));
+  pushEncodedFrame(core,buf,n,1001);
+  core.onTick(1001);  // handshake status
+  core.clearOutFrame();
+  core.onTick(5000);  // heartbeat gets priority
+  core.clearOutFrame();
+  core.onTick(5001);  // battery now due
+  TEST_ASSERT_TRUE(core.hasOutFrame());
+  TEST_ASSERT_EQUAL_UINT8(0x04,core.outData()[2]);
+  core.clearOutFrame();
+  rtclink::BatteryStatus status; status.valid=true; status.cellMv=4152;
+  n=rtclink::encodeBatteryStatus(status,buf,sizeof(buf));
+  pushEncodedFrame(core,buf,n,5002);
+  TEST_ASSERT_TRUE(core.batteryKnown(5003));
+  TEST_ASSERT_EQUAL_UINT16(4152,core.batteryMv());
+  status.valid=false;
+  n=rtclink::encodeBatteryStatus(status,buf,sizeof(buf));
+  pushEncodedFrame(core,buf,n,6000);
+  TEST_ASSERT_FALSE(core.batteryKnown(6001));
+}
+void testBatteryStaleEvenWithHealthyHeartbeat() {
+  RtcLinkCore core;
+  std::uint8_t buf[rtclink::kMaxFrame];
+  rtclink::BatteryStatus status; status.valid=true; status.cellMv=3700;
+  auto n=rtclink::encodeBatteryStatus(status,buf,sizeof(buf));
+  pushEncodedFrame(core,buf,n,1000);
+  n=rtclink::encodePong(buf,sizeof(buf));
+  pushEncodedFrame(core,buf,n,15999);
+  TEST_ASSERT_TRUE(core.batteryKnown(15999));
+  TEST_ASSERT_TRUE(core.connected(16000));
+  TEST_ASSERT_FALSE(core.batteryKnown(16000));
+}
 }  // namespace
 
 void setUp() {}
@@ -330,6 +367,8 @@ void tearDown() {}
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testBatteryRequestAndFreshInvalidState);
+  RUN_TEST(testBatteryStaleEvenWithHealthyHeartbeat);
   // TimeSource
   RUN_TEST(testTimeSourceNtpWhenAboveFloor);
   RUN_TEST(testTimeSourceRtcWhenSystemInvalid);

@@ -282,6 +282,19 @@ void testVolumePercentFormattingRejectsSmallBuffer() {
   TEST_ASSERT_FALSE(home::formatVolumePercent(0, nullptr, 0));
 }
 
+void testBatteryPercentEstimate() {
+  TEST_ASSERT_EQUAL(-1, home::batteryPercentFromMv(0));
+  TEST_ASSERT_EQUAL(-1, home::batteryPercentFromMv(4400));
+  TEST_ASSERT_EQUAL(0, home::batteryPercentFromMv(3300));
+  TEST_ASSERT_EQUAL(60, home::batteryPercentFromMv(3800));
+  TEST_ASSERT_EQUAL(98, home::batteryPercentFromMv(4152));
+  TEST_ASSERT_EQUAL(100, home::batteryPercentFromMv(4200));
+  int last=-1;
+  for (uint16_t mv=2500;mv<=4300;++mv) {
+    int p=home::batteryPercentFromMv(mv);
+    TEST_ASSERT_TRUE(p>=last && p<=100); last=p;
+  }
+}
 }  // namespace
 
 void setUp() {}
@@ -289,6 +302,7 @@ void tearDown() {}
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testBatteryPercentEstimate);
   RUN_TEST(testSlovenianWeekdayMappings);
   RUN_TEST(testSlovenianMonthMappings);
   RUN_TEST(testTimeFormatting);

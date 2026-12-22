@@ -34,6 +34,8 @@ class RtcLinkService {
   bool lastSwitchObservationFromStatus() const;
   bool volumeKnown() const;
   std::uint8_t volumePercent() const;
+  bool batteryKnown() const;
+  std::uint16_t batteryMv() const;
   // Number of snooze presses observed since the last call.
   std::uint32_t consumeSnoozePressed();
 

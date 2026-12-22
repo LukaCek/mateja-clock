@@ -22,6 +22,7 @@ void RtcLinkCore::onTick(std::int64_t nowMs) {
   if (nowConnected && !wasConnected_) {
     wantStatusAtTick_ = true;  // Handshake (also fires on reconnect).
   }
+  if (!nowConnected) batteryStatus_ = {};
   wasConnected_ = nowConnected;
 
   if (outLength_ != 0) {
@@ -35,6 +36,8 @@ void RtcLinkCore::onTick(std::int64_t nowMs) {
     emitStatus(nowMs);
   } else if (nowMs - lastPingAtMs_ >= kPingIntervalMs) {
     emitPing(nowMs);
+  } else if (nowConnected && compatible_ && nowMs - lastBatteryRequestAtMs_ >= kBatteryIntervalMs) {
+    emitBatteryRequest(nowMs);
   }
 }
 
@@ -104,6 +107,11 @@ std::int64_t RtcLinkCore::estimatedRtcEpoch(std::int64_t nowMs) const {
   if (!rtcValid_ || rtcEpoch_ < kMinimumEpoch) return 0;
   const std::int64_t sinceSample = nowMs - rtcSampleAtMs_;
   return rtcEpoch_ + (sinceSample > 0 ? sinceSample / 1000 : 0);
+}
+
+bool RtcLinkCore::batteryKnown(std::int64_t nowMs) const {
+  return connected(nowMs) && compatible_ && batteryStatus_.valid &&
+         nowMs >= lastBatteryAtMs_ && nowMs - lastBatteryAtMs_ < kBatteryTimeoutMs;
 }
 
 std::uint32_t RtcLinkCore::consumeSnoozePressed() {
@@ -209,6 +217,17 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
       }
       break;
     }
+    case rtclink::Type::kBatteryStatus: {
+      rtclink::BatteryStatus battery;
+      if (rtclink::decodeBatteryStatus(frame, battery)) {
+        batteryStatus_ = battery;
+        lastBatteryAtMs_ = nowMs;
+        ++framesAccepted_;
+      } else {
+        ++framesRejected_;
+      }
+      break;
+    }
     case rtclink::Type::kPong:
       break;
     case rtclink::Type::kSetRtcResult: {
@@ -244,6 +263,12 @@ void RtcLinkCore::emitPing(std::int64_t nowMs) {
     lastPingAtMs_ = nowMs;
     ++pingsSent_;
   }
+}
+
+void RtcLinkCore::emitBatteryRequest(std::int64_t nowMs) {
+  std::uint8_t buffer[rtclink::kMaxFrame];
+  const std::uint8_t length = rtclink::encodeRequestBattery(buffer, sizeof(buffer));
+  if (length && queueFrame(buffer, length)) lastBatteryRequestAtMs_ = nowMs;
 }
 
 bool RtcLinkCore::queueFrame(const std::uint8_t* data, std::uint8_t length) {
