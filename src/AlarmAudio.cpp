@@ -3,6 +3,10 @@
 #include <SD.h>
 #include <driver/i2s.h>
 #include <esp_heap_caps.h>
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+#include <esp_timer.h>
+#include <esp_system.h>
+#endif
 
 #include <cstring>
 #include <cstdio>
@@ -324,6 +328,56 @@ void AlarmAudio::update() {
   }
   melodyPlayer_.update();
 }
+
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+namespace {
+esp_timer_handle_t benchWatchdog = nullptr;
+void benchEmergencyReset(void*) {
+  // Runs in esp_timer task, independent of serial and Arduino loop.
+  // Never start playback automatically after restart.
+  esp_restart();
+}
+}
+bool AlarmAudio::startBench(uint8_t volume, uint32_t durationMs) {
+  if (benchActive_ || isPlaying() || !mediaAvailable_ ||
+      volume < 1 || volume > 20 || durationMs < 1000 || durationMs > 8000) return false;
+  if (!benchWatchdog) {
+    esp_timer_create_args_t args{};
+    args.callback = benchEmergencyReset;
+    args.dispatch_method = ESP_TIMER_TASK;
+    args.name = "bench-cutoff";
+    if (esp_timer_create(&args, &benchWatchdog) != ESP_OK) return false;
+  }
+  // Arm before touching DAC/SD, not after successful startup.
+  if (esp_timer_start_once(benchWatchdog, uint64_t(durationMs + 500)*1000) != ESP_OK) return false;
+  priorBenchVolume_ = volume_;
+  benchStartedMs_ = millis();
+  benchDurationMs_ = durationMs;
+  benchActive_ = true;
+  prepareStart(volume, benchStartedMs_);
+  if (!startExternal() || !external_) {
+    stopBench();
+    return false;
+  }
+  Serial.printf("[BENCH] started vol=%u max_ms=%lu\n",unsigned(volume),(unsigned long)durationMs);
+  return true;
+}
+void AlarmAudio::updateBench() {
+  if (!benchActive_) return;
+  if (millis()-benchStartedMs_ >= benchDurationMs_) { stopBench(); return; }
+  audio_.loop();
+  if (!audio_.isRunning()) stopBench(); // no fallback or restart
+}
+void AlarmAudio::stopBench() {
+  if (!benchActive_) return;
+  // Keep the independent deadline armed through the actual driver stop.
+  stop();
+  setVolume(priorBenchVolume_);
+  benchActive_ = false;
+  esp_timer_stop(benchWatchdog);
+  Serial.println("[BENCH] stopped; no fallback");
+}
+#endif
 
 void AlarmAudio::stop() {
   melodyPlayer_.stop();

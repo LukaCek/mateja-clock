@@ -1687,6 +1687,27 @@ void executeAlarmCommand(const char* command) {
 }
 
 void executeCommand(const char* command) {
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+  if (!strcmp(command,"bench stop")) { alarmAudio.stopBench(); return; }
+  if (alarmAudio.benchActive()) {
+    Serial.println("[BENCH] busy; only bench stop accepted");
+    return;
+  }
+  if (!strncmp(command,"bench play ",11)) {
+    unsigned v=0, sec=0; char trailing;
+    if (sscanf(command+11,"%u %u %c",&v,&sec,&trailing)!=2 ||
+        v<1 || v>20 || sec<1 || sec>8 ||
+        alarmService.state()!=alarmclock::AlarmState::Armed ||
+        alarmAudio.isPlaying() || !sdIsMounted || setupPortal.active() ||
+        !clockTime.snapshot().valid || minutesUntilNextScheduledAlarm()<=2 ||
+        wavPendingBytes || uploadPendingBytes) {
+      Serial.println("[BENCH] rejected"); return;
+    }
+    if (!alarmAudio.startBench(uint8_t(v),sec*1000)) Serial.println("[BENCH] start failed");
+    return;
+  }
+#endif
+
   if (alarmService.state() == alarmclock::AlarmState::Ringing &&
       std::strcmp(command, "alarm") != 0 &&
       std::strcmp(command, "alarm stop") != 0 &&
@@ -3257,6 +3278,17 @@ void updateMessagePopup() {
 }
 
 void loop() {
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+  // During diagnostic playback skip background network/SD/UI operations.
+  // The timer task is armed before DAC startup and survives a blocked loop.
+  if (alarmAudio.benchActive()) {
+    alarmAudio.updateBench();
+    if (alarmAudio.benchActive()) handleSerial();
+    delay(1);
+    return;
+  }
+#endif
+
   if (wavPendingBytes != 0) {
     drawWavStatus();
     const WavUploader::Result result =

@@ -61,9 +61,20 @@ class AlarmAudio {
   uint32_t recognitionToAudibleMs() const;
   uint32_t recognitionToWavMs() const;
   void printStatus() const;
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+  bool startBench(uint8_t volume, uint32_t durationMs);
+  void updateBench();
+  void stopBench();
+  bool benchActive() const { return benchActive_; }
+#endif
 
  private:
   bool mediaAvailable_ = false;
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+  bool benchActive_ = false;
+  uint8_t priorBenchVolume_ = 0;
+  uint32_t benchStartedMs_ = 0, benchDurationMs_ = 0;
+#endif
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
   // Start the built-in melody as the delayed fallback. This is the only place
