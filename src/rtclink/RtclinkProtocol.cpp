@@ -84,6 +84,21 @@ std::uint8_t encodePing(std::uint8_t* out, std::uint8_t cap) {
   return encodeFrame(Type::kPing, nullptr, 0, out, cap);
 }
 
+std::uint8_t encodeRequestBattery(std::uint8_t* out, std::uint8_t cap) {
+  return encodeFrame(Type::kRequestBattery, nullptr, 0, out, cap);
+}
+
+std::uint8_t encodeBatteryStatus(const BatteryStatus& status, std::uint8_t* out,
+                                 std::uint8_t cap) {
+  if (status.valid && (status.cellMv < 2500 || status.cellMv > 4300)) return 0;
+  const std::uint16_t mv = status.valid ? status.cellMv : 0;
+  const std::uint8_t payload[kBatteryPayloadLen] = {
+      static_cast<std::uint8_t>(status.valid ? 1 : 0),
+      static_cast<std::uint8_t>(mv & 0xFF),
+      static_cast<std::uint8_t>(mv >> 8)};
+  return encodeFrame(Type::kBatteryStatus, payload, sizeof(payload), out, cap);
+}
+
 std::uint8_t encodeRtcTime(std::uint32_t epoch, std::uint8_t* out,
                            std::uint8_t cap) {
   return encodeEpoch(Type::kRtcTime, epoch, out, cap);
@@ -194,6 +209,18 @@ bool decodeStatus(const Frame& frame, Status& status) {
   return true;
 }
 
+bool decodeBatteryStatus(const Frame& frame, BatteryStatus& status) {
+  if (frame.type != Type::kBatteryStatus || frame.length != kBatteryPayloadLen ||
+      frame.payload[0] > 1) return false;
+  const bool valid = frame.payload[0] != 0;
+  const std::uint16_t mv = static_cast<std::uint16_t>(frame.payload[1]) |
+                           (static_cast<std::uint16_t>(frame.payload[2]) << 8);
+  if ((valid && (mv < 2500 || mv > 4300)) || (!valid && mv != 0)) return false;
+  status.valid = valid;
+  status.cellMv = mv;
+  return true;
+}
+
 FrameParser::FrameParser(std::uint8_t maxPayload) : maxPayload_(maxPayload) {
   reset();
 }
@@ -286,6 +313,7 @@ ParseStatus FrameParser::push(std::uint8_t byte) {
         case Type::kSetRtcTime:
         case Type::kRequestStatus:
         case Type::kPing:
+        case Type::kRequestBattery:
         case Type::kRtcTime:
         case Type::kRtcInvalid:
         case Type::kSnoozePressed:
@@ -295,6 +323,7 @@ ParseStatus FrameParser::push(std::uint8_t byte) {
         case Type::kStatus:
         case Type::kPong:
         case Type::kSetRtcResult:
+        case Type::kBatteryStatus:
           return ParseStatus::kFrame;
       }
       return ParseStatus::kUnknownType;
