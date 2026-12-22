@@ -3393,6 +3393,9 @@ void loop() {
     ntfyClient.setPaused(true);
   }
   handleSerial();
+#ifdef MATEJA_BOUNDED_AUDIO_TEST
+  if (alarmAudio.benchActive()) return;
+#endif
   handleTouch();
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   if (rtcTestPhotoEpoch != 0 && clockTime.snapshot().epochSeconds == rtcTestPhotoEpoch &&

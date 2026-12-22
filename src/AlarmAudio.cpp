@@ -340,6 +340,7 @@ void benchEmergencyReset(void*) {
 }
 bool AlarmAudio::startBench(uint8_t volume, uint32_t durationMs) {
   if (benchActive_ || isPlaying() || !mediaAvailable_ ||
+      (benchHasStopped_ && millis()-benchLastStopMs_ < 5000) ||
       volume < 1 || volume > 20 || durationMs < 1000 || durationMs > 8000) return false;
   if (!benchWatchdog) {
     esp_timer_create_args_t args{};
@@ -374,6 +375,8 @@ void AlarmAudio::stopBench() {
   stop();
   setVolume(priorBenchVolume_);
   benchActive_ = false;
+  benchLastStopMs_ = millis();
+  benchHasStopped_ = true;
   esp_timer_stop(benchWatchdog);
   Serial.println("[BENCH] stopped; no fallback");
 }

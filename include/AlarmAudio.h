@@ -73,7 +73,8 @@ class AlarmAudio {
 #ifdef MATEJA_BOUNDED_AUDIO_TEST
   bool benchActive_ = false;
   uint8_t priorBenchVolume_ = 0;
-  uint32_t benchStartedMs_ = 0, benchDurationMs_ = 0;
+  uint32_t benchStartedMs_ = 0, benchDurationMs_ = 0, benchLastStopMs_ = 0;
+  bool benchHasStopped_ = false;
 #endif
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
