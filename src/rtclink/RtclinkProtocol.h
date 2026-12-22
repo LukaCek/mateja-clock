@@ -27,6 +27,7 @@ enum class Type : std::uint8_t {
   kSetRtcTime = 0x01,      // payload: u32 UTC epoch
   kRequestStatus = 0x02,   // payload: none
   kPing = 0x03,            // payload: none
+  kRequestBattery = 0x04,  // payload: none, opt-in battery request
   // C3 -> CYD
   kRtcTime = 0x10,         // payload: u32 UTC epoch
   kRtcInvalid = 0x11,      // payload: none
@@ -37,6 +38,7 @@ enum class Type : std::uint8_t {
   kStatus = 0x16,          // payload: Status
   kPong = 0x17,            // payload: none
   kSetRtcResult = 0x18,    // payload: u8 SetRtcResult
+  kBatteryStatus = 0x19,   // payload: validity u8 + cell millivolts u16 LE
 };
 
 // SET_RTC_RESULT payload values.
@@ -55,6 +57,12 @@ enum SetRtcResult : std::uint8_t {
 //   volume (u8: 0..100)
 //   uptime seconds (u32)
 constexpr std::uint8_t kStatusPayloadLen = 12;
+
+constexpr std::uint8_t kBatteryPayloadLen = 3;
+struct BatteryStatus {
+  bool valid = false;
+  std::uint16_t cellMv = 0;
+};
 
 struct Frame {
   Type type = Type::kPing;
@@ -85,6 +93,8 @@ std::uint8_t encodeSetRtcTime(std::uint32_t epoch, std::uint8_t* out,
                               std::uint8_t cap);
 std::uint8_t encodeRequestStatus(std::uint8_t* out, std::uint8_t cap);
 std::uint8_t encodePing(std::uint8_t* out, std::uint8_t cap);
+std::uint8_t encodeRequestBattery(std::uint8_t* out, std::uint8_t cap);
+std::uint8_t encodeBatteryStatus(const BatteryStatus& status, std::uint8_t* out, std::uint8_t cap);
 std::uint8_t encodeRtcTime(std::uint32_t epoch, std::uint8_t* out,
                            std::uint8_t cap);
 std::uint8_t encodeRtcInvalid(std::uint8_t* out, std::uint8_t cap);
@@ -105,6 +115,7 @@ bool decodeRtcTime(const Frame& frame, std::uint32_t& epoch);
 bool decodeVolumeChanged(const Frame& frame, std::uint8_t& volume);
 bool decodeSetRtcResult(const Frame& frame, std::uint8_t& result);
 bool decodeStatus(const Frame& frame, Status& status);
+bool decodeBatteryStatus(const Frame& frame, BatteryStatus& status);
 
 enum class ParseStatus {
   kIncomplete,      // need more bytes
