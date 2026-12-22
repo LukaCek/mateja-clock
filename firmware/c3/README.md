@@ -18,7 +18,9 @@ Original 10 kΩ pull-up to 3.3 V removed; measured R1 21.75 kΩ from B+ sense wi
 
 The B+ end must remain isolated until the power-off backfeed path and common reference are verified. Do not combine battery 5 V and USB VBUS. Disconnect the sense wire before depowering or flashing C3. Do not bridge B− and VO− unless module documentation/measurements verify the same reference. A switch on VO− can be bypassed through common grounds and USB; use appropriately rated high-side isolation and verify the measurement path separately.
 
-GPIO0 is no longer a digital switch. Legacy UART status reports the hardware alarm gate allowed; CYD software alarm settings determine whether an alarm is enabled. No changes to the CYD or wire protocol yet. Battery telemetry is USB CDC only in this revision.
+GPIO0 is no longer a digital switch. Legacy UART status reports the hardware alarm gate allowed; CYD software alarm settings determine whether an alarm is enabled. CYD firmware remains unchanged. Battery telemetry is available on USB CDC and as an opt-in UART response: request type 0x04 (empty payload); response 0x19 (valid flag u8, cell mV u16 little endian; invalid reports zero). The existing status frame and protocol version remain byte-identical. No unsolicited battery messages are sent to legacy CYD firmware. The first request before a reading returns invalid.
+
+Bench result, 2026-12-22: prior C3 ADC build, power from USB only, battery voltage on measurement input with meter reference 4.130 V. Five C3 readings 4.139, 4.161, 4.168, 4.132, 4.158 V; mean 4.152 V. Open input 0–14 mV ADC and valid=0. Temporary test only, not a power-off/backfeed qualification. RTC was invalid in standalone USB test; CYD and RTC behavior require integration testing.
 
 ### C3 SuperMini <=> DS1302 module (3-wire)
 

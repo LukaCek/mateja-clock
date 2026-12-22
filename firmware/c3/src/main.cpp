@@ -75,6 +75,7 @@ rtclink::FrameParser linkParser;
 
 uint32_t lastPotSampleAtMs = 0;
 uint32_t lastBatteryAtMs = 0;
+battery::Reading latestBattery = {0, 0, false};
 
 bool rtcValid = false;
 uint32_t rtcEpoch = 0;
@@ -142,6 +143,15 @@ void sendStatus() {
   status.uptimeSeconds = static_cast<uint32_t>(millis() / 1000);
   uint8_t out[rtclink::kMaxFrame];
   const uint8_t n = rtclink::encodeStatus(status, out, sizeof(out));
+  sendFrame(out, n);
+}
+
+void sendBatteryStatus() {
+  rtclink::BatteryStatus status;
+  status.valid = latestBattery.valid;
+  status.cellMv = latestBattery.valid ? latestBattery.batteryMv : 0;
+  uint8_t out[rtclink::kMaxFrame];
+  const uint8_t n = rtclink::encodeBatteryStatus(status, out, sizeof(out));
   sendFrame(out, n);
 }
 
@@ -224,6 +234,10 @@ void handleLinkFrame(const rtclink::Frame& frame) {
       refreshRtcState();
       sendStatus();
       break;
+    case rtclink::Type::kRequestBattery:
+      if (frame.length == 0) sendBatteryStatus();
+      else serialPrintlnMalformed();
+      break;
     case rtclink::Type::kSetRtcTime: {
       uint32_t epoch = 0;
       if (!rtclink::decodeSetRtcTime(frame, epoch)) {
@@ -271,7 +285,8 @@ void pumpLink() {
 
 // Calibrated millivolt reads, median of five, low duty cycle. Explicitly
 // separate from the GPIO1 raw ADC potentiometer pipeline. USB console only in
-// this revision: don't add UART message types until CYD support is ready.
+// this revision plus opt-in UART response to REQUEST_BATTERY. No unsolicited
+// battery frames, so legacy CYD firmware sees exactly its existing messages.
 void updateBattery() {
   const uint32_t now = millis();
   if (now - lastBatteryAtMs < kBatteryReportMs) return;
@@ -281,6 +296,7 @@ void updateBattery() {
     samples[i] = static_cast<uint16_t>(analogReadMilliVolts(kBatteryPin));
   }
   const auto reading = battery::evaluate(samples);
+  latestBattery = reading;
   if (Serial.availableForWrite() >= 60) {
     Serial.printf("[C3] BAT adc=%u mV battery=%u mV valid=%u\n",
                   unsigned(reading.adcMv), unsigned(reading.batteryMv),
@@ -361,7 +377,7 @@ void setup() {
   lastPotSampleAtMs = millis();
   volumeFilter = VolumeFilter(VolumeFilter::median(a, b, c), lastPotSampleAtMs);
   sendVolume(volumeFilter.volume());
-  Serial.println("[C3] GPIO0 battery ADC, software alarm control");
+  Serial.println("[C3] GPIO0 battery ADC, UART request/response, software alarm control");
   Serial.printf("[C3] volume=%u\n", volumeFilter.volume());
 
   Serial.println("[C3] ready");

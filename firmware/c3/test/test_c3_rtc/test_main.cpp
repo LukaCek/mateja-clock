@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "BatteryMeasurement.h"
+#include "RtclinkProtocol.h"
 #include "InputDebounce.h"
 #include "RtcPolicy.h"
 #include "VolumeFilter.h"
@@ -266,10 +267,68 @@ void testBatteryLowAndNominal() {
   TEST_ASSERT_EQUAL_UINT16(3700, battery::evaluate(nominal).batteryMv);
   TEST_ASSERT_TRUE(battery::evaluate(nominal).valid);
 }
+rtclink::ParseStatus parsePacket(rtclink::FrameParser& parser, const uint8_t* buf, uint8_t n) {
+  rtclink::ParseStatus result = rtclink::ParseStatus::kIncomplete;
+  for (uint8_t i=0; i<n; ++i) result=parser.push(buf[i]);
+  return result;
+}
+void testBatteryRequestAndLegacyPing() {
+  uint8_t buf[rtclink::kMaxFrame];
+  rtclink::FrameParser parser;
+  auto n=rtclink::encodeRequestBattery(buf,sizeof(buf));
+  TEST_ASSERT_EQUAL_UINT8(6,n);
+  TEST_ASSERT_EQUAL_UINT8(0x04,buf[2]);
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_TRUE(parser.frame().type==rtclink::Type::kRequestBattery);
+  TEST_ASSERT_EQUAL_UINT8(0,parser.frame().length);
+  n=rtclink::encodePing(buf,sizeof(buf));
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_TRUE(parser.frame().type==rtclink::Type::kPing);
+}
+void testBatteryWireRoundTrip() {
+  uint8_t buf[rtclink::kMaxFrame];
+  rtclink::FrameParser parser;
+  rtclink::BatteryStatus status, decoded;
+  status.valid=true; status.cellMv=4152;
+  auto n=rtclink::encodeBatteryStatus(status,buf,sizeof(buf));
+  TEST_ASSERT_EQUAL_UINT8(9,n);
+  TEST_ASSERT_EQUAL_UINT8(0x19,buf[2]);
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_TRUE(rtclink::decodeBatteryStatus(parser.frame(),decoded));
+  TEST_ASSERT_TRUE(decoded.valid);
+  TEST_ASSERT_EQUAL_UINT16(4152,decoded.cellMv);
+  status.valid=false;
+  n=rtclink::encodeBatteryStatus(status,buf,sizeof(buf));
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_TRUE(rtclink::decodeBatteryStatus(parser.frame(),decoded));
+  TEST_ASSERT_FALSE(decoded.valid);
+  TEST_ASSERT_EQUAL_UINT16(0,decoded.cellMv);
+}
+void testBatteryMalformedAndBadCrc() {
+  uint8_t buf[rtclink::kMaxFrame];
+  rtclink::FrameParser parser;
+  rtclink::BatteryStatus decoded;
+  const uint8_t badFlag[]={2,0,0};
+  auto n=rtclink::encodeFrame(rtclink::Type::kBatteryStatus,badFlag,3,buf,sizeof(buf));
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_FALSE(rtclink::decodeBatteryStatus(parser.frame(),decoded));
+  const uint8_t invalidNonzero[]={0,1,0};
+  n=rtclink::encodeFrame(rtclink::Type::kBatteryStatus,invalidNonzero,3,buf,sizeof(buf));
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+  TEST_ASSERT_FALSE(rtclink::decodeBatteryStatus(parser.frame(),decoded));
+  n=rtclink::encodeRequestBattery(buf,sizeof(buf));
+  buf[n-1]^=1;
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kCrcError);
+  n=rtclink::encodePing(buf,sizeof(buf));
+  TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
+}
 }  // namespace
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testBatteryRequestAndLegacyPing);
+  RUN_TEST(testBatteryWireRoundTrip);
+  RUN_TEST(testBatteryMalformedAndBadCrc);
   RUN_TEST(testBatteryMeasuredDividerAndMedian);
   RUN_TEST(testBatteryDisconnectedAndOutOfRange);
   RUN_TEST(testBatteryLowAndNominal);
