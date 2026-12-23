@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #if defined(MATEJA_TINY_PCM_WAV)
 #include <AlarmWavBackend.h>
+#include "AudioWifiSleepGuard.h"
 using AlarmWavBackend = tinywav::AlarmWavBackend;
 #else
 #include <Audio.h>
@@ -66,6 +67,12 @@ class AlarmAudio {
   bool mediaAvailable_ = false;
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
+#if defined(MATEJA_TINY_PCM_WAV)
+  void acquireWavWifiOverride();
+  void restoreWavWifiOverride();
+  AudioWifiSleepGuard wifiSleepGuard_;
+  uint32_t wifiRestoreAttemptMs_ = 0;
+#endif
   // Start the built-in melody as the delayed fallback. This is the only place
   // the melody ever starts in the WAV-first design.
   void playMelody(const char* reason);

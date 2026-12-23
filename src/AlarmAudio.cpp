@@ -3,6 +3,9 @@
 #include <SD.h>
 #include <driver/i2s.h>
 #include <esp_heap_caps.h>
+#if defined(MATEJA_TINY_PCM_WAV)
+#include <esp_wifi.h>
+#endif
 
 #include <cstring>
 #include <cstdio>
@@ -16,6 +19,27 @@ namespace {
 constexpr char kAlarmPath[] = "/clock/audio/alarm.wav";
 constexpr uint8_t kToneChannel = 0;
 constexpr uint32_t kSdWaitMs = 0;
+#if defined(MATEJA_TINY_PCM_WAV)
+// Only the validated built-in DAC WAV path gets this candidate mitigation.
+// No Wi-Fi radio disconnect, no credential changes, no deliberate alarm delay.
+struct AudioWifiDriver {
+  bool connected() {
+    wifi_ap_record_t record{};
+    return esp_wifi_sta_get_ap_info(&record) == ESP_OK;
+  }
+  bool get(uint8_t& mode) {
+    wifi_ps_type_t ps;
+    if (esp_wifi_get_ps(&ps) != ESP_OK) return false;
+    mode = static_cast<uint8_t>(ps);
+    return true;
+  }
+  bool set(uint8_t mode) {
+    return esp_wifi_set_ps(static_cast<wifi_ps_type_t>(mode)) == ESP_OK;
+  }
+};
+static_assert(static_cast<uint8_t>(WIFI_PS_NONE) == AudioWifiSleepGuard::kNone,
+              "Power-save mode mapping must match ESP-IDF");
+#endif
 
 const MelodyNote kLullaby[] = {
     {262, 380}, {262, 380}, {392, 380}, {392, 380},
@@ -183,12 +207,35 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
   setVolume(volume);
   // Ensure PWM/DAC ownership from a previous path cannot leak into a new WAV.
   muteOutput();
+#if defined(MATEJA_TINY_PCM_WAV)
+  restoreWavWifiOverride();
+#endif
   // Enable I2S's left internal-DAC route only for WAV playback.
 #if !defined(MATEJA_TINY_PCM_WAV)
   i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
 #endif
   playing_ = true;
 }
+
+#if defined(MATEJA_TINY_PCM_WAV)
+void AlarmAudio::acquireWavWifiOverride() {
+  AudioWifiDriver driver;
+  if (wifiSleepGuard_.acquire(driver) && wifiSleepGuard_.held()) {
+    Serial.println("[ALARM_AUDIO_WIFI] modem sleep temporarily disabled");
+  }
+  // Network unavailable or set failed: continue the alarm unchanged.
+}
+void AlarmAudio::restoreWavWifiOverride() {
+  if (!wifiSleepGuard_.held()) return;
+  wifiRestoreAttemptMs_ = millis();
+  AudioWifiDriver driver;
+  if (wifiSleepGuard_.release(driver)) {
+    Serial.println("[ALARM_AUDIO_WIFI] original modem sleep restored/released");
+  } else {
+    Serial.println("[ALARM_AUDIO_WIFI] restore pending; will retry while idle");
+  }
+}
+#endif
 
 bool AlarmAudio::startExternal() {
   if (!mediaAvailable_) return false;
@@ -217,6 +264,10 @@ bool AlarmAudio::startExternal() {
   if (!SdArbiter::take(kSdWaitMs)) {
     return false;
   }
+#if defined(MATEJA_TINY_PCM_WAV)
+  // Before the DAC is activated; do not make ring correctness depend on Wi-Fi.
+  acquireWavWifiOverride();
+#endif
   if (
 #if !defined(MATEJA_TINY_PCM_WAV)
       !SD.exists(kAlarmPath) || !wavIsPlayable(kAlarmPath) ||
@@ -224,6 +275,9 @@ bool AlarmAudio::startExternal() {
       !audio_.connecttoFS(SD, path)) {
     SdArbiter::give();
     logTinyMemory("start-failed");
+#if defined(MATEJA_TINY_PCM_WAV)
+    restoreWavWifiOverride();
+#endif
     return false;
   }
   sdHeld_ = true;
@@ -254,6 +308,12 @@ void AlarmAudio::setVolume(uint8_t volume) {
 }
 
 void AlarmAudio::update() {
+#if defined(MATEJA_TINY_PCM_WAV)
+  // Restore retry is bounded to 1 Hz and only when the WAV is inactive.
+  if (!external_ && wifiSleepGuard_.held() && millis() - wifiRestoreAttemptMs_ >= 1000U) {
+    restoreWavWifiOverride();
+  }
+#endif
   if (!playing_) {
     return;
   }
@@ -263,6 +323,9 @@ void AlarmAudio::update() {
     if (!audio_.isRunning()) {
       const bool restart = wavProven_ && !wavRestartAttempted_;
       audio_.stopSong();
+#if defined(MATEJA_TINY_PCM_WAV)
+      restoreWavWifiOverride();
+#endif
       if (sdHeld_) {
         SdArbiter::give();
         sdHeld_ = false;
@@ -341,6 +404,9 @@ void AlarmAudio::stop() {
   wavProven_ = false;
   wavProvedAtMs_ = 0;
   muteOutput();
+#if defined(MATEJA_TINY_PCM_WAV)
+  restoreWavWifiOverride();
+#endif
   sourceStatus_ = "stopped";
   logTinyMemory("after-stop");
 }
@@ -434,6 +500,9 @@ void AlarmAudio::playMelody(const char* reason) {
   // PWM and the DAC cannot own GPIO26 concurrently. Stop all I2S/DAC drive
   // before the fallback attaches its LEDC output.
   muteOutput();
+#if defined(MATEJA_TINY_PCM_WAV)
+  restoreWavWifiOverride();
+#endif
   melodyPlayer_.start(kLullaby,
                       static_cast<uint8_t>(sizeof(kLullaby) / sizeof(kLullaby[0])),
                       pins::kAudio, kToneChannel);
