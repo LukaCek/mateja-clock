@@ -27,6 +27,16 @@ bool formatVolumePercent(std::uint8_t percent, char* output,
 bool snoozeIndicatorVisible(bool snoozed);
 bool isSnoozeIndicatorTouch(std::uint16_t x, std::uint16_t y, bool snoozed);
 bool isHomeHeartTouch(std::uint16_t x, std::uint16_t y);
+// No background TFT redraw with backlight off. A wake must refresh the
+// retained image/time once, or select a new photo when its interval elapsed.
+enum class HomeWakeAction : std::uint8_t { Refresh, NextPhoto };
+constexpr bool allowHomeDraw(bool blanked) { return !blanked; }
+constexpr HomeWakeAction homeWakeAction(bool photoReady,
+    std::uint32_t now, std::uint32_t last, std::uint32_t interval) {
+  return photoReady && std::uint32_t(now-last)>=interval ?
+      HomeWakeAction::NextPhoto : HomeWakeAction::Refresh;
+}
+
 
 // Describes the alarm state shown on the Home screen. `softwareEnabled` comes
 // from the alarm settings; `hardwareAllowed` reflects the physical C3 alarm

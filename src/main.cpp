@@ -778,7 +778,7 @@ void endAlarmBySwitch(alarmswitch::Decision decision) {
   Serial.println("[INPUT] switch=off alarms_blocked");
   if (screenMode == ScreenMode::Ringing) {
     showHome();
-  } else if (screenMode == ScreenMode::Home) {
+  } else if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
     homeScreen.refreshAlarm();
   } else if (screenMode == ScreenMode::AlarmSettings) {
     alarmSettings.setHardwareAllowed(false);
@@ -967,6 +967,19 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       drawAnniversarySync();
     } else if (anniversaryStateReady && anniversaryState.invitationReady()) {
       drawAnniversaryInvitation();
+    } else if (screenMode == ScreenMode::Home) {
+      // The sleeping display retains its old photo; refresh current time and
+      // state once on wake, selecting at most one new photo if due.
+      const auto action=home::homeWakeAction(
+          photoStartResult==PhotoService::StartResult::kReady,
+          millis(),lastPhotoChangeAt,kSlideshowIntervalMs);
+      if(action==home::HomeWakeAction::NextPhoto){
+        markPhotoChanged();
+        photoRenderedSinceDispatch=true;
+        if(!homeScreen.randomPhoto())homeScreen.refresh();
+      }else{
+        homeScreen.refresh();
+      }
     }
     return;
   }
@@ -1240,7 +1253,7 @@ void dismissVolumeOverlay() {
     return;
   }
   volumeOverlayVisible = false;
-  if (screenMode == ScreenMode::Home) {
+  if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
     homeScreen.refresh();
   } else if (screenMode == ScreenMode::Ringing) {
     const TimeService::Snapshot& now = clockTime.snapshot();
@@ -1318,7 +1331,7 @@ void handlePhysicalInputs() {
           Serial.println("[INPUT] switch=on alarms_allowed");
         }
         // Give the physical switch immediate visual feedback on the active screen.
-        if (screenMode == ScreenMode::Home) {
+        if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
           homeScreen.refreshAlarm();
         } else if (screenMode == ScreenMode::AlarmSettings) {
           alarmSettings.setHardwareAllowed(alarmService.hardwareAllowed());
@@ -1460,7 +1473,7 @@ int minutesUntilNextScheduledAlarm() {
 }
 
 void refreshHomeIfVisible() {
-  if (screenMode == ScreenMode::Home) {
+  if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
     homeScreen.refresh();
   }
 }
@@ -1687,6 +1700,24 @@ void executeAlarmCommand(const char* command) {
 }
 
 void executeCommand(const char* command) {
+#ifdef MATEJA_QUIET_HOME_TEST
+  if(!strncmp(command,"quiettest ",10)){
+    if(alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
+      screenMode!=ScreenMode::Home || monthlySyncActive()){
+      Serial.println("[QUIET_TEST] rejected");return;
+    }
+    const char* op=command+10;
+    if(!strcmp(op,"blank")) brightness.blankScreen();
+    else if(!strcmp(op,"due")) lastPhotoChangeAt=millis()-kSlideshowIntervalMs;
+    else if(!strcmp(op,"wake")) handleTap(100,100,30);
+    else if(strcmp(op,"status")) {Serial.println("[QUIET_TEST] invalid");return;}
+    Serial.printf("[QUIET_TEST] op=%s blank=%u photo=%u last=%lu now=%lu revision=%lu\n",op,
+      unsigned(brightness.screenBlanked()),unsigned(photos.currentNumber()),
+      (unsigned long)lastPhotoChangeAt,(unsigned long)millis(),(unsigned long)homeScreen.renderRevision());
+    return;
+  }
+#endif
+
   if (alarmService.state() == alarmclock::AlarmState::Ringing &&
       std::strcmp(command, "alarm") != 0 &&
       std::strcmp(command, "alarm stop") != 0 &&
@@ -3697,7 +3728,8 @@ void loop() {
   if (screenMode == ScreenMode::Settings && !brightness.screenBlanked()) {
     setupPortal.updateBattery(display, unicodeText, home::batteryPercentFromMv(rtcLink.batteryMv()));
   }
-  if (screenMode == ScreenMode::Home && !monthlySyncActive()) {
+  if (screenMode == ScreenMode::Home && !monthlySyncActive() &&
+      home::allowHomeDraw(brightness.screenBlanked())) {
     static bool previouslyHealthy = true;
     if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
     previouslyHealthy = storage::healthy();

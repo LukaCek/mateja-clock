@@ -300,8 +300,18 @@ void testBatteryPercentEstimate() {
 void setUp() {}
 void tearDown() {}
 
+void testQuietHomeWakePolicy() {
+  TEST_ASSERT_FALSE(home::allowHomeDraw(true));
+  TEST_ASSERT_TRUE(home::allowHomeDraw(false));
+  TEST_ASSERT_EQUAL_INT((int)home::HomeWakeAction::Refresh,(int)home::homeWakeAction(true,99,0,100));
+  TEST_ASSERT_EQUAL_INT((int)home::HomeWakeAction::NextPhoto,(int)home::homeWakeAction(true,100,0,100));
+  TEST_ASSERT_EQUAL_INT((int)home::HomeWakeAction::Refresh,(int)home::homeWakeAction(false,1000,0,100));
+  TEST_ASSERT_EQUAL_INT((int)home::HomeWakeAction::NextPhoto,(int)home::homeWakeAction(true,30,0xfffffff0u,40));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testQuietHomeWakePolicy);
   RUN_TEST(testBatteryPercentEstimate);
   RUN_TEST(testSlovenianWeekdayMappings);
   RUN_TEST(testSlovenianMonthMappings);
