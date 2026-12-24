@@ -10,7 +10,7 @@ void testSecureSettersUseSeconds() {
   TEST_ASSERT_EQUAL_UINT32(3, f.handshake);
   TEST_ASSERT_EQUAL_UINT32(3, f.socket);
   ntfytimeouts::configureConnect(f, ntfytimeouts::kTinyWavHandshakeSeconds);
-  TEST_ASSERT_EQUAL_UINT32(10, f.handshake);
+  TEST_ASSERT_EQUAL_UINT32(15, f.handshake);
   TEST_ASSERT_EQUAL_UINT32(3, f.socket);
 }
 void testConnectOverloadUsesMilliseconds() {

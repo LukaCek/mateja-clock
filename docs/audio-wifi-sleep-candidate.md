@@ -51,3 +51,25 @@ ship these changes as established fixes. Retain the currently installed sound
 gain path and maximum gain. The isolated start/stop pop persists with silent
 DAC codes and should be investigated with the appropriate bench instrumentation
 rather than speculative analog changes. Actual battery current not measured.
+
+### Production notification qualification
+
+Initial exact 1.1.5 image (and original-version guard image 5fae7e0) both
+repeatedly failed Ntfy connection at ~10.44–10.8 seconds; original 3cc4af9
+verified stream before and after the matched comparison. Source inspection
+confirmed TCP timeout is 3 seconds, but the SDK WANT_READ/WRITE TLS deadline
+was 10 seconds. Temporarily extending only TLS handshake to 15 seconds
+produced a fresh HTTP200 after explicit reconnect, measured 11.145s, with
+minimum heap 42,376 bytes / largest 40,948. No account/token/checkpoint
+or HTTP processing changes. A temporary diagnostic then forced Ntfy reconnect
+immediately before actual scheduled alarm recognition, six runs at
+20/60/100% twice. All six were explicitly in TLS connecting state shortly
+before ringing. All six WAV paths proved in 444–448ms, stopped normally,
+restored PS1 and Wi-Fi, and regained HTTP200. Worst actual audio service gap
+31.141ms (nominal stock buffer 69.7ms). Min observed internal free before WAV
+47,644 bytes; after start 39,452; after stop 94,112; largest block during WAV
+38,900; min-ever 34,136. Under overlapping TLS, min reported free 34,972,
+largest 32,756; task stack free 5,864. Thus retain original six DMA blocks,
+fixed finite 15-second TLS handshake bound, original 3-second TCP timeout and
+read/ACK deadlines. Final normal image requires cold boot and fresh HTTP200
+verification. No release tag.
