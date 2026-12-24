@@ -223,6 +223,96 @@ void ioAndLargeData() {
   check(p.start(fail,s,100)); // inspect only uses four reads by default
   check(!p.pump()); check(p.error()==Error::Io);
 }
+// Portable regression fixture exercising integer values only (no audio
+// generated). Compare the production path sample-for-sample against the
+// tested mode-9 arithmetic, including the SD loop and output stalls.
+std::vector<uint8_t> integerFixture(const std::vector<int16_t>& samples) {
+  std::vector<uint8_t> wav=goodWav();
+  wav.resize(36);
+  std::vector<uint8_t> data;
+  for (auto v : samples) put16(data, static_cast<uint16_t>(v));
+  chunk(wav,"data",data);
+  set32(wav,4,static_cast<uint32_t>(wav.size()-8));
+  return wav;
+}
+std::vector<uint16_t> mode9Reference(const std::vector<int16_t>& source,
+                                    unsigned count,unsigned ui,bool alarm) {
+  int32_t prior=0,residue=0;
+  unsigned zeroes=0;
+  int32_t hist[4]{};
+  std::vector<uint16_t> output;
+  for (unsigned i=0;i<count;++i) {
+    int32_t input=source[i%source.size()];
+    if (alarm) {
+      const int32_t filtered=(input+4*hist[0]+6*hist[1]+4*hist[2]+hist[3])/16;
+      for (unsigned h=3; h>0; --h) hist[h]=hist[h-1];
+      hist[0]=input;input=filtered;
+    }
+    const int32_t current=input*static_cast<int32_t>(144*ui)/44100;
+    for (int32_t j=1;j<=4;++j) {
+      const int32_t value=(prior*(4-j)+current*j)/4;
+      if (value==0) {
+        if (zeroes<64) ++zeroes;
+        if (zeroes>=64) { residue=0; output.push_back(0x8000);continue; }
+      } else zeroes=0;
+      const int32_t adjusted=value+residue;
+      int32_t q=adjusted>=0 ? (adjusted+128)/256 : -((-adjusted+128)/256);
+      if (q<-128) q=-128;
+      if (q>127) q=127;
+      residue=adjusted-q*256;
+      if (residue<-256) residue=-256;
+      if (residue>256) residue=256;
+      output.push_back(static_cast<uint16_t>((q+128)*256));
+    }
+    prior=current;
+  }
+  return output;
+}
+void pdmExactMode9() {
+  std::vector<int16_t> input(513, 0); // odd length crosses block and loop seam
+  input[0]=32767; input[1]=-32768; input[2]=512; input[3]=-513;
+  input[4]=61; input[5]=-61; input[20]=127; input[21]=-129;
+  input[254]=255; input[255]=32767; input[256]=-32768; input[257]=-377;
+  input[512]=1000;
+  for (unsigned ui : {0U,1U,5U,20U,57U,60U,100U}) {
+    for (bool alarm : {false,true}) {
+      MemoryReader r(integerFixture(input)); r.maxRead(7);
+      FakeSink sink;
+      Player p(alarm?Player::Response::Alarm:Player::Response::Flat,Player::Output::Pdm4);
+      check(p.start(r,sink,0)); p.setGain(144*ui,44100);
+      check(sink.sampleRate==88200); check(p.outputFactor()==4);
+      sink.maxFrames=37;
+      for (unsigned turn=0;sink.received.size()<514U*4U;++turn) {
+        check(turn<300); sink.stalled=(turn%3==0);
+        check(p.pump());
+      }
+      check(sink.received.size()==514U*4U);
+      check(sink.received==mode9Reference(input,514,ui,alarm));
+      for (size_t j=80U*4U;j<250U*4U;++j) check(sink.received[j]==0x8000);
+      p.stop(); check(!p.playing()); check(p.pendingFrames()==0);
+      const auto old=sink.received.size();
+      check(p.start(r,sink,0)); p.setGain(144*ui,44100);
+      sink.maxFrames=static_cast<size_t>(-1); sink.stalled=false;
+      check(p.pump()); check(sink.received.size()==old+1024);
+      const auto expected=mode9Reference(input,256,ui,alarm);
+      check(std::vector<uint16_t>(sink.received.begin()+old,sink.received.end())==expected);
+      sink.writeFault=true;
+      check(!p.pump()); check(p.error()==Error::SinkWrite);
+      check(!p.playing()); check(sink.ends==2);
+    }
+  }
+  // Existing ramp advances by source frames, not 4x output frames or
+  // downstream retries. Once muted, even residual feedback resets to 0x8000.
+  std::vector<int16_t> steady(512,1024);
+  MemoryReader reader(integerFixture(steady)); FakeSink sink;
+  Player player(Player::Response::Flat,Player::Output::Pdm4);
+  check(player.start(reader,sink,100)); check(player.pump());
+  player.setGain(0,44100); sink.maxFrames=32;
+  for (unsigned i=0;i<32;++i) { player.setGain(0,44100); check(player.pump()); }
+  check(sink.received.size()==2048);
+  for (size_t i=1024+4*128+64;i<2048;++i) check(sink.received[i]==0x8000);
+  player.stop(); check(!player.playing());
+}
 void preservedGainAndRepeatedLifecycle() {
   // Match existing UI -> library level -> squared /21^2 amplitude mapping.
   for (unsigned ui=0; ui<=100; ++ui) {
@@ -253,7 +343,7 @@ void preservedGainAndRepeatedLifecycle() {
 int main(int argc, char** argv) {
   inspectValid(); inspectInvalid(); samplesAndLoop();
   boundedWritesAndFailures(); alarmResponse(); gainRamp(); ioAndLargeData();
-  preservedGainAndRepeatedLifecycle();
+  preservedGainAndRepeatedLifecycle(); pdmExactMode9();
   if (argc==2) {
     std::ifstream asset(argv[1],std::ios::binary);
     check(asset.good());

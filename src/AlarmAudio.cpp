@@ -131,7 +131,7 @@ bool AlarmAudio::begin() {
   // Also sever any retained I2S-DAC routing before declaring normal idle.
   muteOutput();
   audio_.forceMono(true);
-  audio_.setVolume(libraryVolume());
+  setVolume(volume_);
   Serial.println("[ALARM_AUDIO] idle gpio=26 level=low dac=i2s_disabled");
   return true;
 }
@@ -291,7 +291,7 @@ bool AlarmAudio::startExternal() {
   wavProvedAtMs_ = 0;
   wavLastFilePos_ = 0;
 #if defined(MATEJA_TINY_PCM_WAV)
-  sourceStatus_ = "tiny-pcm-wav-experimental";
+  sourceStatus_ = "tiny-pcm-wav-pdm4";
 #else
   sourceStatus_ = "esp32-audioi2s-wav";
 #endif
@@ -305,6 +305,9 @@ bool AlarmAudio::startExternal() {
 void AlarmAudio::setVolume(uint8_t volume) {
   volume_ = min<uint8_t>(volume, 100);
   audio_.setVolume(libraryVolume());
+#if defined(MATEJA_TINY_PCM_WAV)
+  audio_.setUiVolume(volume_);
+#endif
 }
 
 void AlarmAudio::update() {
@@ -464,9 +467,33 @@ uint32_t AlarmAudio::recognitionToWavMs() const {
 
 void AlarmAudio::printStatus() const {
 #if defined(MATEJA_TINY_PCM_WAV)
-  Serial.printf("[TINY_WAV] accepted_bytes=%lu max_service_gap_us=%lu acoustic_verified=no\n",
-                (unsigned long)audio_.getFilePos(),
-                (unsigned long)audio_.maxServiceGapUs());
+  // Stack-only diagnostic text. Avoid heap allocations and never claim
+  // accepted frames / driver events prove actual sound.
+  char line[320];
+  const uint32_t frames = audio_.outputFramesAccepted();
+  int n = std::snprintf(line, sizeof(line),
+      "[TINY_WAV] accepted_bytes=%lu max_service_gap_us=%lu acoustic_verified=no "
+      "output_frames=%lu source_bytes=%lu rate=%lu coverage_overruns=%lu "
+      "tx_done=%lu dma_errors=%lu tx_q_ovf=%lu queue_saturated_polls=%lu write_faults=%lu\n",
+      (unsigned long)(frames > UINT32_MAX / 2 ? UINT32_MAX : frames * 2),
+      (unsigned long)audio_.maxServiceGapUs(), (unsigned long)frames,
+      (unsigned long)audio_.getFilePos(), (unsigned long)audio_.outputRate(),
+      (unsigned long)audio_.coverageOverruns(), (unsigned long)audio_.dmaDoneEvents(),
+      (unsigned long)audio_.dmaErrorEvents(), (unsigned long)audio_.txQueueOverflowEvents(),
+      (unsigned long)audio_.eventQueueSaturatedPolls(), (unsigned long)audio_.writeFaults());
+  if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line),
+      static_cast<size_t>(n) < sizeof(line) ? static_cast<size_t>(n) : sizeof(line)-1);
+  const auto before = audio_.beforeStart(), started = audio_.afterStart();
+  const auto low = audio_.minHeap(), stopped = audio_.afterStop();
+  n = std::snprintf(line, sizeof(line),
+      "[PDM_HEAP] before_free=%lu before_largest=%lu start_free=%lu start_largest=%lu "
+      "sampled_min_free=%lu sampled_min_largest=%lu stop_free=%lu stop_largest=%lu\n",
+      (unsigned long)before.free, (unsigned long)before.largest,
+      (unsigned long)started.free, (unsigned long)started.largest,
+      (unsigned long)low.free, (unsigned long)low.largest,
+      (unsigned long)stopped.free, (unsigned long)stopped.largest);
+  if (n > 0) Serial.write(reinterpret_cast<const uint8_t*>(line),
+      static_cast<size_t>(n) < sizeof(line) ? static_cast<size_t>(n) : sizeof(line)-1);
 #endif
   Serial.printf(
       "[ALARM_AUDIO] playing=%s source=%s audio_path=%s volume=%u library=%u "

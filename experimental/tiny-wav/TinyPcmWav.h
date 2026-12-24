@@ -53,9 +53,15 @@ bool inspect(Reader& reader, Header& result, Error& error);
 class Player {
  public:
   enum class Response { Flat, Alarm };
-  explicit Player(Response response = Response::Flat) : response_(response) {}
+  // Stock remains the default; the actual alarm WAV facade opts in to Pdm4.
+  enum class Output { Stock, Pdm4 };
+  explicit Player(Response response = Response::Flat, Output output = Output::Stock)
+      : response_(response), output_(output) {}
   static constexpr size_t kFrames = 256;
-  static constexpr size_t kWorkingBytes = kFrames * 4;  // 512 input + 512 output.
+  static constexpr size_t kPdmFactor = 4;
+  static constexpr size_t kMaxOutputFrames = kFrames * kPdmFactor;
+  static constexpr size_t kWorkingBytes = kFrames * 2 + kMaxOutputFrames * 2;
+  size_t outputFactor() const { return output_ == Output::Pdm4 ? kPdmFactor : 1; }
 
   bool start(Reader& reader, Sink& sink, uint8_t volumePercent);
   // Call frequently, or in a properly synchronized dedicated audio task.
@@ -77,7 +83,11 @@ class Player {
  private:
   bool loadNext();
   bool fail(Error error);
-  uint16_t render(int16_t sample);
+  int32_t scale(int16_t sample);
+  uint16_t quantizePdm(int32_t scaled);
+  static uint16_t packStock(int32_t scaled) {
+    return static_cast<uint16_t>((scaled + 32768) & 0xFF00);
+  }
 
   Reader* reader_ = nullptr;
   Sink* sink_ = nullptr;
@@ -87,7 +97,10 @@ class Player {
   size_t submitted_ = 0;
   uint16_t gainNumerator_ = 100;
   uint16_t gainDenominator_ = 100;
-  Response response_;
+  const Response response_;
+  const Output output_;
+  int32_t pdmPrevious_ = 0, pdmError_ = 0;
+  uint8_t pdmZeroRun_ = 0;
   int16_t history_[4]{};
   bool rendered_ = false;
   uint16_t rampLeft_ = 0;
@@ -95,7 +108,7 @@ class Player {
   bool playing_ = false;
   Error error_ = Error::None;
   uint8_t pcm_[kFrames * 2]{};
-  uint16_t dac_[kFrames]{};
+  uint16_t dac_[kMaxOutputFrames]{};
 };
 
 }  // namespace tinywav

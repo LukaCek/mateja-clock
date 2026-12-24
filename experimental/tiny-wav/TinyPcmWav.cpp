@@ -138,7 +138,7 @@ bool Player::start(Reader& reader, Sink& sink, uint8_t volumePercent) {
     error_ = Error::Io;
     return false;
   }
-  if (!sink.begin(header_.sampleRate)) {
+  if (!sink.begin(header_.sampleRate * outputFactor())) {
     sink.end();
     error_ = Error::SinkStart;
     return false;
@@ -169,7 +169,7 @@ void Player::setGain(uint16_t numerator, uint16_t denominator) {
   targetQ16_ = target;
 }
 
-uint16_t Player::render(int16_t sample) {
+int32_t Player::scale(int16_t sample) {
   if (response_ == Response::Alarm) {
     // Unity-DC binomial low-pass before quantization. Tame the measured
     // treble peaks without changing the level curve or delaying controls.
@@ -181,12 +181,36 @@ uint16_t Player::render(int16_t sample) {
     history_[0] = sample;
     sample = static_cast<int16_t>(sum / 16);
   }
-  if (!rampLeft_) return toDacSampleRatio(sample, gainNumerator_, gainDenominator_);
+  if (!rampLeft_) {
+    return static_cast<int32_t>(sample) * gainNumerator_ / gainDenominator_;
+  }
   // Advance only for new PCM, never on a retry of an already packed buffer.
   gainQ16_ += (targetQ16_ - gainQ16_) / rampLeft_;
   --rampLeft_;
-  const int32_t scaled = sample * gainQ16_ / 65536;
-  return static_cast<uint16_t>((scaled + 32768) & 0xFF00);
+  return sample * gainQ16_ / 65536;
+}
+
+uint16_t Player::quantizePdm(int32_t scaled) {
+  // Identical to qualified mode 9: full first-order residual feedback,
+  // symmetric nearest-code rounding and hard clipping. Preserve residual
+  // across isolated zeroes, but true silence must not create an idle cycle.
+  if (scaled == 0) {
+    if (pdmZeroRun_ < 64) ++pdmZeroRun_;
+    if (pdmZeroRun_ >= 64) {
+      pdmError_ = 0;
+      return 0x8000;
+    }
+  } else {
+    pdmZeroRun_ = 0;
+  }
+  const int32_t adjusted = scaled + pdmError_;
+  int32_t q = adjusted >= 0 ? (adjusted + 128) / 256 : -((-adjusted + 128) / 256);
+  if (q < -128) q = -128;
+  if (q > 127) q = 127;
+  pdmError_ = adjusted - q * 256;
+  if (pdmError_ < -256) pdmError_ = -256;
+  if (pdmError_ > 256) pdmError_ = 256;
+  return static_cast<uint16_t>((q + 128) * 256);
 }
 
 bool Player::fail(Error code) {
@@ -217,11 +241,24 @@ bool Player::loadNext() {
     ++pending_;
   }
   submitted_ = 0;
-  for (size_t i = 0; i < pending_; ++i) {
-    dac_[i] = render(static_cast<int16_t>(
+  const size_t inputFrames = pending_;
+  for (size_t i = 0; i < inputFrames; ++i) {
+    const int32_t scaled = scale(static_cast<int16_t>(
         static_cast<uint16_t>(pcm_[2 * i]) |
         (static_cast<uint16_t>(pcm_[2 * i + 1]) << 8)));
+    if (output_ == Output::Pdm4) {
+      // Four linearly interpolated output samples per source sample. State
+      // crosses SD blocks and the loop seam, not a fresh playback.
+      for (int32_t j = 1; j <= 4; ++j) {
+        const int32_t value = (pdmPrevious_ * (4 - j) + scaled * j) / 4;
+        dac_[kPdmFactor * i + static_cast<size_t>(j - 1)] = quantizePdm(value);
+      }
+      pdmPrevious_ = scaled;
+    } else {
+      dac_[i] = packStock(scaled);
+    }
   }
+  pending_ = inputFrames * outputFactor();
   rendered_ = true;
   sink_->prepare(dac_, pending_);
   return true;
@@ -243,6 +280,8 @@ void Player::stop() {
   sink_ = nullptr;
   playing_ = false;
   rendered_ = false;
+  pdmPrevious_ = pdmError_ = 0;
+  pdmZeroRun_ = 0;
   memset(history_, 0, sizeof(history_));
   rampLeft_ = 0;
   bytesRemaining_ = 0;

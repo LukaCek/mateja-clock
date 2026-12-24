@@ -9,6 +9,8 @@ enum { I2S_BITS_PER_SAMPLE_16BIT=16, I2S_CHANNEL_FMT_ONLY_LEFT=4,
        I2S_COMM_FORMAT_STAND_I2S=1, I2S_COMM_FORMAT_STAND_MSB=2,
        I2S_DAC_CHANNEL_LEFT_EN=2,
        I2S_DAC_CHANNEL_DISABLE=0 };
+enum i2s_event_type_t { I2S_EVENT_DMA_ERROR, I2S_EVENT_TX_DONE, I2S_EVENT_RX_DONE, I2S_EVENT_TX_Q_OVF };
+struct i2s_event_t { i2s_event_type_t type; size_t size; };
 struct i2s_config_t {
   i2s_mode_t mode{};
   uint32_t sample_rate=0;

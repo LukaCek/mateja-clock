@@ -32,10 +32,19 @@ def test_wav_first_and_existing_delayed_fallback_are_preserved():
 def test_tiny_keeps_square_gain_sd_cleanup_and_restart_admission():
     tiny = (ROOT / "experimental/tiny-wav/AlarmWavBackend.h").read_text()
     assert "player_.setGain(uint16_t(level_) * level_, 21U * 21U)" in tiny
-    assert "void stopSong() { player_.stop(); reader_.close(); }" in tiny
+    stop = tiny.split("void stopSong()", 1)[1].split("bool isRunning()", 1)[0]
+    assert stop.index("player_.stop();") < stop.index("reader_.close();")
     connect = tiny.split("bool connecttoFS", 1)[1].split("void loop()", 1)[0]
     assert connect.index("startupMemoryAvailable()") < connect.index("reader_.open")
     assert connect.index("reader_.open") < connect.index("player_.start")
     audio = (ROOT / "src/AlarmAudio.cpp").read_text()
     assert "SdArbiter::take(kSdWaitMs)" in audio
     assert "SdArbiter::give()" in audio
+
+def test_pdm_is_explicit_only_for_alarm_facade():
+    core = (ROOT / "experimental/tiny-wav/TinyPcmWav.h").read_text()
+    tiny = (ROOT / "experimental/tiny-wav/AlarmWavBackend.h").read_text()
+    assert "Output output = Output::Stock" in core
+    assert "Player::Output output = Player::Output::Pdm4" in tiny
+    assert "pdmGainNumerator(ui_)" in tiny
+    assert "sink_.acceptedFrames() / player_.outputFactor()" in tiny

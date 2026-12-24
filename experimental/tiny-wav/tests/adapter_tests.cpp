@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
+#include <deque>
 
 const uint8_t* fakeFileData = nullptr;
 size_t fakeFileSize=0, fakeFree=100000, fakeLargest=80000;
@@ -15,12 +16,14 @@ bool installOk=true, dacEnableOk=true, writeOk=true;
 size_t acceptedBytes=512;
 uint16_t firstWord=0, lastWord=0;
 i2s_config_t lastConfig;
+std::deque<i2s_event_t> events;
+int eventDepth=0;
 int checks=0;
 #define check(v) do { if (!(v)) { std::fprintf(stderr,"FAIL %d: %s\n",__LINE__,#v); std::abort(); } ++checks; } while (0)
 void reset() {
   installs=uninstalls=pinChanges=dacChanges=writes=0;
   installOk=dacEnableOk=writeOk=true; acceptedBytes=512;
-  fakeFree=100000; fakeLargest=80000; nowUs=0;
+  fakeFree=100000; fakeLargest=80000; nowUs=0; events.clear(); eventDepth=0;
 }
 }
 uint32_t micros() { return nowUs; }
@@ -28,8 +31,15 @@ uint32_t millis() { return nowUs / 1000; }
 void dacDisable(uint8_t) { ++pinChanges; }
 void pinMode(uint8_t,int) { ++pinChanges; }
 void digitalWrite(uint8_t,int) { ++pinChanges; }
-esp_err_t i2s_driver_install(i2s_port_t,const i2s_config_t* c,int,void*) {
-  ++installs; lastConfig=*c; return installOk ? ESP_OK : -1;
+esp_err_t i2s_driver_install(i2s_port_t,const i2s_config_t* c,int depth,void* queue) {
+  ++installs; lastConfig=*c; eventDepth=depth;
+  if (installOk && queue) *static_cast<QueueHandle_t*>(queue)=&events;
+  return installOk ? ESP_OK : -1;
+}
+int xQueueReceive(QueueHandle_t q, void* event, unsigned ticks) {
+  check(q==&events); check(ticks==0);
+  if (events.empty()) return 0;
+  *static_cast<i2s_event_t*>(event)=events.front(); events.pop_front(); return pdTRUE;
 }
 esp_err_t i2s_set_pin(i2s_port_t,const void*) { check(false); return -1; }
 esp_err_t i2s_set_dac_mode(int mode) {
@@ -113,7 +123,7 @@ int main() {
   fakeFileData=wav; fakeFileSize=sizeof(wav);
   reset();
   {
-    tinywav::AlarmWavBackend backend(true,I2S_DAC_CHANNEL_LEFT_EN);
+    tinywav::AlarmWavBackend backend(true,I2S_DAC_CHANNEL_LEFT_EN, tinywav::Player::Output::Stock);
     check(installs==0); backend.setVolume(8);
     for (unsigned i=0;i<20;++i) {
       check(backend.connecttoFS(SD,"/clock/audio/alarm.wav"));
@@ -139,5 +149,42 @@ int main() {
     fakeFree=100000; fakeLargest=4096;
     check(!backend.connecttoFS(SD,"/clock/audio/alarm.wav")); check(installs==21);
   }
+  reset();
+  {
+    tinywav::BuiltInDacSink sink; check(sink.begin(88200));
+    check(lastConfig.sample_rate==88200); check(lastConfig.dma_buf_count==8);
+    check(lastConfig.dma_buf_len==512); check(eventDepth==16);
+    uint16_t oversampled[1024]{};
+    events.push_back({I2S_EVENT_TX_DONE, 1024});
+    events.push_back({I2S_EVENT_TX_Q_OVF, 0});
+    events.push_back({I2S_EVENT_DMA_ERROR, 0});
+    acceptedBytes=2; check(sink.write(oversampled,1024)==1);
+    check(sink.dmaDoneEvents()==1); check(sink.txQueueOverflowEvents()==1);
+    check(sink.dmaErrorEvents()==1);
+    nowUs=47000; check(sink.write(oversampled,1024)==1);
+    check(sink.coverageOverruns()==1);
+    sink.end(); check(uninstalls==1);
+  }
+  reset(); fakeFileData=wav; fakeFileSize=sizeof(wav);
+  {
+    tinywav::AlarmWavBackend backend(true,I2S_DAC_CHANNEL_LEFT_EN);
+    backend.setVolume(8); backend.setUiVolume(57);
+    check(backend.connecttoFS(SD,"/clock/audio/alarm.wav"));
+    check(backend.isRunning()); check(backend.outputRate()==88200);
+    check(backend.outputFramesAccepted()==48); check(backend.getFilePos()==24);
+    check(backend.beforeStart().free==100000);
+    fakeFree=70000; fakeLargest=40000; nowUs=250000;
+    backend.loop(); check(backend.minHeap().free==70000); check(backend.minHeap().largest==40000);
+    backend.setUiVolume(0);
+    for (unsigned i=0;i<30;++i) backend.loop();
+    check(lastWord==0x8000);
+    fakeFree=100000; fakeLargest=80000; backend.stopSong();
+    check(backend.afterStop().free==100000);
+    check(installs==1); check(uninstalls==1);
+  }
+  for (unsigned ui=0;ui<=100;++ui)
+    check(tinywav::pdmGainNumerator(ui)==144U*ui);
+  check(tinywav::pdmGainNumerator(255)==14400U);
+  check(tinywav::kPdmGainDenominator==44100U);
   std::printf("TinyWav adapter/facade model assertions passed: %d\n",checks);
 }
