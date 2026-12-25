@@ -14,6 +14,10 @@ def test_station_fallback_and_backoff(tmp_path):
     unit.write_text(r'''
         #include "TimeService.h"
         #include <cassert>
+        #include <atomic>
+        #include <sys/time.h>
+        void (*ntpCallback)(struct timeval*) = nullptr;
+        void sntp_set_time_sync_notification_cb(void (*cb)(struct timeval*)) {ntpCallback=cb;}
         #include <cstring>
         #include <string>
         #include <vector>
@@ -50,6 +54,12 @@ def test_station_fallback_and_backoff(tmp_path):
         int main(){
           TimeService clock;
           clock.begin();
+          assert(ntpCallback);
+          assert(!ntpSynchronized.load());
+          struct timeval invalid{0,0}; ntpCallback(&invalid);
+          assert(!ntpSynchronized.load());
+          struct timeval valid{1767225600,0}; ntpCallback(&valid);
+          assert(ntpSynchronized.load());
           clock.updateStation(false);
           assert(WiFi.attempts.empty());
           for(auto name:{"weak","strong","preferred"}){
