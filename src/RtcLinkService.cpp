@@ -44,7 +44,7 @@ std::int64_t RtcLinkService::lastSeenMs() const {
   return core_.lastSeenMs();
 }
 
-bool RtcLinkService::rtcValid() const { return core_.rtcValid(); }
+bool RtcLinkService::rtcValid() const { return core_.rtcFresh(monotonicMs()); }
 std::uint32_t RtcLinkService::rtcEpoch() const { return core_.rtcEpoch(); }
 std::int64_t RtcLinkService::estimatedRtcEpoch() const {
   return core_.estimatedRtcEpoch(monotonicMs());
@@ -96,7 +96,7 @@ void RtcLinkService::printStatus() const {
       "ping=%u status=%u writes=%u results=%u last_seen_ms=%lld\n",
       connected() ? "yes" : "no",
       core_.protocolCompatible() ? "yes" : "no",
-      core_.rtcValid() ? "yes" : "no",
+      rtcValid() ? "yes" : "no",
       static_cast<unsigned>(core_.rtcEpoch()),
       core_.alarmSwitchKnown() ? (core_.alarmSwitchOn() ? "on" : "off")
                                : "none",
@@ -113,6 +113,11 @@ void RtcLinkService::printStatus() const {
       static_cast<unsigned>(core_.rtcWritesSent()),
       static_cast<unsigned>(core_.setRtcResultsSeen()),
       static_cast<long long>(core_.lastSeenMs()));
+  Serial.printf("[RTC_SYNC] state=%s result=%d failures=%u sample_age_ms=%lld retry_due_ms=%lld\n",
+                RtcLinkCore::syncStateName(core_.syncState()), core_.lastSetRtcResult(),
+                static_cast<unsigned>(core_.syncFailures()),
+                static_cast<long long>(core_.rtcAgeMs(monotonicMs())),
+                static_cast<long long>(core_.nextSyncAtMs()));
   Serial.printf("[BATTERY] valid=%u cell_mV=%u\n", batteryKnown() ? 1U : 0U,
                 static_cast<unsigned>(batteryMv()));
 }

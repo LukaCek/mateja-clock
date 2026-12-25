@@ -21,12 +21,16 @@ class RtcLinkCore {
   static constexpr std::uint32_t kBatteryIntervalMs = 5000;
   static constexpr std::uint32_t kBatteryTimeoutMs = 15000;
   static constexpr std::uint32_t kSetRtcTimeoutMs = 5000;
-  // RTC resync policy: only rewrite the DS1302 when it differs from the
-  // trusted NTP epoch by at least kSyncThresholdSec, and re-check at most
-  // every kSyncIntervalMs.
+  static constexpr std::uint32_t kRtcFreshnessMs = 90000;
+  static constexpr std::uint32_t kSyncRetryInitialMs = 15000;
+  static constexpr std::uint32_t kSyncRetryMaxMs = 300000;
+  static constexpr std::int64_t kMaxRtcEpoch = 4102444799LL;
+  enum class SyncState { kIdle, kPending, kVerifying, kVerified, kRetry };
+  // RTC resync: hourly on healthy clocks; invalid or failed writes are
+  // evaluated earlier with bounded retry backoff. UTC bounds match C3 2025–2099.
   static constexpr std::int64_t kSyncThresholdSec = 30;
   static constexpr std::uint32_t kSyncIntervalMs = 3600000;
-  static constexpr std::int64_t kMinimumEpoch = 1700000000;
+  static constexpr std::int64_t kMinimumEpoch = 1735689600;
 
   // Feed one received byte. nowMs must be the caller's monotonic clock.
   void pushByte(std::uint8_t byte, std::int64_t nowMs);
@@ -45,9 +49,9 @@ class RtcLinkCore {
   void sendPingNow(std::int64_t nowMs);          // fire a ping at the next tick
   void requestStatusNow(std::int64_t nowMs);     // fire STATUS at the next tick
   bool setRtcTime(std::uint32_t epoch, std::int64_t nowMs);
-  // Conservative resync: writes only on first trusted evaluation or after
-  // kSyncIntervalMs, and only when the DS1302 is invalid or drifts past
-  // kSyncThresholdSec. Ignores the request while the link is down.
+  // Writes only if RTC is invalid or drifts past kSyncThresholdSec.
+  // Healthy checks hourly; failed writes retry with bounded backoff.
+  // Ignores the request while the link is down or incompatible.
   void synchronize(std::int64_t trustedEpoch, std::int64_t nowMs);
   // Unconditional write (serial `!rtc sync` / maintenance). Respects pending
   // in-flight frames.
@@ -60,6 +64,7 @@ class RtcLinkCore {
 
   // Received physical state.
   bool rtcValid() const { return rtcValid_; }
+  bool rtcFresh(std::int64_t nowMs) const;
   std::uint32_t rtcEpoch() const { return rtcEpoch_; }
   // The raw sample is retained for diagnostics; the estimate drives offline time.
   std::int64_t estimatedRtcEpoch(std::int64_t nowMs) const;
@@ -95,11 +100,22 @@ class RtcLinkCore {
   std::uint32_t statusesSent() const { return statusesSent_; }
   std::uint32_t rtcWritesSent() const { return rtcWritesSent_; }
   std::uint32_t setRtcResultsSeen() const { return setRtcResultsSeen_; }
+  SyncState syncState() const { return syncState_; }
+  static const char* syncStateName(SyncState state);
+  int lastSetRtcResult() const { return lastResult_; }
+  uint32_t syncFailures() const { return syncFailures_; }
+  int64_t nextSyncAtMs() const { return nextSyncAtMs_; }
+  int64_t rtcAgeMs(int64_t nowMs) const {
+    return rtcValid_ ? nowMs - rtcSampleAtMs_ : -1;
+  }
 
  private:
   void handleParseStatus(rtclink::ParseStatus status, std::int64_t nowMs);
   void handleFrame(const rtclink::Frame& frame, std::int64_t nowMs);
   void emitStatus(std::int64_t nowMs);
+  void failSync(std::int64_t nowMs);
+  void observeRtc(bool valid, std::uint32_t epoch, std::int64_t nowMs);
+  void verifySync(std::int64_t nowMs);
   void emitPing(std::int64_t nowMs);
   void emitBatteryRequest(std::int64_t nowMs);
   bool queueFrame(const std::uint8_t* data, std::uint8_t length);
@@ -133,8 +149,13 @@ class RtcLinkCore {
 
   bool compatible_ = true;
 
-  bool syncEvaluated_ = false;
-  std::int64_t lastSyncCheckAtMs_ = 0;
+  SyncState syncState_ = SyncState::kIdle;
+  std::int64_t nextSyncAtMs_ = 0;
+  std::uint32_t retryDelayMs_ = kSyncRetryInitialMs;
+  std::uint32_t syncFailures_ = 0;
+  int lastResult_ = -1; // -1 none, -2 timeout, -3 readback mismatch; >=0 C3 result.
+  std::uint32_t queuedEpoch_ = 0;
+  std::int64_t verifyStartedAtMs_ = 0;
   bool pendingSetRtc_ = false;
   std::int64_t setRtcQueuedAtMs_ = 0;
 

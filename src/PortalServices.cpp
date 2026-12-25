@@ -522,7 +522,12 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
                 timeService->source() == timesource::Source::kRtc ? "Veljaven · RTC" :
                 timeService->source() == timesource::Source::kNtp ? "Veljaven · sistem (NTP)" : "Neznan";
   doc["rtc"] = !rtc || !rtc->connected() ? "Ni povezave" :
-               rtc->rtcValid() ? "Veljaven" : "Neveljaven";
+               !rtc->protocolCompatible() ? "Nezdružljiv protokol" :
+               rtc->rtcValid() ? "Veljaven" :
+               strcmp(rtc->syncStatus(), "retry") == 0 ? "Neveljaven · ponovni poskus" :
+               (strcmp(rtc->syncStatus(), "pending") == 0 ||
+                strcmp(rtc->syncStatus(), "verifying") == 0) ? "Neveljaven · usklajevanje" :
+               "Neveljaven · čaka na čas";
   doc["sd"] = sdMounted;
   doc["capacity"] = unsigned(totalBytes >> 20);
   doc["free"] = unsigned(freeBytes >> 20);

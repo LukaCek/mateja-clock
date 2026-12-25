@@ -46,6 +46,9 @@ class RtcLinkService {
   // Maintenance diagnostics.
   void requestStatus();
   void printStatus() const;
+  const char* syncStatus() const {
+    return RtcLinkCore::syncStateName(core_.syncState());
+  }
 
  private:
   HardwareSerial* link_ = nullptr;

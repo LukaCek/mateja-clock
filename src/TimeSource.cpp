@@ -2,12 +2,13 @@
 
 namespace timesource {
 
-Source select(std::int64_t systemNow, std::int64_t floor, bool rtcValid,
+Source select(std::int64_t systemNow, std::int64_t floor, bool ntpVerified,
+             bool rtcValid,
              std::int64_t rtcEpoch) {
-  if (systemNow >= floor) {
+  if (ntpVerified && systemNow >= floor && systemNow <= kMaxEpoch) {
     return Source::kNtp;
   }
-  if (rtcValid && rtcEpoch >= floor) {
+  if (rtcValid && rtcEpoch >= floor && rtcEpoch <= kMaxEpoch) {
     return Source::kRtc;
   }
   return Source::kInvalid;

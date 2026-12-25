@@ -15,7 +15,13 @@ void RtcLinkCore::pushByte(std::uint8_t byte, std::int64_t nowMs) {
 
 void RtcLinkCore::onTick(std::int64_t nowMs) {
   if (pendingSetRtc_ && nowMs - setRtcQueuedAtMs_ >= kSetRtcTimeoutMs) {
-    pendingSetRtc_ = false;
+    lastResult_ = -2;
+    failSync(nowMs);
+  }
+  if (syncState_ == SyncState::kVerifying &&
+      nowMs - verifyStartedAtMs_ >= kSetRtcTimeoutMs) {
+    lastResult_ = -2;
+    failSync(nowMs);
   }
 
   const bool nowConnected = connected(nowMs);
@@ -54,8 +60,9 @@ void RtcLinkCore::requestStatusNow(std::int64_t) {
 }
 
 bool RtcLinkCore::setRtcTime(std::uint32_t epoch, std::int64_t nowMs) {
-  if (epoch < static_cast<std::uint32_t>(kMinimumEpoch) || outLength_ != 0 ||
-      pendingSetRtc_) {
+  if (epoch < kMinimumEpoch || epoch > kMaxRtcEpoch || outLength_ != 0 ||
+      pendingSetRtc_ || syncState_ == SyncState::kVerifying ||
+      !connected(nowMs) || !compatible_) {
     return false;
   }
   std::uint8_t buffer[rtclink::kMaxFrame];
@@ -66,45 +73,88 @@ bool RtcLinkCore::setRtcTime(std::uint32_t epoch, std::int64_t nowMs) {
   }
   pendingSetRtc_ = true;
   setRtcQueuedAtMs_ = nowMs;
+  queuedEpoch_ = epoch;
+  syncState_ = SyncState::kPending;
+  lastResult_ = -1;
   ++rtcWritesSent_;
   return true;
 }
 
 void RtcLinkCore::synchronize(std::int64_t trustedEpoch, std::int64_t nowMs) {
-  if (trustedEpoch < kMinimumEpoch || !connected(nowMs)) {
-    return;
-  }
-  const bool due =
-      !syncEvaluated_ || nowMs - lastSyncCheckAtMs_ >= kSyncIntervalMs;
-  if (!due) {
-    return;
-  }
-  syncEvaluated_ = true;
-  lastSyncCheckAtMs_ = nowMs;
+  if (trustedEpoch < kMinimumEpoch || trustedEpoch > kMaxRtcEpoch ||
+      !connected(nowMs) || !compatible_ || pendingSetRtc_ ||
+      syncState_ == SyncState::kVerifying) return;
+  // A newly invalid RTC deserves immediate repair after a successful check.
+  // Failed writes, however, must obey the retry deadline even if invalid.
+  if (nowMs < nextSyncAtMs_ &&
+      (syncState_ == SyncState::kRetry || rtcFresh(nowMs))) return;
 
-  if (!rtcValid_) {
-    setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
+  if (rtcFresh(nowMs) &&
+      absoluteDifference(estimatedRtcEpoch(nowMs), trustedEpoch) < kSyncThresholdSec) {
+    syncState_ = SyncState::kVerified;
+    retryDelayMs_ = kSyncRetryInitialMs;
+    nextSyncAtMs_ = nowMs + kSyncIntervalMs;
     return;
   }
-  if (absoluteDifference(estimatedRtcEpoch(nowMs),
-                         trustedEpoch) >= kSyncThresholdSec) {
-    setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
-  }
+  // An occupied UART frame is not a failed write; retry on the next loop.
+  setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
 }
 
 bool RtcLinkCore::forceSync(std::int64_t trustedEpoch, std::int64_t nowMs) {
-  if (trustedEpoch < kMinimumEpoch) {
-    return false;
-  }
+  if (trustedEpoch < kMinimumEpoch || trustedEpoch > kMaxRtcEpoch) return false;
   return setRtcTime(static_cast<std::uint32_t>(trustedEpoch), nowMs);
+}
+
+void RtcLinkCore::failSync(std::int64_t nowMs) {
+  pendingSetRtc_ = false;
+  syncState_ = SyncState::kRetry;
+  ++syncFailures_;
+  nextSyncAtMs_ = nowMs + retryDelayMs_;
+  retryDelayMs_ = retryDelayMs_ >= kSyncRetryMaxMs / 2
+      ? kSyncRetryMaxMs : retryDelayMs_ * 2;
+}
+
+void RtcLinkCore::observeRtc(bool valid, std::uint32_t epoch, std::int64_t nowMs) {
+  rtcValid_ = valid && epoch >= kMinimumEpoch && epoch <= kMaxRtcEpoch;
+  rtcEpoch_ = rtcValid_ ? epoch : 0;
+  rtcSampleAtMs_ = nowMs;
+  if (syncState_ == SyncState::kVerifying) verifySync(nowMs);
+}
+
+void RtcLinkCore::verifySync(std::int64_t nowMs) {
+  const auto expected = queuedEpoch_ + (nowMs - setRtcQueuedAtMs_) / 1000;
+  if (!rtcValid_ || absoluteDifference(rtcEpoch_, expected) > 3) {
+    lastResult_ = -3;
+    failSync(nowMs);
+    return;
+  }
+  syncState_ = SyncState::kVerified;
+  retryDelayMs_ = kSyncRetryInitialMs;
+  nextSyncAtMs_ = nowMs + kSyncIntervalMs;
+}
+
+const char* RtcLinkCore::syncStateName(SyncState state) {
+  switch (state) {
+    case SyncState::kIdle: return "idle";
+    case SyncState::kPending: return "pending";
+    case SyncState::kVerifying: return "verifying";
+    case SyncState::kVerified: return "verified";
+    case SyncState::kRetry: return "retry";
+  }
+  return "unknown";
 }
 
 bool RtcLinkCore::connected(std::int64_t nowMs) const {
   return lastSeenAtMs_ != 0 && nowMs - lastSeenAtMs_ < kLinkTimeoutMs;
 }
 
+bool RtcLinkCore::rtcFresh(std::int64_t nowMs) const {
+  return compatible_ && rtcValid_ && nowMs >= rtcSampleAtMs_ &&
+         nowMs - rtcSampleAtMs_ < kRtcFreshnessMs;
+}
+
 std::int64_t RtcLinkCore::estimatedRtcEpoch(std::int64_t nowMs) const {
-  if (!rtcValid_ || rtcEpoch_ < kMinimumEpoch) return 0;
+  if (!rtcFresh(nowMs)) return 0;
   const std::int64_t sinceSample = nowMs - rtcSampleAtMs_;
   return rtcEpoch_ + (sinceSample > 0 ? sinceSample / 1000 : 0);
 }
@@ -155,9 +205,7 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
     case rtclink::Type::kRtcTime: {
       std::uint32_t epoch = 0;
       if (rtclink::decodeRtcTime(frame, epoch)) {
-        rtcEpoch_ = epoch;
-        rtcValid_ = true;
-        rtcSampleAtMs_ = nowMs;
+        observeRtc(true, epoch, nowMs);
         ++framesAccepted_;
       } else {
         ++framesRejected_;
@@ -165,8 +213,7 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
       break;
     }
     case rtclink::Type::kRtcInvalid:
-      rtcValid_ = false;
-      rtcEpoch_ = 0;
+      observeRtc(false, 0, nowMs);
       break;
     case rtclink::Type::kAlarmSwitchOn:
       switchOn_ = true;
@@ -198,9 +245,8 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
     case rtclink::Type::kStatus: {
       rtclink::Status status;
       if (rtclink::decodeStatus(frame, status)) {
-        rtcValid_ = status.rtcValid;
-        rtcEpoch_ = status.rtcEpoch;
-        rtcSampleAtMs_ = nowMs;
+        compatible_ = status.protocolVersion == rtclink::kProtocolVersion;
+        observeRtc(compatible_ && status.rtcValid, status.rtcEpoch, nowMs);
         switchOn_ = status.alarmSwitchOn;
         switchKnown_ = true;
         ++switchObservationSequence_;
@@ -210,7 +256,6 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
           volume_ = status.volume;
           volumeKnown_ = true;
         }
-        compatible_ = status.protocolVersion == rtclink::kProtocolVersion;
         ++framesAccepted_;
       } else {
         ++framesRejected_;
@@ -234,9 +279,20 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
       std::uint8_t result = 0;
       if (rtclink::decodeSetRtcResult(frame, result)) {
         ++setRtcResultsSeen_;
+        if (pendingSetRtc_) {
+          lastResult_ = result;
+          pendingSetRtc_ = false;
+          if (result == rtclink::kSetRtcOk) {
+            syncState_ = SyncState::kVerifying;
+            verifyStartedAtMs_ = nowMs;
+            wantStatusAtTick_ = true;
+          } else {
+            failSync(nowMs);
+          }
+        }
+      } else {
+        ++framesRejected_;
       }
-      pendingSetRtc_ = false;
-      setRtcQueuedAtMs_ = 0;
       break;
     }
     // The C3 should never send CYD-direction request frames.

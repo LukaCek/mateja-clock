@@ -12,28 +12,28 @@
 
 namespace {
 
-constexpr std::int64_t kFloor = 1700000000;
+constexpr std::int64_t kFloor = 1735689600;
 
 void testTimeSourceNtpWhenAboveFloor() {
   TEST_ASSERT_EQUAL(timesource::Source::kNtp,
-                    timesource::select(kFloor + 100, kFloor, false, 0));
+                    timesource::select(kFloor + 100, kFloor, true, false, 0));
   TEST_ASSERT_EQUAL(timesource::Source::kNtp,
-                    timesource::select(kFloor + 100, kFloor, true, kFloor));
+                    timesource::select(kFloor + 100, kFloor, true, true, kFloor));
 }
 
 void testTimeSourceRtcWhenSystemInvalid() {
   TEST_ASSERT_EQUAL(timesource::Source::kRtc,
-                    timesource::select(0, kFloor, true, kFloor + 100));
+                    timesource::select(0, kFloor, false, true, kFloor + 100));
 }
 
 void testTimeSourceInvalidWhenBothUnavailable() {
   TEST_ASSERT_EQUAL(timesource::Source::kInvalid,
-                    timesource::select(0, kFloor, false, 0));
+                    timesource::select(0, kFloor, false, false, 0));
 }
 
 void testTimeSourceInvalidWhenRtcEpochBelowFloor() {
   TEST_ASSERT_EQUAL(timesource::Source::kInvalid,
-                    timesource::select(0, kFloor, true, 42));
+                    timesource::select(0, kFloor, false, true, 42));
 }
 
 void testTimeSourceResolveEpoch() {
@@ -278,6 +278,7 @@ void testForceSyncQueuesSetRtcTime() {
   constexpr std::int64_t kNowMs = 100;
   core.onTick(kNowMs);       // status emitted; clear
   core.clearOutFrame();       // drain the initial status
+  pushRtcTime(core, 1789482605, kNowMs);
   TEST_ASSERT_TRUE(core.forceSync(1789482605, kNowMs));
   TEST_ASSERT_TRUE(core.hasOutFrame());
   TEST_ASSERT_EQUAL_HEX8(
@@ -315,6 +316,7 @@ void testSynchronizeSkipsWhenNotConnected() {
 
 void testSetRtcResultClearsPending() {
   RtcLinkCore core;
+  pushRtcTime(core, 1789482605, 1000);
   TEST_ASSERT_TRUE(core.forceSync(1789482605, 1000));
   // Force an out frame; onTick won't send another while out_ is occupied.
   TEST_ASSERT_TRUE(core.hasOutFrame());
@@ -360,6 +362,125 @@ void testBatteryStaleEvenWithHealthyHeartbeat() {
   TEST_ASSERT_TRUE(core.connected(16000));
   TEST_ASSERT_FALSE(core.batteryKnown(16000));
 }
+void testPlausibleSystemEpochRequiresSntpEvidence() {
+  TEST_ASSERT_EQUAL(timesource::Source::kInvalid,
+                    timesource::select(kFloor + 100, kFloor, false, false, 0));
+  TEST_ASSERT_EQUAL(timesource::Source::kRtc,
+                    timesource::select(kFloor + 100, kFloor, false, true, kFloor + 200));
+  TEST_ASSERT_EQUAL(timesource::Source::kInvalid,
+                    timesource::select(timesource::kMaxEpoch + 1, kFloor, true, false, 0));
+}
+
+void testRtcFreshnessExpiresEvenWithHeartbeat() {
+  RtcLinkCore core;
+  pushRtcTime(core, kFloor, 1000);
+  pushAlarmSwitch(core, true, 90000);
+  TEST_ASSERT_TRUE(core.connected(91000));
+  TEST_ASSERT_EQUAL_INT64(kFloor + 89, core.estimatedRtcEpoch(90999));
+  TEST_ASSERT_EQUAL_INT64(0, core.estimatedRtcEpoch(91000));
+  pushRtcTime(core, kFloor + 90, 91001);
+  TEST_ASSERT_TRUE(core.rtcFresh(91001));
+}
+
+void testBusyQueueDoesNotDelayRepair() {
+  RtcLinkCore core;
+  pushRtcTime(core, kFloor, 1000);
+  core.onTick(1000);
+  core.synchronize(kFloor+100, 1000);
+  TEST_ASSERT_EQUAL_UINT32(0, core.rtcWritesSent());
+  core.clearOutFrame();
+  core.synchronize(kFloor+100, 1001);
+  TEST_ASSERT_EQUAL_UINT32(1, core.rtcWritesSent());
+}
+
+void testFailedWriteRetriesAndVerifiesReadback() {
+  RtcLinkCore core;
+  pushRtcTime(core, kFloor, 1000);
+  core.synchronize(kFloor + 100, 1000);
+  core.clearOutFrame();
+  pushSetRtcResult(core, rtclink::kSetRtcVerifyMismatch, 1010);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
+  TEST_ASSERT_EQUAL_INT(rtclink::kSetRtcVerifyMismatch, core.lastSetRtcResult());
+  TEST_ASSERT_EQUAL_UINT32(1, core.syncFailures());
+  pushAlarmSwitch(core, true, 16000);
+  core.synchronize(kFloor + 115, 16009);
+  TEST_ASSERT_FALSE(core.hasOutFrame());
+  core.synchronize(kFloor + 115, 16010);
+  TEST_ASSERT_TRUE(core.hasOutFrame());
+  core.clearOutFrame();
+  pushSetRtcResult(core, rtclink::kSetRtcOk, 16030);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kVerifying, core.syncState());
+  core.onTick(16031);
+  TEST_ASSERT_EQUAL_HEX8(static_cast<std::uint8_t>(rtclink::Type::kRequestStatus),
+                         core.outData()[2]);
+  core.clearOutFrame();
+  rtclink::Status status{};
+  status.protocolVersion = rtclink::kProtocolVersion;
+  status.rtcValid = true;
+  status.rtcEpoch = kFloor + 115;
+  pushStatus(core, status, 16040);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kVerified, core.syncState());
+  core.synchronize(kFloor+116, 17000);
+  TEST_ASSERT_FALSE(core.hasOutFrame());
+}
+
+void testVerificationTimeoutAndInvalidReadback() {
+  RtcLinkCore core;
+  pushRtcTime(core, kFloor, 1000);
+  core.synchronize(kFloor+100, 1000);
+  core.clearOutFrame();
+  core.onTick(6000);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
+  TEST_ASSERT_EQUAL_INT(-2, core.lastSetRtcResult());
+  core.clearOutFrame();
+  pushAlarmSwitch(core, true, 21000);
+  core.synchronize(kFloor+120, 21000);
+  TEST_ASSERT_TRUE(core.hasOutFrame());
+  core.clearOutFrame();
+  pushSetRtcResult(core, rtclink::kSetRtcOk, 21020);
+  rtclink::Status status{};
+  status.protocolVersion = rtclink::kProtocolVersion;
+  status.rtcValid = false;
+  pushStatus(core, status, 21030);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
+  TEST_ASSERT_EQUAL_INT64(51030, core.nextSyncAtMs());
+  TEST_ASSERT_EQUAL_INT(-3, core.lastSetRtcResult());
+}
+void testBackoffSaturatesAndManualNeedsLink() {
+  RtcLinkCore core;
+  TEST_ASSERT_FALSE(core.forceSync(kFloor, 1000));
+  std::int64_t now = 1000;
+  std::int64_t expectedDelay = RtcLinkCore::kSyncRetryInitialMs;
+  for (int i = 0; i < 9; ++i) {
+    pushRtcTime(core, kFloor, now);
+    core.synchronize(kFloor+1000, now);
+    TEST_ASSERT_TRUE(core.hasOutFrame());
+    core.clearOutFrame();
+    pushSetRtcResult(core, rtclink::kSetRtcWriteFailed, now+1);
+    TEST_ASSERT_EQUAL_INT64(now+1+expectedDelay, core.nextSyncAtMs());
+    now = core.nextSyncAtMs();
+    expectedDelay *= 2;
+    if (expectedDelay > RtcLinkCore::kSyncRetryMaxMs)
+      expectedDelay = RtcLinkCore::kSyncRetryMaxMs;
+  }
+  rtclink::Status incompatible{};
+  incompatible.protocolVersion = 0;
+  pushStatus(core, incompatible, now);
+  TEST_ASSERT_FALSE(core.forceSync(kFloor, now));
+  TEST_ASSERT_EQUAL_INT64(0, core.estimatedRtcEpoch(now));
+}
+
+void testSuccessfulAckWithoutReadbackIsNotSuccess() {
+  RtcLinkCore core;
+  pushRtcTime(core, kFloor, 1000);
+  core.synchronize(kFloor+100, 1000);
+  core.clearOutFrame();
+  pushSetRtcResult(core, rtclink::kSetRtcOk, 1020);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kVerifying, core.syncState());
+  core.onTick(6020);
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
+  TEST_ASSERT_EQUAL_INT(-2, core.lastSetRtcResult());
+}
 }  // namespace
 
 void setUp() {}
@@ -367,6 +488,13 @@ void tearDown() {}
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testBackoffSaturatesAndManualNeedsLink);
+  RUN_TEST(testSuccessfulAckWithoutReadbackIsNotSuccess);
+  RUN_TEST(testPlausibleSystemEpochRequiresSntpEvidence);
+  RUN_TEST(testRtcFreshnessExpiresEvenWithHeartbeat);
+  RUN_TEST(testBusyQueueDoesNotDelayRepair);
+  RUN_TEST(testFailedWriteRetriesAndVerifiesReadback);
+  RUN_TEST(testVerificationTimeoutAndInvalidReadback);
   RUN_TEST(testBatteryRequestAndFreshInvalidState);
   RUN_TEST(testBatteryStaleEvenWithHealthyHeartbeat);
   // TimeSource

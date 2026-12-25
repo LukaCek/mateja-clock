@@ -2,6 +2,8 @@
 
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_sntp.h>
+#include <atomic>
 #include <time.h>
 
 #include <utility>
@@ -16,7 +18,15 @@ constexpr char kNtpPrimary[] = "pool.ntp.org";
 constexpr char kNtpSecondary[] = "time.cloudflare.com";
 constexpr uint32_t kConnectTimeoutMs = 15000;
 constexpr uint32_t kReconnectIntervalMs = 60000;
-constexpr time_t kMinimumValidEpoch = 1700000000;
+constexpr time_t kMinimumValidEpoch = 1735689600;
+// SNTP callback executes on the TCP/IP task. Keep the durable in-boot proof
+// separate from Wi-Fi association and an arbitrary plausible system epoch.
+std::atomic<bool> ntpSynchronized{false};
+void onNtpSync(struct timeval* tv) {
+  if (tv && tv->tv_sec >= kMinimumValidEpoch)
+    ntpSynchronized.store(true, std::memory_order_release);
+}
+
 
 }  // namespace
 
@@ -24,6 +34,7 @@ void TimeService::begin(bool offline) {
   setenv("TZ", kTimezone, 1);
   tzset();
   if (offline) return;
+  sntp_set_time_sync_notification_cb(onNtpSync);
   loaded_ = storage::loadWifi(profiles_);
   Serial.printf("[WIFI] profiles=%u loaded=%u\n", profiles_.count, loaded_);
   resumeStation();
@@ -151,7 +162,9 @@ bool TimeService::update() {
   const time_t systemNow = time(nullptr);
   const std::int64_t fallback =
       fallbackProvider_ ? fallbackProvider_() : 0;
+  const auto oldSource = source_;
   source_ = timesource::select(systemNow, kMinimumValidEpoch,
+                               ntpSynchronized.load(std::memory_order_acquire),
                                fallback > 0, fallback);
   const time_t now = static_cast<time_t>(
       timesource::resolveEpoch(source_, systemNow, fallback));
@@ -168,7 +181,7 @@ bool TimeService::update() {
   localtime_r(&now, &localTime);
   const time_t minute = now / 60;
   snapshot_.epochSeconds = now;
-  if (snapshot_.valid && minute == displayedMinute_) {
+  if (snapshot_.valid && minute == displayedMinute_ && oldSource == source_) {
     return false;
   }
 
@@ -212,14 +225,15 @@ std::int32_t TimeService::utcOffsetSeconds() const {
 
 void TimeService::printStatus() const {
   Serial.printf(
-      "[TIME_STATUS] wifi=%s ntp=%s valid=%s source=%s time=%02d:%02d\n",
+      "[TIME_STATUS] wifi=%s ntp=%s valid=%s source=%s time=%02d:%02d ntp_verified=%s\n",
       wifiConnected() ? "connected" : "offline",
       ntpConfigured_ ? "configured" : "not_configured",
       snapshot_.valid ? "yes" : "no",
       source_ == timesource::Source::kNtp ? "ntp"
       : source_ == timesource::Source::kRtc ? "ds1302"
                                            : "none",
-      snapshot_.hour, snapshot_.minute);
+      snapshot_.hour, snapshot_.minute,
+      ntpSynchronized.load(std::memory_order_acquire) ? "yes" : "no");
 }
 
 void TimeService::setFallbackEpochProvider(EpochProvider provider) {
