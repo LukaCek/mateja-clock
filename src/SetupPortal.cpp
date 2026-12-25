@@ -376,9 +376,10 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy, int
   label(t, "Nastavitve", 160, 31, u8g2_font_helvB14_te);
   d.fillRoundRect(16, 54, 288, 54, 10, clockui::rose);
   controlLabel(t, "Nastavi prek telefona", 160, 81);
-  clockui::button(d,16,115,140,55);clockui::button(d,164,115,140,55);
-  label(t, u8"Obletnica", 86, 148, u8g2_font_helvR12_te);
-  label(t, u8"Posodobitve", 234, 148, u8g2_font_helvR12_te);
+  clockui::button(d,16,115,92,55);clockui::button(d,114,115,92,55);clockui::button(d,212,115,92,55);
+  label(t, u8"Obletnica", 62, 148, u8g2_font_helvR12_te);
+  label(t, u8"Posodobitve", 160, 148, u8g2_font_6x12_te);
+  label(t, u8"Melodije", 258, 148, u8g2_font_helvR12_te);
   drawnBatteryPercent_ = -2;
   updateBattery(d, t, batteryPercent);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);

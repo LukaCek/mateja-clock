@@ -26,6 +26,7 @@
 #include "AlarmLogic.h"
 #include "AlarmScreens.h"
 #include "LocalSettingsScreens.h"
+#include "SoundSettingsScreen.h"
 #include "AlarmService.h"
 #include "AlarmSwitchGuard.h"
 #include "AnniversaryLogic.h"
@@ -120,6 +121,8 @@ HomeScreen homeScreen(display, unicodeText, photos, clockTime, messageService,
 AlarmSettingsScreen alarmSettings(display, unicodeText);
 SetupPortal setupPortal;
 LocalSettingsScreens localSettingsScreens(display, unicodeText);
+SoundSettingsScreen soundSettingsScreen(display,unicodeText);
+uint32_t soundSettingsDrawAt=0;
 bool localOtaError = false;
 uint32_t localOtaDrawAt = 0;
 RingingScreen ringingScreen(display, unicodeText);
@@ -143,6 +146,7 @@ enum class ScreenMode : uint8_t {
   Settings,
   LocalDate,
   LocalOta,
+  LocalSound,
   PhoneSetup,
 };
 ScreenMode screenMode = ScreenMode::Home;
@@ -1014,12 +1018,16 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       alarmSettings.draw();
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
       if (!requestSetup()) setupPortal.menu(display, unicodeText, true, home::batteryPercentFromMv(rtcLink.batteryMv()));
-    } else if (y>=115 && y<170 && x>=16 && x<156) {
+    } else if (y>=115 && y<170 && x>=16 && x<108) {
       localSettingsScreens.beginDate(anniversaryState.relationshipDate(),anniversaryStateReady);
       screenMode=ScreenMode::LocalDate;localSettingsScreens.drawDate();
-    } else if (y>=115 && y<170 && x>=164 && x<304) {
+    } else if (y>=115 && y<170 && x>=114 && x<206) {
       screenMode=ScreenMode::LocalOta;localOtaError=false;localOtaDrawAt=0;
       localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),false);
+    } else if(y>=115 && y<170 && x>=212 && x<304) {
+      soundSettingsScreen.reset();screenMode=ScreenMode::LocalSound;
+      if(alarmService.state()==alarmclock::AlarmState::Armed && minutesUntilNextScheduledAlarm()>2 && clockTime.snapshot().valid) {bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
+      soundSettingsScreen.draw(otaService?otaService->status():"",otaService&&otaService->canQueuePortalRequest());soundSettingsDrawAt=millis();
     }
     return;
   }
@@ -1038,6 +1046,21 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     if(action==LocalSettingsScreens::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
     if(action==LocalSettingsScreens::Action::CheckUpdate) localOtaError=!(otaService&&otaService->requestCheck());
     localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);localOtaDrawAt=millis();return;
+  }
+  if(screenMode==ScreenMode::LocalSound) {
+    const bool safe=alarmService.state()==alarmclock::AlarmState::Armed && !alarmAudio.isPlaying() && clockTime.snapshot().valid && minutesUntilNextScheduledAlarm()>2;
+    const bool eligible=safe&&otaService&&otaService->canQueuePortalRequest();
+    auto action=soundSettingsScreen.tap(x,y,eligible);
+    if(action==SoundSettingsScreen::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
+    if(action==SoundSettingsScreen::Action::Download) soundSettingsScreen.setError(!(eligible&&otaService->requestSound(soundSettingsScreen.downloadId())));
+    if(action==SoundSettingsScreen::Action::Select) {
+      const auto choice=soundSettingsScreen.choice();auto current=alarmAudio.selectedSoundChoice();bool success=!strcmp(choice.id,current.id)&&!strcmp(choice.version,current.version);
+      if(!success&&safe)success=alarmAudio.selectSound(choice.id,choice.version[0]?choice.version:nullptr);
+      soundSettingsScreen.setError(!success);
+      if(success){bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
+    }
+    if(action==SoundSettingsScreen::Action::Refresh && safe){bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
+    soundSettingsScreen.draw(otaService?otaService->status():"",eligible);soundSettingsDrawAt=millis();return;
   }
   if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
@@ -3779,6 +3802,9 @@ void loop() {
   }
 
   const uint32_t now = millis();
+  if(screenMode==ScreenMode::LocalSound && soundSettingsScreen.catalogVisible() && !brightness.screenBlanked() && now-soundSettingsDrawAt>=2000) {
+    soundSettingsDrawAt=now;soundSettingsScreen.draw(otaService?otaService->status():"",otaService&&otaService->canQueuePortalRequest());
+  }
   if(screenMode==ScreenMode::LocalOta && !brightness.screenBlanked() && now-localOtaDrawAt>=1500) {
     localOtaDrawAt=now;localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);
   }
