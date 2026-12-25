@@ -338,8 +338,8 @@ void runAudioDiagnostic();
 void runFocusedAudioTest();
 void runFrequencySweep();
 void inspectAudioFiles();
-int minutesUntilNextScheduledAlarm();
 #endif
+int minutesUntilNextScheduledAlarm();
 
 void markPhotoChanged() { lastPhotoChangeAt = millis(); }
 
