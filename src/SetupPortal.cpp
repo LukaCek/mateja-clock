@@ -381,6 +381,7 @@ void SetupPortal::menu(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool busy, int
   label(t, u8"Posodobitve", 160, 148, u8g2_font_6x12_te);
   label(t, u8"Melodije", 258, 148, u8g2_font_helvR12_te);
   drawnBatteryPercent_ = -2;
+  drawnClockState_ = -1;
   updateBattery(d, t, batteryPercent);
   if (busy) label(t, "Trenutno ni na voljo", 160, 222, u8g2_font_6x12_te, coral);
 }
@@ -408,6 +409,15 @@ void SetupPortal::updateBattery(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, int p
                 percent >= 0 && percent < 15 ? clockui::rose : clockui::ink,
                 clockui::panel);
   t.drawUTF8(288 - t.getUTF8Width(value), 201, value);
+}
+
+void SetupPortal::updateClockStatus(Adafruit_GFX& d, U8G2_FOR_ADAFRUIT_GFX& t, bool timeValid, bool rtcValid) {
+  const int state = !timeValid ? 0 : (rtcValid ? 2 : 1);
+  if (state == drawnClockState_) return;
+  drawnClockState_ = state;
+  d.fillRect(10, 214, 300, 24, bg);
+  const char* text = state == 0 ? u8"Čas ni potrjen" : state == 1 ? u8"RTC: ni potrjen · brez Wi-Fi ni zagotovila" : u8"RTC: veljaven čas";
+  label(t, text, 160, 230, u8g2_font_6x12_te, state == 2 ? clockui::sage : coral);
 }
 
 bool SetupPortal::request(bool ota, bool alarm, bool restart) {

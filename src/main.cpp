@@ -3818,6 +3818,7 @@ void loop() {
   }
   if (screenMode == ScreenMode::Settings && !brightness.screenBlanked()) {
     setupPortal.updateBattery(display, unicodeText, home::batteryPercentFromMv(rtcLink.batteryMv()));
+    setupPortal.updateClockStatus(display,unicodeText,clockTime.snapshot().valid,rtcLink.rtcValid());
   }
   if (screenMode == ScreenMode::Home && !monthlySyncActive() &&
       home::allowHomeDraw(brightness.screenBlanked())) {
