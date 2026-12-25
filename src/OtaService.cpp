@@ -1,6 +1,9 @@
 #include "OtaService.h"
 
 #include "DeviceStore.h"
+#include "SoundLogic.h"
+#include "SdArbiter.h"
+#include <SD.h>
 #include <esp_partition.h>
 #include <esp_system.h>
 
@@ -163,6 +166,7 @@ void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
 bool OtaService::requestCheck() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
+  soundMode_ = false;
   installRequested_ = false;
   requestPending_ = true;
   return true;
@@ -188,8 +192,22 @@ bool OtaService::setRepository(const char* value) {
 bool OtaService::requestUpdate() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
+  soundMode_ = false;
   installRequested_ = true;
   requestPending_ = true;
+  return true;
+}
+
+bool OtaService::requestSound(const char* id) {
+  if (!canQueuePortalRequest() || !soundlogic::validId(id)) return false;
+  snprintf(soundId_, sizeof(soundId_), "%s", id);
+  snprintf(soundManifestUrl_, sizeof(soundManifestUrl_),
+      "https://github.com/%s/releases/latest/download/sound-%s.json", repository_, id);
+  snprintf(soundUrl_, sizeof(soundUrl_),
+      "https://github.com/%s/releases/latest/download/sound-%s.wav", repository_, id);
+  soundMode_=true; soundPath_[0]=0;
+  availableVersion_[0]=lastError_[0]=0;
+  installRequested_=false; requestPending_=true;
   return true;
 }
 
@@ -233,7 +251,7 @@ void OtaService::update(const Conditions& conditions) {
     finishConnection(conditions);
     return;
   }
-  if (conditions.alarmActive && busy()) {
+  if ((conditions.alarmActive || conditions.alarmAudioPlaying || (soundMode_ && !conditions.rebootSafe)) && busy()) {
     abortDownload("alarm started", true);
     return;
   }
@@ -287,8 +305,8 @@ void OtaService::startConnection(bool firmware) {
 void OtaService::connectTask(void* context) {
   auto& self = *static_cast<OtaService*>(context);
   self.connectionError_ = self.firmwareConnection_
-      ? self.openUrl(self.firmwareUrl_, self.manifest_.size, true)
-      : self.openUrl(self.manifestUrl_, 0, false);
+      ? self.openUrl(self.soundMode_ ? self.soundUrl_ : self.firmwareUrl_, self.manifest_.size, true)
+      : self.openUrl(self.soundMode_ ? self.soundManifestUrl_ : self.manifestUrl_, 0, false);
   if (self.connectionError_ || self.cancelConnection_) self.closeHttp();
   self.connectionDone_.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
@@ -307,7 +325,7 @@ void OtaService::finishConnection(const Conditions& c) {
   connecting_ = false;
   if (cancelReason_) abortDownload(cancelReason_, true);
   else if (connectionError_) fail(connectionError_);
-  else if (firmwareConnection_) beginFirmwareDownload();
+  else if (firmwareConnection_) { if (soundMode_) beginSound(); else beginFirmwareDownload(); }
   else beginManifest();
 }
 
@@ -353,6 +371,7 @@ void OtaService::processManifest() {
   if (!otalogic::parseManifest(manifestJson_, manifest_)) {
     fail("manifest malformed"); return;
   }
+  if (soundMode_) { processSoundManifest(); return; }
   const esp_partition_t* target = esp_ota_get_next_update_partition(nullptr);
   if (target == nullptr) { fail("inactive OTA slot unavailable"); return; }
   otalogic::SemVer current;
@@ -377,6 +396,59 @@ void OtaService::processManifest() {
                 manifest_.version, static_cast<unsigned>(manifest_.size));
   state_ = otalogic::OtaState::kIdle;
   if (installRequested_) startConnection(true);
+}
+
+void OtaService::processSoundManifest() {
+  if (!soundlogic::manifest(manifest_, soundId_) ||
+      !soundlogic::path(soundId_, manifest_.version, soundPath_,sizeof(soundPath_))) {
+    fail("sound manifest invalid"); return;
+  }
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) { fail("SD busy"); return; }
+  // Existing versions are immutable. Never overwrite an installed sound.
+  if (SD.exists(soundPath_)) { fail("sound version already installed"); return; }
+  snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
+  startConnection(true);
+}
+
+bool OtaService::beginSound() {
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) { fail("SD busy"); closeHttp(); return false; }
+  const char* part="/clock/audio/.sound.part";
+  SD.remove(part); // stale staging only (never selected)
+  auto file=SD.open(part, FILE_WRITE);
+  if (!file) { closeHttp(); fail("sound staging open failed"); return false; }
+  file.close();
+  received_=0; lastDataMs_=millis();
+  mbedtls_sha256_free(&sha_); mbedtls_sha256_init(&sha_);
+  if (mbedtls_sha256_starts_ret(&sha_,0)!=0) {
+    closeHttp(); fail("sound hash init failed"); return false;
+  }
+  shaOpen_=true; state_=otalogic::OtaState::kDownloading;
+  return true;
+}
+
+void OtaService::finishSound() {
+  unsigned char digest[32]; char hex[65];
+  if (!shaOpen_ || mbedtls_sha256_finish_ret(&sha_,digest)!=0) {
+    abortDownload("sound hash failed",false); return;
+  }
+  shaOpen_=false; mbedtls_sha256_free(&sha_);
+  bytesToHex(digest,sizeof(digest),hex);
+  if (strcmp(hex,manifest_.sha256)) { abortDownload("sound hash mismatch",false); return; }
+  closeHttp();
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) { fail("SD busy"); return; }
+  const char* part="/clock/audio/.sound.part";
+  auto file=SD.open(part,FILE_READ); uint8_t header[44];
+  bool valid=file && file.size()==manifest_.size && file.read(header,44)==44 &&
+    soundlogic::canonicalWav(header,manifest_.size);
+  file.close();
+  if (!valid || SD.exists(soundPath_) || !SD.rename(part,soundPath_)) {
+    SD.remove(part); fail("sound validation/commit failed"); return;
+  }
+  state_=otalogic::OtaState::kIdle;
+  Serial.printf("[SOUND] installed=%s bytes=%u\n",soundPath_,unsigned(received_));
 }
 
 bool OtaService::beginFirmwareDownload() {
@@ -422,12 +494,20 @@ void OtaService::pumpFirmwareDownload(const Conditions& conditions) {
   const int read = stream_->read(buffer, amount);
   if (read <= 0) return;
   lastDataMs_ = millis();
-  if (esp_ota_write(otaHandle_, buffer, static_cast<std::size_t>(read)) != ESP_OK ||
+  bool written=false;
+  if (soundMode_) {
+    SdArbiter::Guard guard;
+    if (guard.acquired()) {
+      auto file=SD.open("/clock/audio/.sound.part",FILE_APPEND);
+      if (file) { written=file.write(buffer,read)==size_t(read); file.close(); }
+    }
+  } else written=esp_ota_write(otaHandle_,buffer,size_t(read))==ESP_OK;
+  if (!written ||
       mbedtls_sha256_update_ret(&sha_, buffer, static_cast<std::size_t>(read)) != 0) {
     abortDownload("flash/hash write failed", false); return;
   }
   received_ += static_cast<std::uint32_t>(read);
-  if (received_ == manifest_.size) finishDownload();
+  if (received_ == manifest_.size) { if (soundMode_) finishSound(); else finishDownload(); }
 }
 
 void OtaService::finishDownload() {
@@ -536,6 +616,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
 
 void OtaService::abortDownload(const char* reason, bool cancelled) {
   closeHttp();
+  if (soundMode_) { SdArbiter::Guard guard; if (guard.acquired()) SD.remove("/clock/audio/.sound.part"); }
   if (otaOpen_) {
     esp_ota_abort(otaHandle_);
     otaOpen_ = false;

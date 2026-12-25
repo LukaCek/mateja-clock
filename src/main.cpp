@@ -2517,6 +2517,28 @@ void executeCommand(const char* command) {
     }
     return;
   }
+  if (!strncmp(command,"sound",5) && (command[5]==0 || command[5]==' ')) {
+    const char* action=command[5] ? command+6 : "status";
+    if (!strcmp(action,"status")) {
+      Serial.printf("[SOUND] selected=%s\n",alarmAudio.selectedSound()[0]?alarmAudio.selectedSound():"default");
+      if (otaService) otaService->printStatus();
+    } else if (alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
+               minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes || setupPortal.active()) {
+      Serial.println("[SOUND] alarm/setup safety window active");
+    } else if (!strncmp(action,"sync ",5)) {
+      Serial.printf("[SOUND] sync=%s\n",otaService && setupPortal.stationRestored() &&
+                    otaService->requestSound(action+5)?"accepted":"rejected");
+    } else if (!strcmp(action,"select default")) {
+      Serial.printf("[SOUND] selected=%s\n",alarmAudio.selectSound("default",nullptr)?"default":"rejected");
+    } else if (!strncmp(action,"select ",7)) {
+      char id[32],ver[24],tail;
+      bool ok=sscanf(action+7,"%31s %23s %c",id,ver,&tail)==2 &&
+              (!otaService || !otaService->needsNetworkExclusivity()) &&
+              alarmAudio.selectSound(id,ver);
+      Serial.printf("[SOUND] select=%s\n",ok?"accepted":"rejected");
+    } else Serial.println("[SOUND] usage: !sound status|sync ID|select ID VERSION|select default");
+    return;
+  }
   if (strncmp(command, "ota", 3) == 0 &&
       (command[3] == '\0' || command[3] == ' ')) {
     if (otaService == nullptr) {

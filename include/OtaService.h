@@ -39,6 +39,7 @@ class OtaService {
   const char* available() const { return availableVersion_; }
   const char* error() const { return lastError_; }
   bool requestUpdate();
+  bool requestSound(const char* id);
   bool canQueuePortalRequest() const;
   bool queuePortalRequest(portalota::Action action);
   void tickPortalRequest(const Conditions&, bool stationRestored);
@@ -75,6 +76,11 @@ class OtaService {
   char manifestUrl_[256] = {0};
   char firmwareUrl_[256] = {0};
   bool configured_ = false;
+  bool soundMode_ = false;
+  char soundId_[32]{}, soundManifestUrl_[256]{}, soundUrl_[256]{}, soundPath_[96]{};
+  void processSoundManifest();
+  bool beginSound();
+  void finishSound();
   bool installRequested_ = false;
   bool requestPending_ = false;
   // Only the temporary connector touches HTTP/TLS until it publishes done.

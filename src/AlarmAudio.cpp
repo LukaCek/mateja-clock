@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "SdArbiter.h"
+#include "SoundLogic.h"
 #include "hardware_pins.h"
 #include "NtfyOwnerPolicy.h"
 
@@ -237,9 +238,26 @@ void AlarmAudio::restoreWavWifiOverride() {
 }
 #endif
 
+bool AlarmAudio::selectSound(const char* id, const char* version) {
+  if (playing_) return false;
+  if (id && !strcmp(id,"default")) { selectedSoundPath_[0]=0; return true; }
+  char path[96];
+  if (!soundlogic::path(id,version,path,sizeof(path))) return false;
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) return false;
+  auto file=SD.open(path,FILE_READ);
+  uint8_t header[44];
+  bool valid=file && file.size()<=soundlogic::kMaxBytes && file.read(header,44)==44 &&
+    soundlogic::canonicalWav(header,file.size());
+  file.close();
+  if (!valid) return false;
+  snprintf(selectedSoundPath_,sizeof(selectedSoundPath_),"%s",path);
+  return true;
+}
+
 bool AlarmAudio::startExternal() {
   if (!mediaAvailable_) return false;
-  const char* path = kAlarmPath;
+  const char* path = selectedSoundPath_[0] ? selectedSoundPath_ : kAlarmPath;
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   if (diagnosticWavPath_ != nullptr) path = diagnosticWavPath_;
 #endif
@@ -268,9 +286,10 @@ bool AlarmAudio::startExternal() {
   // Before the DAC is activated; do not make ring correctness depend on Wi-Fi.
   acquireWavWifiOverride();
 #endif
+  if (path == selectedSoundPath_ && !SD.exists(path)) path=kAlarmPath;
   if (
 #if !defined(MATEJA_TINY_PCM_WAV)
-      !SD.exists(kAlarmPath) || !wavIsPlayable(kAlarmPath) ||
+      !SD.exists(path) || !wavIsPlayable(path) ||
 #endif
       !audio_.connecttoFS(SD, path)) {
     SdArbiter::give();

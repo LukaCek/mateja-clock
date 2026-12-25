@@ -33,6 +33,8 @@ class AlarmAudio {
                                   uint32_t recognizedAtMs);
   bool tryDeferredExternal(bool workerQuiescent);
   void setVolume(uint8_t volume);
+  bool selectSound(const char* id, const char* version);
+  const char* selectedSound() const { return selectedSoundPath_; }
   void update();
   void stop();
   bool isPlaying() const;
@@ -64,6 +66,7 @@ class AlarmAudio {
   void printStatus() const;
 
  private:
+  char selectedSoundPath_[96]{};
   bool mediaAvailable_ = false;
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
