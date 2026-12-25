@@ -393,19 +393,22 @@ void testBusyQueueDoesNotDelayRepair() {
   TEST_ASSERT_EQUAL_UINT32(1, core.rtcWritesSent());
 }
 
-void testFailedWriteRetriesAndVerifiesReadback() {
+void testMismatchBlocksAutomaticWritesAndManualVerifiesReadback() {
   RtcLinkCore core;
   pushRtcTime(core, kFloor, 1000);
   core.synchronize(kFloor + 100, 1000);
   core.clearOutFrame();
   pushSetRtcResult(core, rtclink::kSetRtcVerifyMismatch, 1010);
-  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kBlocked, core.syncState());
+  TEST_ASSERT_FALSE(core.rtcFresh(1010));
   TEST_ASSERT_EQUAL_INT(rtclink::kSetRtcVerifyMismatch, core.lastSetRtcResult());
   TEST_ASSERT_EQUAL_UINT32(1, core.syncFailures());
   pushAlarmSwitch(core, true, 16000);
   core.synchronize(kFloor + 115, 16009);
   TEST_ASSERT_FALSE(core.hasOutFrame());
   core.synchronize(kFloor + 115, 16010);
+  TEST_ASSERT_FALSE(core.hasOutFrame());
+  TEST_ASSERT_TRUE(core.forceSync(kFloor+115,16010));
   TEST_ASSERT_TRUE(core.hasOutFrame());
   core.clearOutFrame();
   pushSetRtcResult(core, rtclink::kSetRtcOk, 16030);
@@ -442,8 +445,8 @@ void testVerificationTimeoutAndInvalidReadback() {
   status.protocolVersion = rtclink::kProtocolVersion;
   status.rtcValid = false;
   pushStatus(core, status, 21030);
-  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kRetry, core.syncState());
-  TEST_ASSERT_EQUAL_INT64(51030, core.nextSyncAtMs());
+  TEST_ASSERT_EQUAL(RtcLinkCore::SyncState::kBlocked, core.syncState());
+  TEST_ASSERT_FALSE(core.rtcFresh(21030));
   TEST_ASSERT_EQUAL_INT(-3, core.lastSetRtcResult());
 }
 void testBackoffSaturatesAndManualNeedsLink() {
@@ -493,7 +496,7 @@ int main() {
   RUN_TEST(testPlausibleSystemEpochRequiresSntpEvidence);
   RUN_TEST(testRtcFreshnessExpiresEvenWithHeartbeat);
   RUN_TEST(testBusyQueueDoesNotDelayRepair);
-  RUN_TEST(testFailedWriteRetriesAndVerifiesReadback);
+  RUN_TEST(testMismatchBlocksAutomaticWritesAndManualVerifiesReadback);
   RUN_TEST(testVerificationTimeoutAndInvalidReadback);
   RUN_TEST(testBatteryRequestAndFreshInvalidState);
   RUN_TEST(testBatteryStaleEvenWithHealthyHeartbeat);

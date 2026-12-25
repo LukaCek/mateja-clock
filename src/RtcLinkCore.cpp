@@ -84,6 +84,18 @@ void RtcLinkCore::synchronize(std::int64_t trustedEpoch, std::int64_t nowMs) {
   if (trustedEpoch < kMinimumEpoch || trustedEpoch > kMaxRtcEpoch ||
       !connected(nowMs) || !compatible_ || pendingSetRtc_ ||
       syncState_ == SyncState::kVerifying) return;
+  // A definite write/read-back mismatch is not a communication timeout.
+  // Stop repeatedly writing an unresponsive chip. A fresh, independently
+  // matching sample can recover; a maintenance sync can explicitly retry.
+  if (syncState_ == SyncState::kBlocked) {
+    if (rtcValid_ && nowMs >= rtcSampleAtMs_ && nowMs - rtcSampleAtMs_ < kRtcFreshnessMs &&
+        absoluteDifference(rtcEpoch_ + (nowMs - rtcSampleAtMs_) / 1000, trustedEpoch) < kSyncThresholdSec) {
+      syncState_ = SyncState::kVerified;
+      retryDelayMs_ = kSyncRetryInitialMs;
+      nextSyncAtMs_ = nowMs + kSyncIntervalMs;
+    }
+    return;
+  }
   // A newly invalid RTC deserves immediate repair after a successful check.
   // Failed writes, however, must obey the retry deadline even if invalid.
   if (nowMs < nextSyncAtMs_ &&
@@ -114,6 +126,15 @@ void RtcLinkCore::failSync(std::int64_t nowMs) {
       ? kSyncRetryMaxMs : retryDelayMs_ * 2;
 }
 
+void RtcLinkCore::blockSync() {
+  pendingSetRtc_ = false;
+  syncState_ = SyncState::kBlocked;
+  rtcValid_ = false;
+  rtcEpoch_ = 0;
+  ++syncFailures_;
+  nextSyncAtMs_ = 0;
+}
+
 void RtcLinkCore::observeRtc(bool valid, std::uint32_t epoch, std::int64_t nowMs) {
   rtcValid_ = valid && epoch >= kMinimumEpoch && epoch <= kMaxRtcEpoch;
   rtcEpoch_ = rtcValid_ ? epoch : 0;
@@ -125,7 +146,7 @@ void RtcLinkCore::verifySync(std::int64_t nowMs) {
   const auto expected = queuedEpoch_ + (nowMs - setRtcQueuedAtMs_) / 1000;
   if (!rtcValid_ || absoluteDifference(rtcEpoch_, expected) > 3) {
     lastResult_ = -3;
-    failSync(nowMs);
+    blockSync();
     return;
   }
   syncState_ = SyncState::kVerified;
@@ -140,6 +161,7 @@ const char* RtcLinkCore::syncStateName(SyncState state) {
     case SyncState::kVerifying: return "verifying";
     case SyncState::kVerified: return "verified";
     case SyncState::kRetry: return "retry";
+    case SyncState::kBlocked: return "blocked";
   }
   return "unknown";
 }
@@ -149,7 +171,7 @@ bool RtcLinkCore::connected(std::int64_t nowMs) const {
 }
 
 bool RtcLinkCore::rtcFresh(std::int64_t nowMs) const {
-  return compatible_ && rtcValid_ && nowMs >= rtcSampleAtMs_ &&
+  return syncState_ != SyncState::kBlocked && compatible_ && rtcValid_ && nowMs >= rtcSampleAtMs_ &&
          nowMs - rtcSampleAtMs_ < kRtcFreshnessMs;
 }
 
@@ -286,6 +308,8 @@ void RtcLinkCore::handleFrame(const rtclink::Frame& frame, std::int64_t nowMs) {
             syncState_ = SyncState::kVerifying;
             verifyStartedAtMs_ = nowMs;
             wantStatusAtTick_ = true;
+          } else if (result == rtclink::kSetRtcVerifyMismatch) {
+            blockSync();
           } else {
             failSync(nowMs);
           }

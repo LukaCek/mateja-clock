@@ -25,7 +25,7 @@ class RtcLinkCore {
   static constexpr std::uint32_t kSyncRetryInitialMs = 15000;
   static constexpr std::uint32_t kSyncRetryMaxMs = 300000;
   static constexpr std::int64_t kMaxRtcEpoch = 4102444799LL;
-  enum class SyncState { kIdle, kPending, kVerifying, kVerified, kRetry };
+  enum class SyncState { kIdle, kPending, kVerifying, kVerified, kRetry, kBlocked };
   // RTC resync: hourly on healthy clocks; invalid or failed writes are
   // evaluated earlier with bounded retry backoff. UTC bounds match C3 2025–2099.
   static constexpr std::int64_t kSyncThresholdSec = 30;
@@ -114,6 +114,7 @@ class RtcLinkCore {
   void handleFrame(const rtclink::Frame& frame, std::int64_t nowMs);
   void emitStatus(std::int64_t nowMs);
   void failSync(std::int64_t nowMs);
+  void blockSync();
   void observeRtc(bool valid, std::uint32_t epoch, std::int64_t nowMs);
   void verifySync(std::int64_t nowMs);
   void emitPing(std::int64_t nowMs);
