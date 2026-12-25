@@ -30,6 +30,8 @@ class AlarmSettingsScreen {
   alarmclock::AlarmConfig& editConfig();
   void setSaveError(bool error);
   void setHardwareAllowed(bool allowed);
+  void setLiveVolume(uint8_t volume);
+  bool detailsVisible() const { return details_; }
 
   static AlarmScreenRect backTarget();
   static AlarmScreenRect enabledTarget();
@@ -44,13 +46,15 @@ class AlarmSettingsScreen {
   enum class RepeatTarget : uint8_t { None, HourMinus, HourPlus, MinuteMinus, MinutePlus };
 
   void applyRepeat();
-  void normalizeMinute();
+  void drawDetails();
 
   Adafruit_GFX& display_;
   U8G2_FOR_ADAFRUIT_GFX& text_;
   alarmclock::AlarmConfig edit_;
   bool saveError_;
   bool hardwareAllowed_;
+  bool details_ = false;
+  uint8_t liveVolume_ = 0;
   RepeatTarget repeatTarget_ = RepeatTarget::None;
   uint32_t repeatStartMs_ = 0;
   uint32_t lastRepeatMs_ = 0;

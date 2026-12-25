@@ -71,7 +71,8 @@ AlarmSettingsScreen::AlarmSettingsScreen(
 
 void AlarmSettingsScreen::beginEdit(const alarmclock::AlarmConfig& config) {
   edit_ = config;
-  normalizeMinute();
+  liveVolume_ = config.volume;
+  details_ = false;
   saveError_ = false;
   repeatTarget_ = RepeatTarget::None;
 }
@@ -112,6 +113,7 @@ AlarmScreenRect AlarmSettingsScreen::dayTarget(uint8_t day) {
 AlarmScreenRect AlarmSettingsScreen::saveTarget() { return {80, 198, 160, 36}; }
 
 void AlarmSettingsScreen::draw() {
+  if (details_) { drawDetails(); return; }
   display_.fillScreen(kBackground);
   display_.fillRect(0, 0, 320, 48, kPanel);
 
@@ -186,13 +188,57 @@ void AlarmSettingsScreen::draw() {
   drawButton(display_, save, kCoral, kCoralDark);
   setFont(text_, u8g2_font_helvB14_te, kWarmWhite);
   centeredText(text_, u8"Shrani", 160, 224);
+  drawButton(display_, {246, 198, 66, 36}, kPanelRaised, kMuted);
+  setFont(text_, u8g2_font_helvB12_te, kWarmWhite);
+  centeredText(text_, u8"Več", 279, 222);
+}
+
+void AlarmSettingsScreen::setLiveVolume(uint8_t volume) {
+  if (liveVolume_ == volume) return;
+  liveVolume_ = volume;
+  if (details_) drawDetails();
+}
+
+void AlarmSettingsScreen::drawDetails() {
+  display_.fillScreen(kBackground);
+  display_.fillRect(0,0,320,48,kPanel);
+  display_.drawLine(30,13,18,22,kWarmWhite);
+  display_.drawLine(18,22,30,31,kWarmWhite);
+  display_.drawLine(18,22,38,22,kWarmWhite);
+  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);
+  text_.drawUTF8(54,30,u8"Budilka · več");
+  setFont(text_,u8g2_font_helvR12_te,kMuted);
+  centeredText(text_,u8"Dremež (min)",160,66);
+  drawButton(display_,{18,78,56,48},kPanel,kPanelRaised);
+  drawButton(display_,{246,78,56,48},kPanel,kPanelRaised);
+  setFont(text_,u8g2_font_helvB18_te,kWarmWhite);
+  centeredText(text_,"−",46,110); centeredText(text_,"+",274,110);
+  char value[8]; std::snprintf(value,sizeof(value),"%u",unsigned(edit_.snoozeMinutes));
+  setFont(text_,u8g2_font_logisoso38_tf,kWarmWhite); centeredText(text_,value,160,119);
+  display_.fillRoundRect(18,140,284,48,8,kPanel);
+  setFont(text_,u8g2_font_helvR12_te,kMuted);text_.drawUTF8(30,158,u8"Glasnost · vrtljivi gumb");
+  std::snprintf(value,sizeof(value),"%u%%",unsigned(liveVolume_));
+  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);text_.drawUTF8(30,180,value);
+  display_.fillRoundRect(95,167,187,12,6,kPanelRaised);
+  if (liveVolume_) display_.fillRoundRect(95,167,(187*liveVolume_+99)/100,12,6,kCoral);
+  const auto save=saveTarget();drawButton(display_,save,kCoral,kCoralDark);
+  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);centeredText(text_,u8"Shrani",160,224);
+  if(saveError_) {setFont(text_,u8g2_font_6x12_te,kError);centeredText(text_,u8"Napaka",280,221);}
 }
 
 AlarmSettingsScreen::Action AlarmSettingsScreen::handleTap(int16_t x,
                                                              int16_t y) {
   saveError_ = false;
   repeatTarget_ = RepeatTarget::None;
+  if(details_) {
+    if(backTarget().contains(x,y)) {details_=false;return Action::None;}
+    if(AlarmScreenRect{18,78,56,48}.contains(x,y) && edit_.snoozeMinutes>1) --edit_.snoozeMinutes;
+    if(AlarmScreenRect{246,78,56,48}.contains(x,y) && edit_.snoozeMinutes<60) ++edit_.snoozeMinutes;
+    if(saveTarget().contains(x,y)) return Action::Save;
+    return Action::None;
+  }
   if (backTarget().contains(x, y)) return Action::Cancel;
+  if (AlarmScreenRect{246,198,66,36}.contains(x,y)) {details_=true;return Action::None;}
   if (AlarmScreenRect{184, 0, 48, 48}.contains(x, y)) return Action::Settings;
   if (enabledTarget().contains(x, y)) {
     edit_.softwareEnabled = !edit_.softwareEnabled;
@@ -205,10 +251,10 @@ AlarmSettingsScreen::Action AlarmSettingsScreen::handleTap(int16_t x,
     edit_.hour = (edit_.hour + 1) % 24;
     repeatTarget_ = RepeatTarget::HourPlus;
   } else if (minuteMinusTarget().contains(x, y)) {
-    edit_.minute = (edit_.minute + 55) % 60;
+    edit_.minute = (edit_.minute + 59) % 60;
     repeatTarget_ = RepeatTarget::MinuteMinus;
   } else if (minutePlusTarget().contains(x, y)) {
-    edit_.minute = (edit_.minute + 5) % 60;
+    edit_.minute = (edit_.minute + 1) % 60;
     repeatTarget_ = RepeatTarget::MinutePlus;
   } else {
     for (uint8_t day = 0; day < 7; ++day) {
@@ -236,7 +282,7 @@ void AlarmSettingsScreen::startRepeatTracking(uint32_t nowMs) {
 
 void AlarmSettingsScreen::checkRepeatStart(int16_t x, int16_t y,
                                             uint32_t nowMs) {
-  if (repeatTarget_ != RepeatTarget::None) return;
+  if (details_ || repeatTarget_ != RepeatTarget::None) return;
   if (hourMinusTarget().contains(x, y)) {
     repeatTarget_ = RepeatTarget::HourMinus;
   } else if (hourPlusTarget().contains(x, y)) {
@@ -298,16 +344,10 @@ void AlarmSettingsScreen::applyRepeat() {
   switch (repeatTarget_) {
     case RepeatTarget::HourMinus:   edit_.hour = (edit_.hour + 23) % 24; break;
     case RepeatTarget::HourPlus:    edit_.hour = (edit_.hour + 1) % 24; break;
-    case RepeatTarget::MinuteMinus: edit_.minute = (edit_.minute + 55) % 60; break;
-    case RepeatTarget::MinutePlus:  edit_.minute = (edit_.minute + 5) % 60; break;
+    case RepeatTarget::MinuteMinus: edit_.minute = (edit_.minute + 59) % 60; break;
+    case RepeatTarget::MinutePlus:  edit_.minute = (edit_.minute + 1) % 60; break;
     default: break;
   }
-}
-
-void AlarmSettingsScreen::normalizeMinute() {
-  // Round to nearest valid 5-minute step, wrapping 60 to 0.
-  uint8_t rounded = ((edit_.minute + 2) / 5) * 5;
-  edit_.minute = rounded >= 60 ? 0 : rounded;
 }
 
 RingingScreen::RingingScreen(Adafruit_GFX& display,

@@ -25,6 +25,7 @@
 #include "AlarmAudio.h"
 #include "AlarmLogic.h"
 #include "AlarmScreens.h"
+#include "LocalSettingsScreens.h"
 #include "AlarmService.h"
 #include "AlarmSwitchGuard.h"
 #include "AnniversaryLogic.h"
@@ -118,6 +119,9 @@ HomeScreen homeScreen(display, unicodeText, photos, clockTime, messageService,
                       alarmService);
 AlarmSettingsScreen alarmSettings(display, unicodeText);
 SetupPortal setupPortal;
+LocalSettingsScreens localSettingsScreens(display, unicodeText);
+bool localOtaError = false;
+uint32_t localOtaDrawAt = 0;
 RingingScreen ringingScreen(display, unicodeText);
 MessagePopup messagePopup(display, unicodeText, messageService);
 MessagesListScreen messagesListScreen(display, unicodeText, messageService,
@@ -137,6 +141,8 @@ enum class ScreenMode : uint8_t {
   AnniversarySync,
   AnniversaryOpening,
   Settings,
+  LocalDate,
+  LocalOta,
   PhoneSetup,
 };
 ScreenMode screenMode = ScreenMode::Home;
@@ -1008,8 +1014,30 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       alarmSettings.draw();
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
       if (!requestSetup()) setupPortal.menu(display, unicodeText, true, home::batteryPercentFromMv(rtcLink.batteryMv()));
+    } else if (y>=115 && y<170 && x>=16 && x<156) {
+      localSettingsScreens.beginDate(anniversaryState.relationshipDate(),anniversaryStateReady);
+      screenMode=ScreenMode::LocalDate;localSettingsScreens.drawDate();
+    } else if (y>=115 && y<170 && x>=164 && x<304) {
+      screenMode=ScreenMode::LocalOta;localOtaError=false;localOtaDrawAt=0;
+      localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),false);
     }
     return;
+  }
+  if (screenMode==ScreenMode::LocalDate) {
+    auto action=localSettingsScreens.dateTap(x,y);
+    if(action==LocalSettingsScreens::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
+    if(action==LocalSettingsScreens::Action::SaveDate) {
+      const auto& now=clockTime.snapshot();auto today=anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day);
+      if(anniversaryStateReady && localsettings::canSave(localSettingsScreens.date(),today) && anniversaryState.setStart(localSettingsScreens.date())) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
+      localSettingsScreens.setError(true);
+    }
+    localSettingsScreens.drawDate();return;
+  }
+  if (screenMode==ScreenMode::LocalOta) {
+    auto action=localSettingsScreens.otaTap(x,y);
+    if(action==LocalSettingsScreens::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
+    if(action==LocalSettingsScreens::Action::CheckUpdate) localOtaError=!(otaService&&otaService->requestCheck());
+    localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);localOtaDrawAt=millis();return;
   }
   if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
@@ -1026,6 +1054,9 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     } else if (action == AlarmSettingsScreen::Action::Cancel) {
       showHome();
     } else if (action == AlarmSettingsScreen::Action::Save) {
+      // Physical potentiometer remains the authoritative volume; a draft
+      // opened before a knob movement must not overwrite it.
+      alarmSettings.editConfig().volume = rtcLink.volumeKnown() ? lastVolume : alarmService.config().volume;
       if (alarmService.applyConfig(alarmSettings.editConfig())) {
         showHome();
       } else {
@@ -1271,6 +1302,7 @@ void handlePhysicalInputs() {
     if (volume != lastVolume) {
       lastVolume = volume;
       alarmAudio.setVolume(volume);
+      if (screenMode == ScreenMode::AlarmSettings && !brightness.screenBlanked()) alarmSettings.setLiveVolume(volume);
       volumeChangedAtMs = millis();
       volumePersistPending = true;
       Serial.printf("[INPUT] volume=%u\n", static_cast<unsigned>(volume));
@@ -3725,6 +3757,9 @@ void loop() {
   }
 
   const uint32_t now = millis();
+  if(screenMode==ScreenMode::LocalOta && !brightness.screenBlanked() && now-localOtaDrawAt>=1500) {
+    localOtaDrawAt=now;localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);
+  }
   if (screenMode == ScreenMode::Settings && !brightness.screenBlanked()) {
     setupPortal.updateBattery(display, unicodeText, home::batteryPercentFromMv(rtcLink.batteryMv()));
   }
