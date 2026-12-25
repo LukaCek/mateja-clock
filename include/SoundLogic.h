@@ -4,11 +4,62 @@
 #include <cstring>
 namespace soundlogic {
 constexpr uint32_t kMaxBytes=2U*1024U*1024U;
+struct Definition { const char* id; const char* name; };
+inline const Definition* definitions(size_t& count) {
+  static const Definition items[]={
+    {"morning_dew","Jutranja rosa"},{"forest_dawn","Gozdno jutro"},
+    {"sunrise_bells","Sončni vzhod"},{"quiet_meadow","Tihi travnik"},
+    {"gentle_stream","Ob potočku"}};
+  count=sizeof(items)/sizeof(items[0]); return items;
+}
+inline const char* name(const char* id) {
+  if (!id) return nullptr;
+  if (!strcmp(id,"default")) return "Privzeto";
+  size_t count; auto items=definitions(count);
+  for(size_t i=0;i<count;++i) if(!strcmp(items[i].id,id)) return items[i].name;
+  return nullptr;
+}
 inline bool validId(const char* id) {
-  if (!id) return false;
-  const char* ids[]={"morning_dew","forest_dawn","sunrise_bells","quiet_meadow","gentle_stream"};
-  for (auto v:ids) if (!strcmp(v,id)) return true;
+  return id && strcmp(id,"default") && name(id);
+}
+struct Choice {
+  char id[32]{};
+  char version[24]{};
+};
+inline bool parseFilename(const char* path, Choice& out) {
+  if (!path) return false;
+  const char* base=strrchr(path,'/');
+  if(base) ++base; else base=path;
+  size_t count; auto items=definitions(count);
+  for(size_t i=0;i<count;++i) {
+    size_t n=strlen(items[i].id);
+    if(strncmp(base,items[i].id,n) || base[n]!='-') continue;
+    const char* ver=base+n+1; size_t len=strlen(ver);
+    if(len<=4 || len-4>=sizeof(out.version) || strcmp(ver+len-4,".wav")) continue;
+    Choice choice; memcpy(choice.version,ver,len-4);
+    otalogic::SemVer parsed;
+    if(!otalogic::parseSemVer(choice.version,parsed)) continue;
+    snprintf(choice.id,sizeof(choice.id),"%s",items[i].id); out=choice;
+    return true;
+  }
   return false;
+}
+inline bool encodeSelection(const Choice& value,char* out,size_t cap) {
+  otalogic::SemVer v;
+  bool def=!strcmp(value.id,"default") && !value.version[0];
+  if(!def && (!validId(value.id)||!otalogic::parseSemVer(value.version,v))) return false;
+  int n=snprintf(out,cap,"%s %s\n",value.id,def?"-":value.version);
+  return n>0&&size_t(n)<cap;
+}
+inline bool parseSelection(const char* record,Choice& out) {
+  // Canonical record only; no trailing bytes or whitespace aliases.
+  if(!record || strlen(record)>=64) return false;
+  Choice candidate; char v[24],tail;
+  if(sscanf(record,"%31s %23s%c",candidate.id,v,&tail)!=3 || tail!='\n') return false;
+  if(strcmp(v,"-")) snprintf(candidate.version,sizeof(candidate.version),"%s",v);
+  char check[64];
+  if(!encodeSelection(candidate,check,sizeof(check))||strcmp(check,record)) return false;
+  out=candidate; return true;
 }
 inline bool path(const char* id,const char* version,char* out,size_t cap) {
   otalogic::SemVer v;

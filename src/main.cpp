@@ -2545,6 +2545,13 @@ void executeCommand(const char* command) {
     if (!strcmp(action,"status")) {
       Serial.printf("[SOUND] selected=%s\n",alarmAudio.selectedSound()[0]?alarmAudio.selectedSound():"default");
       if (otaService) otaService->printStatus();
+    } else if (!strcmp(action,"list")) {
+      soundlogic::Choice choices[16]; bool truncated;
+      const size_t count=alarmAudio.listSounds(choices,16,truncated);
+      for(size_t n=0;n<count;++n)
+        Serial.printf("[SOUND] id=%s version=%s name=%s\n",choices[n].id,choices[n].version,
+                      AlarmAudio::soundDisplayName(choices[n].id));
+      Serial.printf("[SOUND] list_count=%u truncated=%u\n",unsigned(count),unsigned(truncated));
     } else if (alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
                minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes || setupPortal.active()) {
       Serial.println("[SOUND] alarm/setup safety window active");
@@ -2559,7 +2566,7 @@ void executeCommand(const char* command) {
               (!otaService || !otaService->needsNetworkExclusivity()) &&
               alarmAudio.selectSound(id,ver);
       Serial.printf("[SOUND] select=%s\n",ok?"accepted":"rejected");
-    } else Serial.println("[SOUND] usage: !sound status|sync ID|select ID VERSION|select default");
+    } else Serial.println("[SOUND] usage: !sound status|list|sync ID|select ID VERSION|select default");
     return;
   }
   if (strncmp(command, "ota", 3) == 0 &&

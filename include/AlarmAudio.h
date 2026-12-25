@@ -11,6 +11,7 @@ using AlarmWavBackend = Audio;
 #endif
 
 #include "MelodyPlayer.h"
+#include "SoundLogic.h"
 
 class AlarmAudio {
  public:
@@ -27,7 +28,7 @@ class AlarmAudio {
   static constexpr uint32_t kAlarmWavFallbackDelayMs = 10000;
 
   bool begin();
-  void setMediaAvailable(bool available) { mediaAvailable_ = available; }
+  void setMediaAvailable(bool available);
   void start(uint8_t volume);
   void startForWorkerCancellation(uint8_t volume, bool workerQuiescent,
                                   uint32_t recognizedAtMs);
@@ -35,6 +36,11 @@ class AlarmAudio {
   void setVolume(uint8_t volume);
   bool selectSound(const char* id, const char* version);
   const char* selectedSound() const { return selectedSoundPath_; }
+  soundlogic::Choice selectedSoundChoice() const { return selectedChoice_; }
+  // Returns the number of valid choices copied (default first). The bounded
+  // scan reports incomplete/busy through truncated; callers can retry later.
+  size_t listSounds(soundlogic::Choice* out,size_t capacity,bool& truncated) const;
+  static const char* soundDisplayName(const char* id) { return soundlogic::name(id); }
   void update();
   void stop();
   bool isPlaying() const;
@@ -67,6 +73,8 @@ class AlarmAudio {
 
  private:
   char selectedSoundPath_[96]{};
+  soundlogic::Choice selectedChoice_{};
+  void loadSoundSelection();
   bool mediaAvailable_ = false;
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();

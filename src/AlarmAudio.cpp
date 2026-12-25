@@ -238,21 +238,125 @@ void AlarmAudio::restoreWavWifiOverride() {
 }
 #endif
 
-bool AlarmAudio::selectSound(const char* id, const char* version) {
-  if (playing_) return false;
-  if (id && !strcmp(id,"default")) { selectedSoundPath_[0]=0; return true; }
-  char path[96];
-  if (!soundlogic::path(id,version,path,sizeof(path))) return false;
-  SdArbiter::Guard guard;
-  if (!guard.acquired()) return false;
-  auto file=SD.open(path,FILE_READ);
+namespace {
+constexpr char kSoundSelection[]="/clock/audio/.sound-selection";
+constexpr char kSoundPrevious[]="/clock/audio/.sound-selection.prev";
+constexpr char kSoundTemporary[]="/clock/audio/.sound-selection.tmp";
+
+bool validSoundFile(File& file) {
   uint8_t header[44];
-  bool valid=file && file.size()<=soundlogic::kMaxBytes && file.read(header,44)==44 &&
-    soundlogic::canonicalWav(header,file.size());
+  return file && !file.isDirectory() && file.size()<=soundlogic::kMaxBytes &&
+      file.read(header,44)==44 && soundlogic::canonicalWav(header,file.size());
+}
+bool installedSound(const soundlogic::Choice& choice,char* path,size_t cap) {
+  if(!soundlogic::path(choice.id,choice.version,path,cap)) return false;
+  auto file=SD.open(path,FILE_READ);
+  bool ok=validSoundFile(file); file.close(); return ok;
+}
+bool readSoundSelection(const char* path,soundlogic::Choice& out) {
+  auto file=SD.open(path,FILE_READ); char data[64]{};
+  if(!file || file.isDirectory() || !file.size() || file.size()>=sizeof(data)) {
+    file.close(); return false;
+  }
+  size_t n=file.size();
+  bool ok=file.read(reinterpret_cast<uint8_t*>(data),n)==n && !memchr(data,0,n);
   file.close();
-  if (!valid) return false;
+  return ok && soundlogic::parseSelection(data,out);
+}
+bool writeSoundSelection(const soundlogic::Choice& choice) {
+  char data[64]; if(!soundlogic::encodeSelection(choice,data,sizeof(data))) return false;
+  SD.remove(kSoundTemporary);
+  auto file=SD.open(kSoundTemporary,FILE_WRITE);
+  if(!file) return false;
+  bool written=file.write(reinterpret_cast<const uint8_t*>(data),strlen(data))==strlen(data);
+  file.flush(); file.close();
+  soundlogic::Choice checked;
+  if(!written||!readSoundSelection(kSoundTemporary,checked)||
+      strcmp(checked.id,choice.id)||strcmp(checked.version,choice.version)) {
+    SD.remove(kSoundTemporary); return false;
+  }
+  // Existing valid current record becomes the rollback copy; preserve the
+  // previous record when current is missing/corrupt after a power failure.
+  soundlogic::Choice old;
+  if (readSoundSelection(kSoundSelection,old)) {
+    SD.remove(kSoundPrevious);
+    if(!SD.rename(kSoundSelection,kSoundPrevious)) return false;
+  } else if (SD.exists(kSoundSelection) && !SD.remove(kSoundSelection)) return false;
+  if(!SD.rename(kSoundTemporary,kSoundSelection)||
+     !readSoundSelection(kSoundSelection,checked)||
+     strcmp(checked.id,choice.id)||strcmp(checked.version,choice.version)) {
+    SD.remove(kSoundSelection);
+    if(SD.exists(kSoundPrevious)) SD.rename(kSoundPrevious,kSoundSelection);
+    SD.remove(kSoundTemporary); return false;
+  }
+  return true;
+}
+}
+
+void AlarmAudio::setMediaAvailable(bool available) {
+  mediaAvailable_=available;
+  if (!playing_) loadSoundSelection();
+}
+
+void AlarmAudio::loadSoundSelection() {
+  selectedSoundPath_[0]=0;
+  selectedChoice_=soundlogic::Choice{};
+  snprintf(selectedChoice_.id,sizeof(selectedChoice_.id),"default");
+  if(!mediaAvailable_) return;
+  SdArbiter::Guard guard;
+  if(!guard.acquired()) return;
+  soundlogic::Choice loaded;
+  if(!readSoundSelection(kSoundSelection,loaded) &&
+     !readSoundSelection(kSoundPrevious,loaded)) return;
+  if(!strcmp(loaded.id,"default")) return;
+  char path[96];
+  // An installed selection whose file disappeared is not redirected to a
+  // different version: it always falls back to the original alarm.
+  if(!installedSound(loaded,path,sizeof(path))) return;
+  selectedChoice_=loaded;
+  snprintf(selectedSoundPath_,sizeof(selectedSoundPath_),"%s",path);
+}
+
+bool AlarmAudio::selectSound(const char* id,const char* version) {
+  if(playing_ || !mediaAvailable_ || !id) return false;
+  soundlogic::Choice choice;
+  char path[96]{};
+  bool def=!strcmp(id,"default");
+  if(!def && (!soundlogic::validId(id)||!version||strlen(version)>=sizeof(choice.version))) return false;
+  snprintf(choice.id,sizeof(choice.id),"%s",id);
+  if(!def) snprintf(choice.version,sizeof(choice.version),"%s",version);
+  SdArbiter::Guard guard;
+  if(!guard.acquired() || (!def && !installedSound(choice,path,sizeof(path)))) return false;
+  if(!writeSoundSelection(choice)) return false;
+  selectedChoice_=choice;
   snprintf(selectedSoundPath_,sizeof(selectedSoundPath_),"%s",path);
   return true;
+}
+
+size_t AlarmAudio::listSounds(soundlogic::Choice* out,size_t capacity,bool& truncated) const {
+  truncated=false;
+  if(!out||!capacity) { truncated=true; return 0; }
+  out[0]=soundlogic::Choice{};
+  snprintf(out[0].id,sizeof(out[0].id),"default");
+  size_t count=1;
+  if(!mediaAvailable_) return count;
+  if(playing_) { truncated=true; return count; }
+  SdArbiter::Guard guard;
+  if(!guard.acquired()) { truncated=true; return count; }
+  auto directory=SD.open("/clock/audio",FILE_READ);
+  if(!directory||!directory.isDirectory()) { directory.close(); return count; }
+  unsigned scanned=0;
+  const uint32_t started=millis();
+  for(auto entry=directory.openNextFile();entry;entry=directory.openNextFile()) {
+    if(++scanned>128 || millis()-started>=120U) { truncated=true; entry.close(); break; }
+    soundlogic::Choice choice;
+    if(soundlogic::parseFilename(entry.name(),choice)&&validSoundFile(entry)) {
+      if(count>=capacity) { truncated=true; entry.close(); break; }
+      out[count++]=choice;
+    }
+    entry.close();
+  }
+  directory.close(); return count;
 }
 
 bool AlarmAudio::startExternal() {

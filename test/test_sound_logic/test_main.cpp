@@ -22,4 +22,30 @@ void test_wav() {
   TEST_ASSERT_FALSE(soundlogic::canonicalWav(h,48));
   h[22]=2;TEST_ASSERT_FALSE(soundlogic::canonicalWav(h,46));
 }
-int main(){UNITY_BEGIN();RUN_TEST(test_paths);RUN_TEST(test_manifest);RUN_TEST(test_wav);return UNITY_END();}
+void test_choice_records() {
+  soundlogic::Choice value;
+  TEST_ASSERT_TRUE(soundlogic::parseFilename("/clock/audio/gentle_stream-1.1.6.wav",value));
+  TEST_ASSERT_EQUAL_STRING("gentle_stream",value.id);
+  TEST_ASSERT_EQUAL_STRING("1.1.6",value.version);
+  TEST_ASSERT_EQUAL_STRING("Ob potočku",soundlogic::name(value.id));
+  char encoded[64];
+  TEST_ASSERT_TRUE(soundlogic::encodeSelection(value,encoded,sizeof(encoded)));
+  TEST_ASSERT_EQUAL_STRING("gentle_stream 1.1.6\n",encoded);
+  soundlogic::Choice roundtrip;
+  TEST_ASSERT_TRUE(soundlogic::parseSelection(encoded,roundtrip));
+  TEST_ASSERT_EQUAL_STRING(value.id,roundtrip.id);
+  TEST_ASSERT_EQUAL_STRING(value.version,roundtrip.version);
+  TEST_ASSERT_TRUE(soundlogic::parseSelection("default -\n",roundtrip));
+  TEST_ASSERT_EQUAL_STRING("default",roundtrip.id);
+  TEST_ASSERT_EQUAL_STRING("",roundtrip.version);
+  TEST_ASSERT_FALSE(soundlogic::parseSelection("default 1.1.6\n",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseSelection("gentle_stream 1.1.6\nextra",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseSelection("gentle_stream 01.1.6\n",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseSelection("gentle_stream 1.1.6",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseSelection("../alarm 1.1.6\n",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseFilename("/clock/audio/.sound.part",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseFilename("gentle_stream-1.1.6.wav.tmp",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseFilename("unknown-1.1.6.wav",roundtrip));
+  TEST_ASSERT_FALSE(soundlogic::parseFilename("gentle_stream-01.1.6.wav",roundtrip));
+}
+int main(){UNITY_BEGIN();RUN_TEST(test_paths);RUN_TEST(test_manifest);RUN_TEST(test_wav);RUN_TEST(test_choice_records);return UNITY_END();}
