@@ -30,7 +30,7 @@ class AlarmSettingsScreen {
   alarmclock::AlarmConfig& editConfig();
   void setSaveError(bool error);
   void setHardwareAllowed(bool allowed);
-  void setLiveVolume(uint8_t volume);
+  void setLiveVolume(uint8_t volume, bool redraw = true);
   bool detailsVisible() const { return details_; }
 
   static AlarmScreenRect backTarget();
@@ -47,6 +47,7 @@ class AlarmSettingsScreen {
 
   void applyRepeat();
   void drawDetails();
+  void drawLiveVolumeValue();
 
   Adafruit_GFX& display_;
   U8G2_FOR_ADAFRUIT_GFX& text_;

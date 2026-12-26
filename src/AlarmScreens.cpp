@@ -193,10 +193,21 @@ void AlarmSettingsScreen::draw() {
   centeredText(text_, u8"Več", 279, 222);
 }
 
-void AlarmSettingsScreen::setLiveVolume(uint8_t volume) {
+void AlarmSettingsScreen::setLiveVolume(uint8_t volume, bool redraw) {
   if (liveVolume_ == volume) return;
   liveVolume_ = volume;
-  if (details_) drawDetails();
+  if (details_ && redraw) drawLiveVolumeValue();
+}
+
+void AlarmSettingsScreen::drawLiveVolumeValue() {
+  // Clear just the old digits and progress bar inside the panel. Never repaint
+  // the screen, title, snooze or save controls on a physical volume update.
+  display_.fillRect(25,164,68,22,kPanel);
+  char value[8]; std::snprintf(value,sizeof(value),"%u%%",unsigned(liveVolume_));
+  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);text_.drawUTF8(30,180,value);
+  display_.fillRoundRect(95,167,187,12,6,kPanelRaised);
+  const int width=(187*liveVolume_+99)/100;
+  if(width>0) display_.fillRoundRect(95,167,width,12,width<12?width/2:6,kCoral);
 }
 
 void AlarmSettingsScreen::drawDetails() {
@@ -212,15 +223,12 @@ void AlarmSettingsScreen::drawDetails() {
   drawButton(display_,{18,78,56,48},kPanel,kPanelRaised);
   drawButton(display_,{246,78,56,48},kPanel,kPanelRaised);
   setFont(text_,u8g2_font_helvB18_te,kWarmWhite);
-  centeredText(text_,"−",46,110); centeredText(text_,"+",274,110);
+  display_.fillRect(35,101,22,3,kWarmWhite); centeredText(text_,"+",274,110);
   char value[8]; std::snprintf(value,sizeof(value),"%u",unsigned(edit_.snoozeMinutes));
   setFont(text_,u8g2_font_logisoso38_tf,kWarmWhite); centeredText(text_,value,160,119);
   display_.fillRoundRect(18,140,284,48,8,kPanel);
   setFont(text_,u8g2_font_helvR12_te,kMuted);text_.drawUTF8(30,158,u8"Glasnost · vrtljivi gumb");
-  std::snprintf(value,sizeof(value),"%u%%",unsigned(liveVolume_));
-  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);text_.drawUTF8(30,180,value);
-  display_.fillRoundRect(95,167,187,12,6,kPanelRaised);
-  if (liveVolume_) display_.fillRoundRect(95,167,(187*liveVolume_+99)/100,12,6,kCoral);
+  drawLiveVolumeValue();
   const auto save=saveTarget();drawButton(display_,save,kCoral,kCoralDark);
   setFont(text_,u8g2_font_helvB14_te,kWarmWhite);centeredText(text_,u8"Shrani",160,224);
   if(saveError_) {setFont(text_,u8g2_font_6x12_te,kError);centeredText(text_,u8"Napaka",280,221);}
@@ -251,10 +259,10 @@ AlarmSettingsScreen::Action AlarmSettingsScreen::handleTap(int16_t x,
     edit_.hour = (edit_.hour + 1) % 24;
     repeatTarget_ = RepeatTarget::HourPlus;
   } else if (minuteMinusTarget().contains(x, y)) {
-    edit_.minute = (edit_.minute + 59) % 60;
+    edit_.minute = ((edit_.minute + 59) / 5 * 5) % 60;
     repeatTarget_ = RepeatTarget::MinuteMinus;
   } else if (minutePlusTarget().contains(x, y)) {
-    edit_.minute = (edit_.minute + 1) % 60;
+    edit_.minute = ((edit_.minute / 5 + 1) * 5) % 60;
     repeatTarget_ = RepeatTarget::MinutePlus;
   } else {
     for (uint8_t day = 0; day < 7; ++day) {
@@ -344,8 +352,8 @@ void AlarmSettingsScreen::applyRepeat() {
   switch (repeatTarget_) {
     case RepeatTarget::HourMinus:   edit_.hour = (edit_.hour + 23) % 24; break;
     case RepeatTarget::HourPlus:    edit_.hour = (edit_.hour + 1) % 24; break;
-    case RepeatTarget::MinuteMinus: edit_.minute = (edit_.minute + 59) % 60; break;
-    case RepeatTarget::MinutePlus:  edit_.minute = (edit_.minute + 1) % 60; break;
+    case RepeatTarget::MinuteMinus: edit_.minute = ((edit_.minute + 59) / 5 * 5) % 60; break;
+    case RepeatTarget::MinutePlus:  edit_.minute = ((edit_.minute / 5 + 1) * 5) % 60; break;
     default: break;
   }
 }

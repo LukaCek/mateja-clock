@@ -1035,12 +1035,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (screenMode==ScreenMode::LocalDate) {
     auto action=localSettingsScreens.dateTap(x,y);
     if(action==LocalSettingsScreens::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
-    if(action==LocalSettingsScreens::Action::SaveDate) {
-      const auto& now=clockTime.snapshot();auto today=anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day);
-      if(anniversaryStateReady && localsettings::canSave(localSettingsScreens.date(),today) && anniversaryState.setStart(localSettingsScreens.date())) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
-      localSettingsScreens.setError(true);
-    }
-    localSettingsScreens.drawDate();return;
+    return;
   }
   if (screenMode==ScreenMode::LocalOta) {
     auto action=localSettingsScreens.otaTap(x,y);
@@ -1326,7 +1321,7 @@ void handlePhysicalInputs() {
     if (volume != lastVolume) {
       lastVolume = volume;
       alarmAudio.setVolume(volume);
-      if (screenMode == ScreenMode::AlarmSettings && !brightness.screenBlanked()) alarmSettings.setLiveVolume(volume);
+      if (screenMode == ScreenMode::AlarmSettings) alarmSettings.setLiveVolume(volume,!brightness.screenBlanked());
       volumeChangedAtMs = millis();
       volumePersistPending = true;
       Serial.printf("[INPUT] volume=%u\n", static_cast<unsigned>(volume));

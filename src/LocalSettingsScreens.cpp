@@ -9,18 +9,16 @@ void label(U8G2_FOR_ADAFRUIT_GFX& t,int x,int y,const char* s,uint16_t c=clockui
 }
 void LocalSettingsScreens::drawDate(){
   title(d_,t_,u8"Obletnica");
-  label(t_,160,58,u8"Začetek zveze",clockui::muted);
-  const char* labels[]={"Dan","Mesec","Leto"};int vals[]={date_.day,date_.month,date_.year};
-  for(int i=0;i<3;++i){int cx=56+104*i;label(t_,cx,81,labels[i],clockui::muted);clockui::button(d_,cx-40,89,80,30,clockui::panel);label(t_,cx,111,"+");char v[8];snprintf(v,sizeof(v),i==2?"%04d":"%02d",vals[i]);clockui::font(t_,u8g2_font_helvB18_te);clockui::center(t_,cx,147,v);clockui::button(d_,cx-40,155,80,30,clockui::panel);label(t_,cx,177,"-");}
-  if(!editable_)label(t_,160,201,u8"Datum ni na voljo",clockui::rose);
-  else if(error_)label(t_,160,201,u8"Preveri datum in čas",clockui::rose);
-  clockui::button(d_,80,207,160,30,editable_?clockui::rose:clockui::raised);clockui::font(t_,u8g2_font_helvB12_te,editable_?clockui::background:clockui::muted);clockui::center(t_,160,228,u8"Shrani");
+  label(t_,160,65,u8"Začetek zveze",clockui::muted);
+  clockui::button(d_,24,88,272,74,clockui::panel);
+  if(available_ && anniversary::validRelationshipDate(date_)) {
+    char value[20];snprintf(value,sizeof(value),"%02d. %02d. %04d",date_.day,date_.month,date_.year);
+    clockui::font(t_,u8g2_font_helvB18_te);clockui::center(t_,160,134,value);
+  } else label(t_,160,132,u8"Datum ni na voljo",clockui::muted);
+  label(t_,160,195,u8"Datum je samo za ogled",clockui::muted);
 }
 LocalSettingsScreens::Action LocalSettingsScreens::dateTap(int x,int y){
-  if(hit(x,y,0,0,48,44))return Action::Back;
-  if(!editable_)return Action::None;
-  for(int i=0;i<3;++i){int cx=56+104*i;if(hit(x,y,cx-40,89,80,30)){date_=localsettings::adjust(date_,i,1);error_=false;return Action::None;}if(hit(x,y,cx-40,155,80,30)){date_=localsettings::adjust(date_,i,-1);error_=false;return Action::None;}}
-  return hit(x,y,80,207,160,30)?Action::SaveDate:Action::None;
+  return hit(x,y,0,0,48,44)?Action::Back:Action::None;
 }
 void LocalSettingsScreens::drawOta(const char* version,const char* status,const char* available,bool eligible,bool error){
   title(d_,t_,u8"Posodobitve");
