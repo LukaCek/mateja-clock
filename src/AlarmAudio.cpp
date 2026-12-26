@@ -182,6 +182,7 @@ bool AlarmAudio::tryDeferredExternal(bool workerQuiescent) {
 }
 
 void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
+  stopPreview();
   melodyPlayer_.stop();
   melodyActive_ = false;
   if (external_) {
@@ -295,7 +296,8 @@ bool writeSoundSelection(const soundlogic::Choice& choice) {
 
 void AlarmAudio::setMediaAvailable(bool available) {
   mediaAvailable_=available;
-  if (!playing_) loadSoundSelection();
+  if (!available) stopPreview();
+  if (!isPlaying()) loadSoundSelection();
 }
 
 void AlarmAudio::loadSoundSelection() {
@@ -318,7 +320,7 @@ void AlarmAudio::loadSoundSelection() {
 }
 
 bool AlarmAudio::selectSound(const char* id,const char* version) {
-  if(playing_ || !mediaAvailable_ || !id) return false;
+  if(isPlaying() || !mediaAvailable_ || !id) return false;
   soundlogic::Choice choice;
   char path[96]{};
   bool def=!strcmp(id,"default");
@@ -340,7 +342,7 @@ size_t AlarmAudio::listSounds(soundlogic::Choice* out,size_t capacity,bool& trun
   snprintf(out[0].id,sizeof(out[0].id),"default");
   size_t count=1;
   if(!mediaAvailable_) return count;
-  if(playing_) { truncated=true; return count; }
+  if(isPlaying()) { truncated=true; return count; }
   SdArbiter::Guard guard;
   if(!guard.acquired()) { truncated=true; return count; }
   auto directory=SD.open("/clock/audio",FILE_READ);
@@ -357,6 +359,50 @@ size_t AlarmAudio::listSounds(soundlogic::Choice* out,size_t capacity,bool& trun
     entry.close();
   }
   directory.close(); return count;
+}
+
+size_t AlarmAudio::listSoundsPage(soundlogic::Choice* out, size_t capacity,
+                                 size_t offset, size_t& total, bool& truncated) const {
+  total = 0;
+  truncated = false;
+  if (!out || !capacity) { truncated = true; return 0; }
+  size_t copied = 0;
+  const auto append = [&](const soundlogic::Choice& choice) {
+    if (total >= offset && copied < capacity) out[copied++] = choice;
+    ++total;
+  };
+  soundlogic::Choice def;
+  snprintf(def.id,sizeof(def.id),"default");
+  append(def);
+  if (!mediaAvailable_) return copied;
+  if (isPlaying()) { truncated = true; return copied; }
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) { truncated = true; return copied; }
+  auto directory = SD.open("/clock/audio",FILE_READ);
+  if (!directory || !directory.isDirectory()) { directory.close(); return copied; }
+  unsigned scanned = 0;
+  const uint32_t started = millis();
+  for (auto entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
+    if (++scanned > 128 || millis()-started >= 120U) {
+      truncated = true;
+      entry.close();
+      break;
+    }
+    soundlogic::Choice choice;
+    if (soundlogic::parseFilename(entry.name(),choice) && validSoundFile(entry)) append(choice);
+    entry.close();
+  }
+  directory.close();
+  return copied;
+}
+
+bool AlarmAudio::soundInstalled(const soundlogic::Choice& choice) const {
+  if (isPlaying() || !mediaAvailable_) return false;
+  SdArbiter::Guard guard;
+  if (!guard.acquired()) return false;
+  if (!strcmp(choice.id,"default") && !choice.version[0]) return SD.exists(kAlarmPath);
+  char path[96];
+  return installedSound(choice,path,sizeof(path));
 }
 
 bool AlarmAudio::startExternal() {
@@ -441,6 +487,88 @@ bool AlarmAudio::startExternal() {
   return true;
 }
 
+bool AlarmAudio::startPreview(const soundlogic::Choice& choice, uint8_t volume) {
+  stopPreview();
+  previewFailed_ = false;
+  const uint32_t now = millis();
+  if (playing_ || !mediaAvailable_) { previewFailed_ = true; return false; }
+  // Reject malformed drafts; never substitute default for a missing track.
+  char path[96]{};
+  const bool useDefault = !strcmp(choice.id, "default") && !choice.version[0];
+  if (useDefault) snprintf(path, sizeof(path), "%s", kAlarmPath);
+  else if (!soundlogic::path(choice.id, choice.version, path, sizeof(path))) {
+    previewFailed_ = true;
+    return false;
+  }
+
+  const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DEFAULT;
+  const uint32_t free = heap_caps_get_free_size(caps);
+  const uint32_t largest = heap_caps_get_largest_free_block(caps);
+#if defined(MATEJA_TINY_PCM_WAV)
+  const bool admitted = tinywav::admitsStartup(free, largest);
+#else
+  const bool admitted = ntfyowner::admitWavStartup(free,largest,inputBufferProvedRetained_);
+#endif
+  if (!admitted || !SdArbiter::take(kSdWaitMs)) {
+    previewFailed_ = true;
+    return false;
+  }
+  sdHeld_ = true;
+  preview_.start(now);
+  // Installed tracks require canonical validation, the legacy default uses
+  // the same decoder contract as normal alarms.
+  bool valid = true;
+  if (!useDefault) {
+    auto file = SD.open(path, FILE_READ);
+    valid = validSoundFile(file);
+    file.close();
+  }
+#if !defined(MATEJA_TINY_PCM_WAV)
+  valid = valid && SD.exists(path) && wavIsPlayable(path);
+#endif
+  if (!valid) {
+    stopPreview();
+    previewFailed_ = true;
+    return false;
+  }
+
+  setVolume(volume);
+  muteOutput();
+#if defined(MATEJA_TINY_PCM_WAV)
+  acquireWavWifiOverride();
+#else
+  i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
+#endif
+  if (preview_.expired(millis()) || !audio_.connecttoFS(SD,path)) {
+    stopPreview();
+    previewFailed_ = true;
+    return false;
+  }
+  if (preview_.expired(millis())) {
+    stopPreview();
+    previewFailed_ = true;
+    return false;
+  }
+  Serial.printf("[SOUND_PREVIEW] started volume=%u limit_ms=%u\n",
+                unsigned(volume_), unsigned(soundpreview::kPlaybackLimitMs));
+  return true;
+}
+
+void AlarmAudio::stopPreview() {
+  if (!preview_.active()) return;
+  preview_.stop();
+  audio_.stopSong();
+  if (sdHeld_) {
+    SdArbiter::give();
+    sdHeld_ = false;
+  }
+  muteOutput();
+#if defined(MATEJA_TINY_PCM_WAV)
+  restoreWavWifiOverride();
+#endif
+  Serial.println("[SOUND_PREVIEW] stopped");
+}
+
 void AlarmAudio::setVolume(uint8_t volume) {
   volume_ = min<uint8_t>(volume, 100);
   audio_.setVolume(libraryVolume());
@@ -452,10 +580,28 @@ void AlarmAudio::setVolume(uint8_t volume) {
 void AlarmAudio::update() {
 #if defined(MATEJA_TINY_PCM_WAV)
   // Restore retry is bounded to 1 Hz and only when the WAV is inactive.
-  if (!external_ && wifiSleepGuard_.held() && millis() - wifiRestoreAttemptMs_ >= 1000U) {
+  if (!external_ && !preview_.active() && wifiSleepGuard_.held() && millis() - wifiRestoreAttemptMs_ >= 1000U) {
     restoreWavWifiOverride();
   }
 #endif
+  if (preview_.active()) {
+    if (preview_.expired(millis())) {
+      stopPreview();
+      return;
+    }
+    audio_.loop();
+    if (!audio_.isRunning()) {
+      // Tiny WAV loops its source; a premature terminal state is a fault.
+      // Legacy readers may reach natural EOF. Never retry/fallback.
+#if defined(MATEJA_TINY_PCM_WAV)
+      previewFailed_ = true;
+#else
+      if (audio_.getFilePos() == 0) previewFailed_ = true;
+#endif
+      stopPreview();
+    }
+    return;
+  }
   if (!playing_) {
     return;
   }
@@ -531,6 +677,7 @@ void AlarmAudio::update() {
 }
 
 void AlarmAudio::stop() {
+  stopPreview();
   melodyPlayer_.stop();
   melodyActive_ = false;
   if (external_) {
@@ -553,7 +700,7 @@ void AlarmAudio::stop() {
   logTinyMemory("after-stop");
 }
 
-bool AlarmAudio::isPlaying() const { return playing_; }
+bool AlarmAudio::isPlaying() const { return playing_ || preview_.active(); }
 uint32_t AlarmAudio::additionalWavMemoryEstimate() const {
 #if defined(MATEJA_TINY_PCM_WAV)
   return tinywav::kStartupEstimate; // DMA/file resources are per playback.
@@ -565,7 +712,7 @@ uint32_t AlarmAudio::additionalWavMemoryEstimate() const {
 #endif
 }
 
-bool AlarmAudio::usingExternalWav() const { return playing_ && external_; }
+bool AlarmAudio::usingExternalWav() const { return (playing_ && external_) || preview_.active(); }
 
 bool AlarmAudio::externalTakeoverPending() const {
   return playing_ && externalTakeoverPending_;

@@ -1,5 +1,6 @@
 #include <unity.h>
 #include "SoundLogic.h"
+#include "SoundPreview.h"
 void test_paths() {
   char out[96]; TEST_ASSERT_TRUE(soundlogic::path("morning_dew","1.1.6",out,sizeof(out)));
   TEST_ASSERT_EQUAL_STRING("/clock/audio/morning_dew-1.1.6.wav",out);
@@ -48,4 +49,45 @@ void test_choice_records() {
   TEST_ASSERT_FALSE(soundlogic::parseFilename("unknown-1.1.6.wav",roundtrip));
   TEST_ASSERT_FALSE(soundlogic::parseFilename("gentle_stream-01.1.6.wav",roundtrip));
 }
-int main(){UNITY_BEGIN();RUN_TEST(test_paths);RUN_TEST(test_manifest);RUN_TEST(test_wav);RUN_TEST(test_choice_records);return UNITY_END();}
+void test_preview_pending_quiescence_and_cancel() {
+  soundpreview::Request r;
+  r.queue(100);
+  TEST_ASSERT_TRUE(r.pending());
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Wait,r.poll(101,true,false));
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Begin,r.poll(102,true,true));
+  // Priority changes beat readiness, including a real alarm or lost time.
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Cancel,r.poll(103,false,true));
+  r.cancel();
+  TEST_ASSERT_FALSE(r.pending());
+  TEST_ASSERT_FALSE(r.failed());
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Wait,r.poll(104,true,true));
+}
+void test_preview_queue_timeout_and_retry() {
+  soundpreview::Request r;
+  const uint32_t t=UINT32_MAX-100;
+  r.queue(t);
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Wait,r.poll(t+1999,true,false));
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Timeout,r.poll(t+2000,true,true));
+  r.fail();
+  TEST_ASSERT_TRUE(r.failed());
+  TEST_ASSERT_FALSE(r.pending());
+  r.queue(t+2100);
+  TEST_ASSERT_FALSE(r.failed());
+  r.began();
+  TEST_ASSERT_FALSE(r.pending());
+}
+void test_preview_window_bound_and_preempt() {
+  soundpreview::Window w;
+  const uint32_t t=UINT32_MAX-100;
+  w.start(t);
+  TEST_ASSERT_TRUE(w.active());
+  TEST_ASSERT_FALSE(w.expired(t+7999));
+  TEST_ASSERT_TRUE(w.expired(t+8000));
+  w.stop();
+  TEST_ASSERT_FALSE(w.active());
+  TEST_ASSERT_FALSE(w.expired(t+8001));
+  w.start(t+9000);
+  w.stop(); // track change / real alarm preempts, not a second preview
+  TEST_ASSERT_FALSE(w.active());
+}
+int main(){UNITY_BEGIN();RUN_TEST(test_preview_pending_quiescence_and_cancel);RUN_TEST(test_preview_queue_timeout_and_retry);RUN_TEST(test_preview_window_bound_and_preempt);RUN_TEST(test_paths);RUN_TEST(test_manifest);RUN_TEST(test_wav);RUN_TEST(test_choice_records);return UNITY_END();}

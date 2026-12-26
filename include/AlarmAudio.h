@@ -12,6 +12,7 @@ using AlarmWavBackend = Audio;
 
 #include "MelodyPlayer.h"
 #include "SoundLogic.h"
+#include "SoundPreview.h"
 
 class AlarmAudio {
  public:
@@ -40,7 +41,16 @@ class AlarmAudio {
   // Returns the number of valid choices copied (default first). The bounded
   // scan reports incomplete/busy through truncated; callers can retry later.
   size_t listSounds(soundlogic::Choice* out,size_t capacity,bool& truncated) const;
+  size_t listSoundsPage(soundlogic::Choice* out, size_t capacity, size_t offset,
+                        size_t& total, bool& truncated) const;
+  bool soundInstalled(const soundlogic::Choice& choice) const;
   static const char* soundDisplayName(const char* id) { return soundlogic::name(id); }
+  // Preview never changes selectedSoundChoice(), AlarmService, or the
+  // alarm fallback/recognition state. Same production WAV backend.
+  bool startPreview(const soundlogic::Choice& choice, uint8_t volume);
+  void stopPreview();
+  bool previewActive() const { return preview_.active(); }
+  bool previewFailed() const { return previewFailed_; }
   void update();
   void stop();
   bool isPlaying() const;
@@ -76,6 +86,8 @@ class AlarmAudio {
   soundlogic::Choice selectedChoice_{};
   void loadSoundSelection();
   bool mediaAvailable_ = false;
+  soundpreview::Window preview_;
+  bool previewFailed_ = false;
   void prepareStart(uint8_t volume, uint32_t recognizedAtMs);
   bool startExternal();
 #if defined(MATEJA_TINY_PCM_WAV)

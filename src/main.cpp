@@ -123,6 +123,8 @@ SetupPortal setupPortal;
 LocalSettingsScreens localSettingsScreens(display, unicodeText);
 SoundSettingsScreen soundSettingsScreen(display,unicodeText);
 uint32_t soundSettingsDrawAt=0;
+soundpreview::Request soundPreviewRequest;
+soundlogic::Choice soundPreviewChoice{};
 bool localOtaError = false;
 uint32_t localOtaDrawAt = 0;
 RingingScreen ringingScreen(display, unicodeText);
@@ -340,6 +342,66 @@ void runFrequencySweep();
 void inspectAudioFiles();
 #endif
 int minutesUntilNextScheduledAlarm();
+
+// Preview is a separate, local UI action: never create an alarm origin,
+// alter the scheduler, or write selection/config. Pause NTFY cooperatively
+// before admission; actual scheduled/test alarm always outranks preview.
+bool soundPreviewAllowed() {
+  return screenMode == ScreenMode::LocalSound && !brightness.screenBlanked() &&
+      alarmService.state() == alarmclock::AlarmState::Armed &&
+      clockTime.snapshot().valid && minutesUntilNextScheduledAlarm() > 2 &&
+      sdIsMounted && pendingReset == PendingReset::None &&
+      !wavPendingBytes && !uploadPendingBytes && !setupPortal.active() &&
+      (!otaService || (!otaService->needsNetworkExclusivity() && !otaService->rebootPending())) &&
+      (!immichSync || (!immichSync->ownsNetwork() &&
+                       immichSync->processingQuiescent() &&
+                       !immichSync->needsProcessingMemoryExclusivity()));
+}
+
+bool soundPreviewActive() {
+  return soundPreviewRequest.pending() || alarmAudio.previewActive();
+}
+bool soundPreviewFailed() { return soundPreviewRequest.failed(); }
+void cancelSoundPreview() {
+  soundPreviewRequest.cancel();
+  alarmAudio.stopPreview();
+}
+bool requestSoundPreview(const soundlogic::Choice& choice) {
+  cancelSoundPreview();
+  if (!soundPreviewAllowed() || alarmAudio.isPlaying()) {
+    soundPreviewRequest.fail();
+    return false;
+  }
+  soundPreviewChoice = choice;
+  soundPreviewRequest.queue(millis());
+  ntfyClient.setPaused(true);
+  return true;
+}
+
+void updateSoundPreview() {
+  if (!soundPreviewActive()) return;
+  const bool allowed = soundPreviewAllowed();
+  if (!allowed) {
+    cancelSoundPreview();
+    return;
+  }
+  if (!soundPreviewRequest.pending()) return;
+  const bool ready = ntfyClient.quiescent() &&
+      networkLease().owner() == NetworkOwner::None;
+  const auto action = soundPreviewRequest.poll(millis(), allowed, ready);
+  if (action == soundpreview::PendingAction::Cancel) {
+    cancelSoundPreview();
+  } else if (action == soundpreview::PendingAction::Timeout) {
+    soundPreviewRequest.fail();
+  } else if (action == soundpreview::PendingAction::Begin) {
+    if (alarmAudio.startPreview(soundPreviewChoice, lastVolume <= 100 ? lastVolume : alarmService.config().volume))
+      soundPreviewRequest.began();
+    else
+      soundPreviewRequest.fail();
+  } else {
+    ntfyClient.setPaused(true);
+  }
+}
 
 void markPhotoChanged() { lastPhotoChangeAt = millis(); }
 
@@ -648,6 +710,7 @@ bool tinyWavCanOverlapTls(NetworkOwner owner) {
 
 void showRinging() {
   const uint32_t recognizedAtMs = millis();
+  cancelSoundPreview();
   setupPortal.preempt();
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   if (rtcTestSchedule && alarmService.origin() == alarmclock::AlarmOrigin::Scheduled) {
@@ -3532,6 +3595,7 @@ void loop() {
   }
   handleSerial();
   handleTouch();
+  updateSoundPreview();
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
   if (rtcTestPhotoEpoch != 0 && clockTime.snapshot().epochSeconds == rtcTestPhotoEpoch &&
       screenMode == ScreenMode::Home) {
@@ -3583,7 +3647,11 @@ void loop() {
     }
   }
   brightness.update();
+  if (soundPreviewActive() && !soundPreviewAllowed()) cancelSoundPreview();
+  const bool previewWasPlaying = alarmAudio.previewActive();
   alarmAudio.update();
+  if (previewWasPlaying && !alarmAudio.previewActive() && alarmAudio.previewFailed())
+    soundPreviewRequest.fail();
   const auto audioNetworkOwner = networkLease().owner();
   if (alarmAudio.externalTakeoverPending() &&
       ((ntfyClient.quiescent() && audioNetworkOwner == NetworkOwner::None) ||
@@ -3651,7 +3719,7 @@ void loop() {
   otaConditions.timeValid = clockTime.snapshot().valid;
   otaConditions.alarmActive =
       alarmService.state() != alarmclock::AlarmState::Armed;
-  otaConditions.alarmAudioPlaying = alarmAudio.isPlaying();
+  otaConditions.alarmAudioPlaying = alarmAudio.isPlaying() || soundPreviewRequest.pending();
   otaConditions.rebootSafe =
       !otaConditions.alarmActive && !otaConditions.alarmAudioPlaying &&
       minutesUntilNextScheduledAlarm() > kOtaAlarmSafetyMinutes;
@@ -3670,7 +3738,7 @@ void loop() {
   immichConditions.resetClear = true;
   immichConditions.alarmArmed =
       alarmService.state() == alarmclock::AlarmState::Armed;
-  immichConditions.alarmAudio = alarmAudio.isPlaying();
+  immichConditions.alarmAudio = alarmAudio.isPlaying() || soundPreviewRequest.pending();
   immichConditions.minutesUntilAlarm = minutesUntilNextScheduledAlarm();
   immichConditions.abortNow = !immichConditions.alarmArmed ||
                               immichConditions.alarmAudio;
@@ -3796,9 +3864,10 @@ void loop() {
                                    && !diagnosticNtfyAuthorized
   #endif
                                   ))) ||
-      alarmAudio.isPlaying();
+      alarmAudio.isPlaying() || soundPreviewRequest.pending();
   ntfyClient.setPaused(ntfyPaused);
   ntfyClient.update(clockTime.wifiConnected(),!alarmAudio.isPlaying() &&
+      !soundPreviewRequest.pending() &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
       !setupPortal.active() && !otaExclusive && !networkExclusive &&
       (immichSync==nullptr || (!immichSync->ownsNetwork() &&
@@ -3838,7 +3907,7 @@ void loop() {
       anniversaryProgressStage = immichSync->workerState();
     }
   }
-  if (brightnessPending && millis()-brightnessChangedAt>=3000) {
+  if (brightnessPending && !soundPreviewActive() && millis()-brightnessChangedAt>=3000) {
     brightnessPending=false;
     if (!storage::saveBrightness(brightness.value())) Serial.println("[STORE] display save failed");
   }
@@ -3851,7 +3920,8 @@ void loop() {
 #if defined(MATEJA_NTFY_ARCH_BENCHMARK) || defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
       false &&
 #endif
-      volumePersistPending && millis() - volumeChangedAtMs >= kVolumeStablePersistMs) {
+      volumePersistPending && !soundPreviewActive() &&
+      millis() - volumeChangedAtMs >= kVolumeStablePersistMs) {
     volumePersistPending = false;
     if (storage::healthy() && alarmService.setVolume(lastVolume))
       Serial.printf("[VOLUME] persisted=%u\n", static_cast<unsigned>(lastVolume));
