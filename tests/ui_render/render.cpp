@@ -23,6 +23,8 @@ struct Framebuffer : Adafruit_GFX {
     pixels[size_t(y)*320+x]=c;
   }
 };
+void renderPhoneWait(Adafruit_GFX&,U8G2_FOR_ADAFRUIT_GFX&);
+bool renderPhoneActive(Adafruit_GFX&,U8G2_FOR_ADAFRUIT_GFX&);
 static std::string folder;
 static std::ofstream metrics;
 static unsigned frames=0,checks=0,audioCalls=0;
@@ -70,6 +72,9 @@ int main(int argc,char** argv){
   setup.updateBattery(d,t,-1);setup.updateClockStatus(d,t,true,false);capture(d,"04_settings_unknown_battery_invalid_rtc");
   setup.updateClockStatus(d,t,false,false);capture(d,"05_settings_invalid_time");
   setup.menu(d,t,true,-1);capture(d,"06_settings_busy");
+  renderPhoneWait(d,t);capture(d,"06b_phone_setup_wait");
+  if(renderPhoneActive(d,t))capture(d,"06c_phone_setup_active_fixture");
+  else std::cout<<"SKIP phone AP QR fixture: qrencode unavailable\n";
   LocalSettingsScreens local(d,t);
   anniversary::RelationshipDate date{};date.year=2024;date.month=4;date.day=11;
   local.beginDate(date,true);local.drawDate();capture(d,"07_anniversary_date");
@@ -197,7 +202,7 @@ int main(int argc,char** argv){
   capture(d,"47_catalog_request_active");ota.soundRequest=false;
   ota.errorText="hash_mismatch";sound.draw("failed",false,false,false);
   capture(d,"48_catalog_detailed_failure");ota.errorText="";
-  ota.soundResultText="installed";sound.draw("idle",true,false,false);
+  ota.soundResultText="installed";sound.setCatalogInstalled(1,true);sound.draw("idle",true,false,false);
   capture(d,"49_catalog_install_success");
   ota.soundResultText="already-installed";sound.draw("idle",true,false,false);
   capture(d,"50_catalog_already_installed");ota.soundResultText="";
