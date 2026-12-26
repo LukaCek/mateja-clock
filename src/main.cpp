@@ -124,6 +124,7 @@ LocalSettingsScreens localSettingsScreens(display, unicodeText);
 SoundSettingsScreen soundSettingsScreen(display,unicodeText);
 uint32_t soundSettingsDrawAt=0;
 soundpreview::Request soundPreviewRequest;
+soundpreview::SelectionGrace soundSelectionGrace;
 soundlogic::Choice soundPreviewChoice{};
 bool localOtaError = false;
 uint32_t localOtaDrawAt = 0;
@@ -363,6 +364,7 @@ bool soundPreviewActive() {
 }
 bool soundPreviewFailed() { return soundPreviewRequest.failed() || alarmAudio.previewFailed(); }
 void cancelSoundPreview() {
+  if(soundPreviewActive())soundSelectionGrace.note(millis());
   soundPreviewRequest.cancel();
   alarmAudio.stopPreview();
   alarmAudio.clearPreviewFailure();
@@ -374,6 +376,7 @@ bool requestSoundPreview(const soundlogic::Choice& choice) {
     return false;
   }
   soundPreviewChoice = choice;
+  soundSelectionGrace.note(millis());
   soundPreviewRequest.queue(millis());
   ntfyClient.setPaused(true);
   return true;
@@ -395,8 +398,10 @@ void updateSoundPreview() {
   } else if (action == soundpreview::PendingAction::Timeout) {
     soundPreviewRequest.fail();
   } else if (action == soundpreview::PendingAction::Begin) {
-    if (alarmAudio.startPreview(soundPreviewChoice, lastVolume <= 100 ? lastVolume : alarmService.config().volume))
+    if (alarmAudio.startPreview(soundPreviewChoice, lastVolume <= 100 ? lastVolume : alarmService.config().volume)) {
+      soundSelectionGrace.note(millis());
       soundPreviewRequest.began();
+    }
     else
       soundPreviewRequest.fail();
   } else {
@@ -1077,6 +1082,11 @@ int localSoundLastFreshness=-1;
 bool localSoundLastPreview=false,localSoundLastPreviewFailure=false,localSoundLastEligible=false;
 const char* localSoundLastHint="";
 void drawLocalSound() {
+  // A full 320x240 TFT repaint costs >130 ms on the actual device. Preview
+  // audio has only ~46 ms DMA coverage. Draw queued state before it starts,
+  // then defer status/eligibility repaint until playback has stopped.
+  // Touch navigation cancels playback before drawing any different screen.
+  if(alarmAudio.previewActive())return;
   const char* status=otaService?otaService->status():"";
   snprintf(localSoundLastState,sizeof(localSoundLastState),"%s",status);
   localSoundLastCatalogCount=otaService?otaService->catalogCount():0;
@@ -1145,6 +1155,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),false);
     } else if(y>=115 && y<170 && x>=212 && x<304) {
       cancelSoundPreview();soundSettingsScreen.reset(alarmAudio.selectedSoundChoice(),otaService);screenMode=ScreenMode::LocalSound;
+      soundSelectionGrace.note(millis());ntfyClient.setPaused(true);
       refreshLocalSoundInstalled();drawLocalSound();
     }
     return;
@@ -1187,7 +1198,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       cancelSoundPreview();
       soundSettingsScreen.setError(!(localSoundNetworkEligible()&&otaService->requestSound(soundSettingsScreen.downloadId())));
     } else if(action==SoundAction::RefreshInstalled) {
-      cancelSoundPreview();refreshLocalSoundInstalled();
+      cancelSoundPreview();soundSelectionGrace.note(millis());ntfyClient.setPaused(true);refreshLocalSoundInstalled();
     }
     drawLocalSound();return;
   }
@@ -3688,8 +3699,10 @@ void loop() {
   if (soundPreviewActive() && !soundPreviewAllowed()) cancelSoundPreview();
   const bool previewWasPlaying = alarmAudio.previewActive();
   alarmAudio.update();
-  if (previewWasPlaying && !alarmAudio.previewActive() && alarmAudio.previewFailed())
-    soundPreviewRequest.fail();
+  if (previewWasPlaying && !alarmAudio.previewActive()) {
+    soundSelectionGrace.note(millis());
+    if(alarmAudio.previewFailed())soundPreviewRequest.fail();
+  }
   const auto audioNetworkOwner = networkLease().owner();
   if (alarmAudio.externalTakeoverPending() &&
       ((ntfyClient.quiescent() && audioNetworkOwner == NetworkOwner::None) ||
@@ -3888,6 +3901,8 @@ void loop() {
   // A single, stable evaluation per loop. NTFY stays down while OTA/Immich own
   // the network OR the alarm is sounding (TLS otherwise holds heap the decoder
   // needs to open the WAV).
+  const bool melodyGrace=soundSelectionGrace.active(millis(),
+      screenMode==ScreenMode::LocalSound&&!brightness.screenBlanked()&&!soundSettingsScreen.catalogVisible());
   const bool ntfyPaused =
   #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
       !diagnosticNtfyAuthorized ||
@@ -3902,10 +3917,10 @@ void loop() {
                                    && !diagnosticNtfyAuthorized
   #endif
                                   ))) ||
-      alarmAudio.isPlaying() || soundPreviewRequest.pending();
+      alarmAudio.isPlaying() || soundPreviewRequest.pending() || melodyGrace;
   ntfyClient.setPaused(ntfyPaused);
   ntfyClient.update(clockTime.wifiConnected(),!alarmAudio.isPlaying() &&
-      !soundPreviewRequest.pending() &&
+      !soundPreviewRequest.pending() && !melodyGrace &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
       !setupPortal.active() && !otaExclusive && !networkExclusive &&
       (immichSync==nullptr || (!immichSync->ownsNetwork() &&
@@ -3972,7 +3987,7 @@ void loop() {
   }
 
   const uint32_t now = millis();
-  if(screenMode==ScreenMode::LocalSound && !brightness.screenBlanked() && now-soundSettingsDrawAt>=200) {
+  if(screenMode==ScreenMode::LocalSound && !brightness.screenBlanked() && !alarmAudio.previewActive() && now-soundSettingsDrawAt>=200) {
     const char* status=otaService?otaService->status():"";
     const size_t count=otaService?otaService->catalogCount():0;
     const int freshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;

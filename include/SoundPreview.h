@@ -2,7 +2,21 @@
 #include <cstdint>
 
 namespace soundpreview {
-constexpr uint32_t kQueueTimeoutMs = 2000;
+// A TLS worker may already be unwinding; don't turn an otherwise valid
+// preview into an intermittent failure after only two seconds.
+constexpr uint32_t kQueueTimeoutMs = 10000;
+constexpr uint32_t kSelectionGraceMs = 12000;
+// Briefly keep the notification socket released across successive selections.
+// No indefinite pause if the user leaves this screen open.
+class SelectionGrace {
+ public:
+  void note(uint32_t now){active_=true;at_=now;}
+  bool active(uint32_t now,bool installedScreen)const{
+    return installedScreen&&active_&&now-at_<kSelectionGraceMs;
+  }
+ private:
+  bool active_=false;uint32_t at_=0;
+};
 constexpr uint32_t kPlaybackLimitMs = 8000;
 
 enum class PendingAction { Wait, Begin, Cancel, Timeout };

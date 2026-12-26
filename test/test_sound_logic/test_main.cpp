@@ -66,15 +66,21 @@ void test_preview_queue_timeout_and_retry() {
   soundpreview::Request r;
   const uint32_t t=UINT32_MAX-100;
   r.queue(t);
-  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Wait,r.poll(t+1999,true,false));
-  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Timeout,r.poll(t+2000,true,true));
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Wait,r.poll(t+soundpreview::kQueueTimeoutMs-1,true,false));
+  TEST_ASSERT_EQUAL(soundpreview::PendingAction::Timeout,r.poll(t+soundpreview::kQueueTimeoutMs,true,true));
   r.fail();
   TEST_ASSERT_TRUE(r.failed());
   TEST_ASSERT_FALSE(r.pending());
-  r.queue(t+2100);
+  r.queue(t+soundpreview::kQueueTimeoutMs+100);
   TEST_ASSERT_FALSE(r.failed());
   r.began();
   TEST_ASSERT_FALSE(r.pending());
+  soundpreview::SelectionGrace grace;
+  TEST_ASSERT_FALSE(grace.active(t,true));
+  grace.note(t);
+  TEST_ASSERT_TRUE(grace.active(t+soundpreview::kSelectionGraceMs-1,true));
+  TEST_ASSERT_FALSE(grace.active(t+soundpreview::kSelectionGraceMs,true));
+  TEST_ASSERT_FALSE(grace.active(t+1,false));
 }
 void test_preview_window_bound_and_preempt() {
   soundpreview::Window w;
