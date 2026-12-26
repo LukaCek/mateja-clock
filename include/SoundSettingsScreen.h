@@ -15,6 +15,7 @@ class SoundSettingsScreen {
   void resetPage(){changePage(0);}
   void setChoices(size_t n,size_t total,bool truncated);
   void setError(bool error){error_=error;}
+  void setNetworkHint(const char* hint){networkHint_=hint?hint:"";}
   const soundlogic::Choice& choice() const {return draft_;}
   const char* downloadId()const{return downloadId_;}
   void setCatalogInstalled(size_t row,bool installed){if(row<capacity())catalogInstalled_[row]=installed;}
@@ -28,6 +29,7 @@ class SoundSettingsScreen {
   const OtaService* ota_=nullptr;
   soundlogic::Choice entries_[3]{},initial_{},draft_{};
   char downloadId_[32]{};
+  const char* networkHint_="";
   size_t page_=0,count_=0,total_=0;
   bool catalog_=false,truncated_=false,error_=false,catalogInstalled_[3]{};
 };

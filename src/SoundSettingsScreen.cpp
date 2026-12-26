@@ -22,7 +22,7 @@ void fitted(U8G2_FOR_ADAFRUIT_GFX& t,int x,int y,const char* text,int width){
 }
 void SoundSettingsScreen::reset(const soundlogic::Choice& selected,const OtaService* ota){
   ota_=ota;initial_=draft_=selected;catalog_=false;page_=count_=total_=0;
-  truncated_=error_=false;downloadId_[0]=0;
+  truncated_=error_=false;downloadId_[0]=0;networkHint_="";
   for(auto& installed:catalogInstalled_)installed=false;
 }
 void SoundSettingsScreen::changePage(size_t page){
@@ -60,19 +60,31 @@ void SoundSettingsScreen::draw(const char* networkStatus,bool eligible,bool prev
   }
   if(total==0)txt(t_,160,97,catalog_?u8"Katalog še ni na voljo":u8"Ni nameščenih melodij",clockui::muted);
   const char* feedback="";
-  if(error_)feedback=u8"Zahteva zavrnjena";
+  if(error_)feedback=*networkHint_?networkHint_:u8"Zahteva zavrnjena";
   else if(!catalog_&&previewFailed)feedback=u8"Predogled ni uspel";
   else if(catalog_){
-    if(networkStatus&&(!strcmp(networkStatus,"checking")||!strcmp(networkStatus,"waiting_wifi")))feedback=u8"Osvežujem katalog …";
+    if(networkStatus&&(!strcmp(networkStatus,"checking")||!strcmp(networkStatus,"waiting_wifi")))feedback=ota_&&ota_->soundRequestActive()?u8"Preverjam melodijo …":u8"Osvežujem katalog …";
     else if(networkStatus&&!strcmp(networkStatus,"downloading"))feedback=u8"Prenos poteka …";
+    else if(networkStatus&&(!strcmp(networkStatus,"failed")||!strcmp(networkStatus,"cancelled"))){
+      const char* why=ota_?ota_->error():"";
+      if(strstr(why,"alarm"))feedback=u8"Budilka ima prednost";
+      else if(strstr(why,"Wi-Fi"))feedback=u8"Wi-Fi ali čas ni na voljo";
+      else if(strstr(why,"SD"))feedback=u8"SD je zasedena ali polna";
+      else if(strstr(why,"installed sound invalid"))feedback=u8"Datoteka ni veljavna";
+      else if(strstr(why,"hash")||strstr(why,"validation")||strstr(why,"manifest"))feedback=u8"Preverjanje ni uspelo";
+      else if(strstr(why,"HTTPS")||strstr(why,"network")||strstr(why,"connection")||strstr(why,"timeout"))feedback=u8"Napaka povezave · osveži";
+      else feedback=u8"Prenos ni uspel · osveži";
+    }
+    else if(ota_&&!strcmp(ota_->soundResult(),"installed"))feedback=u8"Melodija je nameščena";
+    else if(ota_&&!strcmp(ota_->soundResult(),"already-installed"))feedback=u8"Melodija je že nameščena";
+    else if(*networkHint_)feedback=networkHint_;
     else if(freshness==soundlogic::CatalogFreshness::Cached)feedback=u8"Predpomnjeno · osveži";
-    else if(networkStatus&&!strcmp(networkStatus,"failed"))feedback=u8"Prenos ni uspel · osveži";
     else if(freshness==soundlogic::CatalogFreshness::Live)feedback=u8"Aktualno z GitHuba";
   } else if(truncated_)feedback=u8"Seznam omejen · osveži";
   else if(!same(initial_,draft_))feedback=u8"Izbira še ni shranjena";
   else if(previewActive)feedback=u8"Predogled (do 8 s)";
   else feedback=u8"Dotik predvaja vzorec";
-  txt(t_,160,184,feedback,error_||previewFailed?clockui::rose:clockui::muted);
+  txt(t_,160,184,feedback,error_||previewFailed||(catalog_&&networkStatus&&(!strcmp(networkStatus,"failed")||!strcmp(networkStatus,"cancelled")))?clockui::rose:clockui::muted);
   clockui::button(d_,8,195,36,37);clockui::button(d_,48,195,36,37);
   txt(t_,26,220,"<");txt(t_,66,220,">");
   clockui::button(d_,89,195,111,37);

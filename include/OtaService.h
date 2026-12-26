@@ -41,6 +41,8 @@ class OtaService {
   const char* available() const { return availableVersion_; }
   const char* soundAvailable() const { return soundVersion_; }
   const char* error() const { return lastError_; }
+  const char* soundResult() const { return soundResult_; }
+  bool soundRequestActive() const { return soundMode_; }
   bool requestUpdate();
   bool requestSound(const char* id);
   bool requestCatalog();
@@ -100,6 +102,7 @@ class OtaService {
   void processCatalog();
   void staleCatalog();
   char soundVersion_[otalogic::kMaxVersionBytes]{};
+  const char* soundResult_="";
   char soundId_[32]{}, soundManifestUrl_[256]{}, soundUrl_[256]{}, soundPath_[96]{};
   void processSoundManifest();
   bool beginSound();

@@ -169,7 +169,7 @@ void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
 bool OtaService::requestCheck() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
-  soundMode_ = catalogMode_ = false;
+  soundMode_ = catalogMode_ = false; soundResult_="";
   installRequested_ = false;
   requestPending_ = true;
   return true;
@@ -197,7 +197,7 @@ bool OtaService::setRepository(const char* value) {
 bool OtaService::requestUpdate() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
-  soundMode_ = catalogMode_ = false;
+  soundMode_ = catalogMode_ = false; soundResult_="";
   installRequested_ = true;
   requestPending_ = true;
   return true;
@@ -205,7 +205,8 @@ bool OtaService::requestUpdate() {
 
 bool OtaService::requestSound(const char* id) {
   auto entry=catalog_?catalog_->find(id):nullptr;
-  if (!canQueuePortalRequest() || !entry) return false;
+  if (!canQueuePortalRequest() || !entry || catalogFreshness_!=soundlogic::CatalogFreshness::Live) return false;
+  soundResult_=""; received_=0;
   pinnedSound_=*entry; catalogMode_=false;
   snprintf(soundId_, sizeof(soundId_), "%s", id);
   snprintf(soundManifestUrl_, sizeof(soundManifestUrl_),
@@ -222,7 +223,7 @@ bool OtaService::requestCatalog() {
   if(!canQueuePortalRequest()) return false;
   snprintf(catalogUrl_,sizeof(catalogUrl_),
       "https://github.com/%s/releases/download/alarm-sounds/sound-index.json",repository_);
-  catalogMode_=true; soundMode_=false; installRequested_=false;
+  catalogMode_=true; soundMode_=false; soundResult_=""; installRequested_=false;
   staleCatalog(); lastError_[0]=0; received_=0; requestPending_=true;
   return true;
 }
@@ -519,7 +520,19 @@ void OtaService::processSoundManifest() {
   SdArbiter::Guard guard;
   if (!guard.acquired()) { fail("SD busy"); return; }
   // Existing versions are immutable. Never overwrite an installed sound.
-  if (SD.exists(soundPath_)) { fail("sound version already installed"); return; }
+  if (SD.exists(soundPath_)) {
+    // Repeated taps or a stale marker are harmless. Never rewrite an existing
+    // immutable version; distinguish a valid existing file from corruption.
+    auto file=SD.open(soundPath_,FILE_READ);uint8_t header[44]{};
+    const bool valid=file && !file.isDirectory() && file.size()==manifest_.size &&
+      file.read(header,sizeof(header))==sizeof(header) && soundlogic::canonicalWav(header,manifest_.size);
+    file.close();
+    if(!valid){fail("installed sound invalid");return;}
+    snprintf(soundVersion_,sizeof(soundVersion_),"%s",manifest_.version);
+    soundResult_="already-installed";state_=otalogic::OtaState::kIdle;
+    Serial.printf("[SOUND] already-installed=%s bytes=%u\n",soundPath_,unsigned(manifest_.size));
+    return;
+  }
   if(SD.totalBytes()<SD.usedBytes()+manifest_.size+65536U){fail("insufficient SD space");return;}
   snprintf(soundVersion_, sizeof(soundVersion_), "%s", manifest_.version);
   startConnection(true);
@@ -569,6 +582,7 @@ void OtaService::finishSound() {
       "sound validation/commit failed"); return;
   }
   state_=otalogic::OtaState::kIdle;
+  soundResult_="installed";
   Serial.printf("[SOUND] installed=%s bytes=%u\n",soundPath_,unsigned(received_));
 }
 

@@ -1040,10 +1040,17 @@ bool localSoundSafe() {
   return alarmService.state()==alarmclock::AlarmState::Armed &&
          minutesUntilNextScheduledAlarm()>2;
 }
-bool localSoundNetworkEligible() {
-  return localSoundSafe() && !alarmAudio.isPlaying() && clockTime.snapshot().valid &&
-         otaService && otaService->canQueuePortalRequest();
+const char* localSoundNetworkHint() {
+  if(alarmService.state()!=alarmclock::AlarmState::Armed || minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes)
+    return u8"Budilka ima prednost";
+  if(!clockTime.snapshot().valid || WiFi.status()!=WL_CONNECTED || setupPortal.active() || !setupPortal.stationRestored())
+    return u8"Wi-Fi ali čas ni na voljo";
+  if(alarmAudio.isPlaying())return u8"Počakaj na predogled";
+  if(!otaService||!otaService->canQueuePortalRequest())return u8"Počakaj na prenos";
+  return "";
 }
+bool localSoundNetworkEligible() {return !*localSoundNetworkHint();}
+
 void refreshLocalSoundInstalled() {
   if(!localSoundSafe() || alarmAudio.isPlaying()) {soundSettingsScreen.setError(true);return;}
   bool truncated=false; size_t total=0;
@@ -1067,14 +1074,17 @@ void refreshLocalSoundCatalogMarkers() {
 char localSoundLastState[32]{};
 size_t localSoundLastCatalogCount=0;
 int localSoundLastFreshness=-1;
-bool localSoundLastPreview=false,localSoundLastPreviewFailure=false;
+bool localSoundLastPreview=false,localSoundLastPreviewFailure=false,localSoundLastEligible=false;
+const char* localSoundLastHint="";
 void drawLocalSound() {
   const char* status=otaService?otaService->status():"";
   snprintf(localSoundLastState,sizeof(localSoundLastState),"%s",status);
   localSoundLastCatalogCount=otaService?otaService->catalogCount():0;
   localSoundLastFreshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;
   localSoundLastPreview=soundPreviewActive();localSoundLastPreviewFailure=soundPreviewFailed();
-  soundSettingsScreen.draw(status,localSoundNetworkEligible(),localSoundLastPreview,localSoundLastPreviewFailure);
+  localSoundLastHint=localSoundNetworkHint();localSoundLastEligible=!*localSoundLastHint;
+  soundSettingsScreen.setNetworkHint(localSoundLastHint);
+  soundSettingsScreen.draw(status,localSoundLastEligible,localSoundLastPreview,localSoundLastPreviewFailure);
   soundSettingsDrawAt=millis();
 }
 
@@ -1874,6 +1884,31 @@ void executeAlarmCommand(const char* command) {
 }
 
 void executeCommand(const char* command) {
+#ifdef MATEJA_UI_ACCEPTANCE
+  // Wired lab only: inject the exact normal touch dispatcher and report
+  // nonprivate state. Never compiled into the production firmware.
+  if(!strncmp(command,"uiaccept ",9)){
+    const char* op=command+9;
+    if(!strcmp(op,"status")){
+      Serial.printf("[UI_ACCEPT] mode=%u blank=%u preview=%u pending=%u failed=%u selected=%s\n",
+        unsigned(screenMode),unsigned(brightness.screenBlanked()),unsigned(alarmAudio.previewActive()),
+        unsigned(soundPreviewRequest.pending()),unsigned(soundPreviewFailed()),
+        alarmAudio.selectedSound()[0]?alarmAudio.selectedSound():"default");
+    }else if(!strcmp(op,"cancel-preview")){
+      cancelSoundPreview();Serial.println("[UI_ACCEPT] preview cancelled");
+    }else {
+      unsigned x,y;char tail;
+      if(sscanf(op,"tap %u %u %c",&x,&y,&tail)==2 && x<320 && y<240 &&
+         alarmService.state()==alarmclock::AlarmState::Armed &&
+         minutesUntilNextScheduledAlarm()>kOtaAlarmSafetyMinutes && !setupPortal.active()){
+        handleTap(x,y,30);
+        Serial.printf("[UI_ACCEPT] tap=%u,%u mode=%u blank=%u\n",x,y,unsigned(screenMode),unsigned(brightness.screenBlanked()));
+      }else Serial.println("[UI_ACCEPT] rejected");
+    }
+    return;
+  }
+#endif
+
 #ifdef MATEJA_QUIET_HOME_TEST
   if(!strncmp(command,"quiettest ",10)){
     if(alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
@@ -3942,7 +3977,7 @@ void loop() {
     const size_t count=otaService?otaService->catalogCount():0;
     const int freshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;
     const bool networkChanged=strcmp(status,localSoundLastState)||count!=localSoundLastCatalogCount||freshness!=localSoundLastFreshness;
-    if(networkChanged || soundPreviewActive()!=localSoundLastPreview || soundPreviewFailed()!=localSoundLastPreviewFailure) {
+    if(networkChanged || strcmp(localSoundNetworkHint(),localSoundLastHint) || soundPreviewActive()!=localSoundLastPreview || soundPreviewFailed()!=localSoundLastPreviewFailure) {
       if(networkChanged&&(!otaService||!otaService->needsNetworkExclusivity())&&!alarmAudio.isPlaying()) {
         if(soundSettingsScreen.catalogVisible())refreshLocalSoundCatalogMarkers();
         else refreshLocalSoundInstalled();
