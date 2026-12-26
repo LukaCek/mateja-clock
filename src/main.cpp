@@ -970,6 +970,50 @@ bool requestSetup(bool restart = false) {
   return true;
 }
 
+// Local melody navigation has a draft only; storage is written exclusively
+// by the explicit Save action. Preview uses the separate audio lifecycle.
+bool localSoundSafe() {
+  return alarmService.state()==alarmclock::AlarmState::Armed &&
+         minutesUntilNextScheduledAlarm()>2;
+}
+bool localSoundNetworkEligible() {
+  return localSoundSafe() && !alarmAudio.isPlaying() && clockTime.snapshot().valid &&
+         otaService && otaService->canQueuePortalRequest();
+}
+void refreshLocalSoundInstalled() {
+  if(!localSoundSafe() || alarmAudio.isPlaying()) {soundSettingsScreen.setError(true);return;}
+  bool truncated=false; size_t total=0;
+  auto n=alarmAudio.listSoundsPage(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),
+                                   soundSettingsScreen.pageOffset(),total,truncated);
+  if(total && soundSettingsScreen.pageOffset()>=total) {
+    soundSettingsScreen.resetPage();
+    n=alarmAudio.listSoundsPage(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),0,total,truncated);
+  }
+  soundSettingsScreen.setChoices(n,total,truncated);
+}
+void refreshLocalSoundCatalogMarkers() {
+  if(!localSoundSafe()||alarmAudio.isPlaying()||!otaService||otaService->needsNetworkExclusivity())return;
+  for(size_t row=0;row<SoundSettingsScreen::capacity();++row) {
+    const auto* entry=otaService->catalogEntry(soundSettingsScreen.pageOffset()+row);
+    soundlogic::Choice choice{};
+    if(entry){snprintf(choice.id,sizeof(choice.id),"%s",entry->id);snprintf(choice.version,sizeof(choice.version),"%s",entry->version);}
+    soundSettingsScreen.setCatalogInstalled(row,entry&&alarmAudio.soundInstalled(choice));
+  }
+}
+char localSoundLastState[32]{};
+size_t localSoundLastCatalogCount=0;
+int localSoundLastFreshness=-1;
+bool localSoundLastPreview=false,localSoundLastPreviewFailure=false;
+void drawLocalSound() {
+  const char* status=otaService?otaService->status():"";
+  snprintf(localSoundLastState,sizeof(localSoundLastState),"%s",status);
+  localSoundLastCatalogCount=otaService?otaService->catalogCount():0;
+  localSoundLastFreshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;
+  localSoundLastPreview=soundPreviewActive();localSoundLastPreviewFailure=soundPreviewFailed();
+  soundSettingsScreen.draw(status,localSoundNetworkEligible(),localSoundLastPreview,localSoundLastPreviewFailure);
+  soundSettingsDrawAt=millis();
+}
+
 void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
@@ -1026,9 +1070,8 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       screenMode=ScreenMode::LocalOta;localOtaError=false;localOtaDrawAt=0;
       localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),false);
     } else if(y>=115 && y<170 && x>=212 && x<304) {
-      soundSettingsScreen.reset();screenMode=ScreenMode::LocalSound;
-      if(alarmService.state()==alarmclock::AlarmState::Armed && minutesUntilNextScheduledAlarm()>2 && clockTime.snapshot().valid) {bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
-      soundSettingsScreen.draw(otaService?otaService->status():"",otaService&&otaService->canQueuePortalRequest());soundSettingsDrawAt=millis();
+      cancelSoundPreview();soundSettingsScreen.reset(alarmAudio.selectedSoundChoice(),otaService);screenMode=ScreenMode::LocalSound;
+      refreshLocalSoundInstalled();drawLocalSound();
     }
     return;
   }
@@ -1044,19 +1087,35 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);localOtaDrawAt=millis();return;
   }
   if(screenMode==ScreenMode::LocalSound) {
-    const bool safe=alarmService.state()==alarmclock::AlarmState::Armed && !alarmAudio.isPlaying() && clockTime.snapshot().valid && minutesUntilNextScheduledAlarm()>2;
-    const bool eligible=safe&&otaService&&otaService->canQueuePortalRequest();
-    auto action=soundSettingsScreen.tap(x,y,eligible);
-    if(action==SoundSettingsScreen::Action::Back) {screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
-    if(action==SoundSettingsScreen::Action::Download) soundSettingsScreen.setError(!(eligible&&otaService->requestSound(soundSettingsScreen.downloadId())));
-    if(action==SoundSettingsScreen::Action::Select) {
-      const auto choice=soundSettingsScreen.choice();auto current=alarmAudio.selectedSoundChoice();bool success=!strcmp(choice.id,current.id)&&!strcmp(choice.version,current.version);
-      if(!success&&safe)success=alarmAudio.selectSound(choice.id,choice.version[0]?choice.version:nullptr);
-      soundSettingsScreen.setError(!success);
-      if(success){bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
+    using SoundAction=SoundSettingsScreen::Action;
+    auto action=soundSettingsScreen.tap(x,y,localSoundNetworkEligible());
+    if(action==SoundAction::Back) {
+      cancelSoundPreview();screenMode=ScreenMode::Settings;
+      setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;
     }
-    if(action==SoundSettingsScreen::Action::Refresh && safe){bool truncated=false;auto n=alarmAudio.listSounds(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),truncated);soundSettingsScreen.setChoices(n,truncated,alarmAudio.selectedSoundChoice());}
-    soundSettingsScreen.draw(otaService?otaService->status():"",eligible);soundSettingsDrawAt=millis();return;
+    if(action==SoundAction::Preview) {
+      cancelSoundPreview();
+      soundSettingsScreen.setError(!requestSoundPreview(soundSettingsScreen.choice()));
+    } else if(action==SoundAction::Save) {
+      cancelSoundPreview();
+      const auto choice=soundSettingsScreen.choice();auto current=alarmAudio.selectedSoundChoice();
+      bool success=!strcmp(choice.id,current.id)&&!strcmp(choice.version,current.version);
+      if(!success&&localSoundSafe()&&!alarmAudio.isPlaying()&&(!otaService||!otaService->needsNetworkExclusivity()))
+        success=alarmAudio.selectSound(choice.id,choice.version[0]?choice.version:nullptr);
+      if(success){screenMode=ScreenMode::Settings;setupPortal.menu(display,unicodeText,false,home::batteryPercentFromMv(rtcLink.batteryMv()));return;}
+      soundSettingsScreen.setError(true);
+    } else if(action==SoundAction::FetchCatalog) {
+      cancelSoundPreview();refreshLocalSoundCatalogMarkers();
+      if(localSoundNetworkEligible())soundSettingsScreen.setError(!otaService->requestCatalog());
+    } else if(action==SoundAction::CatalogPage) {
+      cancelSoundPreview();refreshLocalSoundCatalogMarkers();
+    } else if(action==SoundAction::Download) {
+      cancelSoundPreview();
+      soundSettingsScreen.setError(!(localSoundNetworkEligible()&&otaService->requestSound(soundSettingsScreen.downloadId())));
+    } else if(action==SoundAction::RefreshInstalled) {
+      cancelSoundPreview();refreshLocalSoundInstalled();
+    }
+    drawLocalSound();return;
   }
   if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
@@ -3805,8 +3864,18 @@ void loop() {
   }
 
   const uint32_t now = millis();
-  if(screenMode==ScreenMode::LocalSound && soundSettingsScreen.catalogVisible() && !brightness.screenBlanked() && now-soundSettingsDrawAt>=2000) {
-    soundSettingsDrawAt=now;soundSettingsScreen.draw(otaService?otaService->status():"",otaService&&otaService->canQueuePortalRequest());
+  if(screenMode==ScreenMode::LocalSound && !brightness.screenBlanked() && now-soundSettingsDrawAt>=200) {
+    const char* status=otaService?otaService->status():"";
+    const size_t count=otaService?otaService->catalogCount():0;
+    const int freshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;
+    const bool networkChanged=strcmp(status,localSoundLastState)||count!=localSoundLastCatalogCount||freshness!=localSoundLastFreshness;
+    if(networkChanged || soundPreviewActive()!=localSoundLastPreview || soundPreviewFailed()!=localSoundLastPreviewFailure) {
+      if(networkChanged&&(!otaService||!otaService->needsNetworkExclusivity())&&!alarmAudio.isPlaying()) {
+        if(soundSettingsScreen.catalogVisible())refreshLocalSoundCatalogMarkers();
+        else refreshLocalSoundInstalled();
+      }
+      drawLocalSound();
+    }
   }
   if(screenMode==ScreenMode::LocalOta && !brightness.screenBlanked() && now-localOtaDrawAt>=1500) {
     localOtaDrawAt=now;localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),localOtaError);
