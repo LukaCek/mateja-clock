@@ -3,6 +3,17 @@
 namespace soundlogic {
 constexpr const char* kPartPath="/clock/audio/.sound.part";
 enum class PublishResult { Ok, Length, Hash, Header, Exists, Rename };
+enum class ExistingResult { Absent, Installed, Invalid };
+// A published immutable version can be requested repeatedly without a rewrite.
+// Header and exact size are checked here; no claim of a new source hash.
+template<class Storage>
+ExistingResult existing(Storage& sd,const otalogic::Manifest& expected,const char* dest) {
+  if(!sd.exists(dest))return ExistingResult::Absent;
+  uint8_t header[44]{};uint32_t actual=0;
+  return sd.readHeader(dest,header,actual)&&actual==expected.size&&canonicalWav(header,actual)?
+      ExistingResult::Installed:ExistingResult::Invalid;
+}
+
 // Shared production publication policy. Digest is the SHA-256 from the
 // streaming network reader; the SD adapter supplies readback metadata and
 // the single final rename. Never overwrite an existing version.

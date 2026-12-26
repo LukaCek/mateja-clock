@@ -520,14 +520,18 @@ void OtaService::processSoundManifest() {
   SdArbiter::Guard guard;
   if (!guard.acquired()) { fail("SD busy"); return; }
   // Existing versions are immutable. Never overwrite an installed sound.
-  if (SD.exists(soundPath_)) {
-    // Repeated taps or a stale marker are harmless. Never rewrite an existing
-    // immutable version; distinguish a valid existing file from corruption.
-    auto file=SD.open(soundPath_,FILE_READ);uint8_t header[44]{};
-    const bool valid=file && !file.isDirectory() && file.size()==manifest_.size &&
-      file.read(header,sizeof(header))==sizeof(header) && soundlogic::canonicalWav(header,manifest_.size);
-    file.close();
-    if(!valid){fail("installed sound invalid");return;}
+  struct ExistingStorage {
+    bool exists(const char* path){return SD.exists(path);}
+    bool readHeader(const char* path,uint8_t* header,uint32_t& actual){
+      auto file=SD.open(path,FILE_READ);
+      const bool valid=file && !file.isDirectory() && file.size()<=soundlogic::kMaxBytes &&
+        file.read(header,44)==44;
+      actual=valid?file.size():0;file.close();return valid;
+    }
+  } sd;
+  const auto installed=soundlogic::existing(sd,manifest_,soundPath_);
+  if(installed!=soundlogic::ExistingResult::Absent){
+    if(installed==soundlogic::ExistingResult::Invalid){fail("installed sound invalid");return;}
     snprintf(soundVersion_,sizeof(soundVersion_),"%s",manifest_.version);
     soundResult_="already-installed";state_=otalogic::OtaState::kIdle;
     Serial.printf("[SOUND] already-installed=%s bytes=%u\n",soundPath_,unsigned(manifest_.size));

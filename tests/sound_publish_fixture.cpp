@@ -9,7 +9,7 @@ struct FakeSd {
   bool existing=false, allowRename=true;
   unsigned attempts=0;
   bool readHeader(const char* path,uint8_t* header,uint32_t& actual){
-    assert(!strcmp(path,soundlogic::kPartPath));
+    assert(!strcmp(path,soundlogic::kPartPath)||(!strcmp(path,"/clock/audio/morning_dew-1.1.6.wav")&&existing));
     actual=bytes.size();
     if(bytes.size()<44) return false;
     memcpy(header,bytes.data(),44);return true;
@@ -39,6 +39,17 @@ int main(int argc,char** argv){
   const char* dest="/clock/audio/morning_dew-1.1.6.wav";
   using soundlogic::PublishResult;
   auto apply=[&](uint32_t received){return soundlogic::publish(sd,m,received,digest,dest);};
+  using soundlogic::ExistingResult;
+  assert(soundlogic::existing(sd,m,dest)==ExistingResult::Absent);
+  sd.existing=true;
+  assert(soundlogic::existing(sd,m,dest)==ExistingResult::Installed && sd.attempts==0);
+  sd.bytes[0]='X';
+  assert(soundlogic::existing(sd,m,dest)==ExistingResult::Invalid && sd.attempts==0);
+  sd.bytes[0]='R';
+  sd.bytes.pop_back();
+  assert(soundlogic::existing(sd,m,dest)==ExistingResult::Invalid && sd.attempts==0);
+  file.clear();file.seekg(0);sd.bytes.assign(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
+  sd.existing=false;
   assert(apply(m.size-1)==PublishResult::Length && sd.attempts==0);
   digest[0]^=1;
   assert(apply(m.size)==PublishResult::Hash && sd.attempts==0);
