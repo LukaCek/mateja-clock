@@ -1819,6 +1819,10 @@ void executeAlarmCommand(const char* command) {
         Serial.println("[ALARM_STATUS] state=ringing audit=deferred");
         return;
       }
+      if(alarmAudio.previewActive()){
+        Serial.println("[ALARM_STATUS] state=preview audit=deferred");
+        return;
+      }
 #endif
       alarmService.printStatus();
       alarmAudio.printStatus();

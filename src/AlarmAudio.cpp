@@ -787,7 +787,7 @@ void AlarmAudio::printStatus() const {
       "proved=%s forced_fail=%s gpio=26\n",
       playing_ ? "yes" : "no", sourceStatus_, audioPath_,
       static_cast<unsigned>(volume_), static_cast<unsigned>(libraryVolume()),
-      kAlarmPath, fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
+      selectedSoundPath_[0]?selectedSoundPath_:kAlarmPath, fallbackReason_, externalTakeoverPending_ ? "yes" : "no",
       static_cast<unsigned long>(recognitionToAudibleMs()),
       static_cast<unsigned long>(recognitionToWavMs()),
       wavProven_ ? "yes" : "no", forcedWavFail_ ? "yes" : "no");
