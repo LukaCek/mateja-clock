@@ -89,12 +89,10 @@ jobs:
             --output manifest.json
           python -c 'import hashlib,json,pathlib; p=pathlib.Path("mateja-clock.bin"); m=json.loads(pathlib.Path("manifest.json").read_text()); assert m["product"] == "mateja-clock"; assert m["firmware"] == p.name; assert m["size"] == p.stat().st_size; assert m["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()'
 
-          python tools/generate_sound_assets.py --version "$VERSION"
-
       - name: Create GitHub release with assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME"
-          mateja-clock.bin manifest.json sound-*.json sound-*.wav
+          mateja-clock.bin manifest.json
           --verify-tag --generate-notes

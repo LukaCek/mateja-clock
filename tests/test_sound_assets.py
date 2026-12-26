@@ -37,3 +37,9 @@ def test_sound_and_firmware_release_urls_are_distinct():
     assert "availableVersion_[0]" not in sound
     assert "/releases/latest/download/manifest.json" in ota
     assert "/releases/latest/download/mateja-clock.bin" in ota
+
+def test_firmware_release_does_not_duplicate_sound_pack():
+    workflow=(ROOT/".github/workflows/firmware-release.yml").read_text()
+    assert "generate_sound_assets.py" not in workflow
+    assert "sound-*.wav" not in workflow
+    assert "mateja-clock.bin manifest.json" in workflow
