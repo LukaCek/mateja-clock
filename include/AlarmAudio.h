@@ -51,6 +51,7 @@ class AlarmAudio {
   void stopPreview();
   bool previewActive() const { return preview_.active(); }
   bool previewFailed() const { return previewFailed_; }
+  void clearPreviewFailure() { previewFailed_ = false; }
   void update();
   void stop();
   bool isPlaying() const;

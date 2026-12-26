@@ -361,10 +361,11 @@ bool soundPreviewAllowed() {
 bool soundPreviewActive() {
   return soundPreviewRequest.pending() || alarmAudio.previewActive();
 }
-bool soundPreviewFailed() { return soundPreviewRequest.failed(); }
+bool soundPreviewFailed() { return soundPreviewRequest.failed() || alarmAudio.previewFailed(); }
 void cancelSoundPreview() {
   soundPreviewRequest.cancel();
   alarmAudio.stopPreview();
+  alarmAudio.clearPreviewFailure();
 }
 bool requestSoundPreview(const soundlogic::Choice& choice) {
   cancelSoundPreview();
