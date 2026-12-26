@@ -16,7 +16,7 @@ def test_sound_draft_preview_and_catalog(tmp_path):
     methods=src[src.index("void SoundSettingsScreen::reset"):src.index("void SoundSettingsScreen::draw(")]
     methods+=src[src.index("SoundSettingsScreen::Action SoundSettingsScreen::tap"):]
     file=tmp_path/"draft.cpp"
-    file.write_text("#include <cassert>\n#include <cstring>\n#include <cstdio>\n"+header+r'''
+    file.write_text("#include <cassert>\n#include <cstring>\n#include <cstdio>\n#include \"SoundCatalog.h\"\n"+header+r'''
 class OtaService{
  public:
   soundlogic::CatalogEntry entries[4]{};
