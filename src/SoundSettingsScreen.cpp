@@ -53,7 +53,7 @@ void SoundSettingsScreen::draw(const char* networkStatus,bool eligible,bool prev
     fitted(t_,22,y+23,name,180);
     const char* tag="";
     if(catalog_)tag=catalogInstalled_[row]?u8"Nameščeno":eligible&&freshness==soundlogic::CatalogFreshness::Live?u8"Prenesi":u8"Počakaj";
-    else if(chosen)tag=previewActive?u8"Igra":saved?u8"Shranjeno":u8"Izbrano";
+    else if(chosen)tag=previewActive?u8"Predogled":saved?u8"Shranjeno":u8"Izbrano";
     else tag=installed.version[0]?installed.version:u8"Izberi";
     clockui::font(t_,u8g2_font_6x12_te,chosen||catalogInstalled_[row]?clockui::sage:clockui::muted);
     t_.drawUTF8(298-t_.getUTF8Width(tag),y+23,tag);
