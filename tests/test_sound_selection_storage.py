@@ -43,7 +43,9 @@ struct Card {
 } SD;
 struct SdArbiter {struct Guard{bool acquired(){return true;}};};
 struct AlarmAudio {
-    bool mediaAvailable_=false,playing_=false;
+    bool mediaAvailable_=false,playing_=false,preview_=false;
+    bool isPlaying() const {return playing_||preview_;}
+    void stopPreview(){preview_=false;}
     soundlogic::Choice selectedChoice_{};
     char selectedSoundPath_[96]{};
     void setMediaAvailable(bool);
@@ -63,6 +65,7 @@ int main(int argc,char** argv){
     assert(!strcmp(audio.selectedChoice_.id,"default")&&!audio.selectedSoundPath_[0]);
     assert(audio.selectSound("morning_dew","1.1.7"));
     assert(!strcmp(audio.selectedSoundPath_,first));
+    audio.preview_=true;assert(!audio.selectSound("forest_dawn","1.1.7"));assert(!strcmp(audio.selectedSoundPath_,first));audio.stopPreview();
     AlarmAudio reboot;reboot.setMediaAvailable(true);
     assert(!strcmp(reboot.selectedSoundPath_,first)); // real journal readback
     assert(reboot.selectSound("forest_dawn","1.1.7"));

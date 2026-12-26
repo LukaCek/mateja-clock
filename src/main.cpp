@@ -2673,6 +2673,8 @@ void executeCommand(const char* command) {
     } else if (alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
                minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes || setupPortal.active()) {
       Serial.println("[SOUND] alarm/setup safety window active");
+    } else if (!strcmp(action,"catalog")) {
+      Serial.printf("[SOUND] catalog=%s\n",otaService && setupPortal.stationRestored() && otaService->requestCatalog()?"accepted":"rejected");
     } else if (!strncmp(action,"sync ",5)) {
       Serial.printf("[SOUND] sync=%s\n",otaService && setupPortal.stationRestored() &&
                     otaService->requestSound(action+5)?"accepted":"rejected");
@@ -2684,7 +2686,7 @@ void executeCommand(const char* command) {
               (!otaService || !otaService->needsNetworkExclusivity()) &&
               alarmAudio.selectSound(id,ver);
       Serial.printf("[SOUND] select=%s\n",ok?"accepted":"rejected");
-    } else Serial.println("[SOUND] usage: !sound status|list|sync ID|select ID VERSION|select default");
+    } else Serial.println("[SOUND] usage: !sound status|list|catalog|sync ID|select ID VERSION|select default");
     return;
   }
   if (strncmp(command, "ota", 3) == 0 &&
