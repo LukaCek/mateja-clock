@@ -4,6 +4,7 @@
 #include <esp_timer.h>
 
 #include <cinttypes>
+#include <cstdio>
 #include <cstring>
 
 namespace {
@@ -289,12 +290,13 @@ std::int64_t AlarmService::handledOccurrence() const {
 }
 
 bool AlarmService::resetHandledDay() {
+  // A failed reset must not clear the live high-water mark: otherwise the
+  // current grace window can immediately revive an already stopped alarm
+  // even though the reset was reported as failed.
+  if (!save(engine_.config(), 0)) return false;
   engine_.restoreLastHandledOccurrenceKey(0);
-  const bool persisted = persistHandledOccurrenceKey();
-  if (persisted) {
-    Serial.println("[ALARM] handled occurrence reset");
-  }
-  return persisted;
+  Serial.println("[ALARM] handled occurrence reset");
+  return true;
 }
 
 bool AlarmService::save(const alarmclock::AlarmConfig& newConfig,
