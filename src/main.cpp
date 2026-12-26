@@ -1043,7 +1043,7 @@ bool localSoundSafe() {
 const char* localSoundNetworkHint() {
   if(alarmService.state()!=alarmclock::AlarmState::Armed || minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes)
     return u8"Budilka ima prednost";
-  if(!clockTime.snapshot().valid || WiFi.status()!=WL_CONNECTED || setupPortal.active() || !setupPortal.stationRestored())
+  if(!clockTime.snapshot().valid || !clockTime.wifiConnected() || WiFi.status()!=WL_CONNECTED || setupPortal.active() || !setupPortal.stationRestored())
     return u8"Wi-Fi ali čas ni na voljo";
   if(alarmAudio.isPlaying())return u8"Počakaj na predogled";
   if(!otaService||!otaService->canQueuePortalRequest())return u8"Počakaj na prenos";

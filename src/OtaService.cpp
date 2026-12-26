@@ -188,7 +188,7 @@ bool OtaService::setRepository(const char* value) {
   configured_ = loadRepository(false);
   catalog_.reset(); catalogCacheCurrentValid_=false; catalogFreshness_=soundlogic::CatalogFreshness::None;
   if(configured_) loadCatalogCache();
-  installRequested_ = false;
+  installRequested_ = false; soundResult_="";
   availableVersion_[0] = lastError_[0] = 0;
   state_ = otalogic::OtaState::kIdle;
   return configured_;

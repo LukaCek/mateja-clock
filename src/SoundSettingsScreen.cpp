@@ -60,8 +60,10 @@ void SoundSettingsScreen::draw(const char* networkStatus,bool eligible,bool prev
   }
   if(total==0)txt(t_,160,97,catalog_?u8"Katalog še ni na voljo":u8"Ni nameščenih melodij",clockui::muted);
   const char* feedback="";
-  if(error_)feedback=*networkHint_?networkHint_:u8"Zahteva zavrnjena";
-  else if(!catalog_&&previewFailed)feedback=u8"Predogled ni uspel";
+  if(!catalog_&&previewFailed)feedback=u8"Predogled ni uspel";
+  else if(error_)feedback=catalog_?(*networkHint_?networkHint_:
+    freshness!=soundlogic::CatalogFreshness::Live?u8"Najprej osveži katalog":u8"Zahteva zavrnjena"):
+    u8"Shranjevanje ni uspelo";
   else if(catalog_){
     if(networkStatus&&(!strcmp(networkStatus,"checking")||!strcmp(networkStatus,"waiting_wifi")))feedback=ota_&&ota_->soundRequestActive()?u8"Preverjam melodijo …":u8"Osvežujem katalog …";
     else if(networkStatus&&!strcmp(networkStatus,"downloading"))feedback=u8"Prenos poteka …";
