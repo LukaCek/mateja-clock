@@ -336,13 +336,14 @@ void AlarmSettingsScreen::handleRepeat(bool touchActive, int16_t x,
       repeatTarget_ == RepeatTarget::HourPlus) {
     std::snprintf(value, sizeof(value), "%02u",
                   static_cast<unsigned>(edit_.hour));
-    display_.fillRect(62, 90, 50, 40, kBackground);
+    // The 38-pixel font rises above y=90; clear its whole slot.
+    display_.fillRect(62, 73, 50, 57, kBackground);
     setFont(text_, u8g2_font_logisoso38_tf, kWarmWhite);
     centeredText(text_, value, 87, 117);
   } else {
     std::snprintf(value, sizeof(value), "%02u",
                   static_cast<unsigned>(edit_.minute));
-    display_.fillRect(208, 90, 50, 40, kBackground);
+    display_.fillRect(208, 73, 50, 57, kBackground);
     setFont(text_, u8g2_font_logisoso38_tf, kWarmWhite);
     centeredText(text_, value, 233, 117);
   }
