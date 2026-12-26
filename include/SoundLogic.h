@@ -20,7 +20,10 @@ inline const char* name(const char* id) {
   return nullptr;
 }
 inline bool validId(const char* id) {
-  return id && strcmp(id,"default") && name(id);
+  if(!id || !*id || !strcmp(id,"default") || strlen(id)>=32) return false;
+  for(const char* p=id;*p;++p)
+    if(!((*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='_')) return false;
+  return true;
 }
 struct Choice {
   char id[32]{};
@@ -30,19 +33,18 @@ inline bool parseFilename(const char* path, Choice& out) {
   if (!path) return false;
   const char* base=strrchr(path,'/');
   if(base) ++base; else base=path;
-  size_t count; auto items=definitions(count);
-  for(size_t i=0;i<count;++i) {
-    size_t n=strlen(items[i].id);
-    if(strncmp(base,items[i].id,n) || base[n]!='-') continue;
-    const char* ver=base+n+1; size_t len=strlen(ver);
-    if(len<=4 || len-4>=sizeof(out.version) || strcmp(ver+len-4,".wav")) continue;
-    Choice choice; memcpy(choice.version,ver,len-4);
-    otalogic::SemVer parsed;
-    if(!otalogic::parseSemVer(choice.version,parsed)) continue;
-    snprintf(choice.id,sizeof(choice.id),"%s",items[i].id); out=choice;
-    return true;
-  }
-  return false;
+  const char* dash=strchr(base,'-');
+  if(!dash || dash==base || size_t(dash-base)>=sizeof(out.id)) return false;
+  Choice choice;
+  memcpy(choice.id,base,dash-base);
+  if(!validId(choice.id)) return false;
+  const char* ver=dash+1; size_t len=strlen(ver);
+  if(len<=4 || len-4>=sizeof(out.version) || strcmp(ver+len-4,".wav")) return false;
+  memcpy(choice.version,ver,len-4);
+  otalogic::SemVer parsed;
+  if(!otalogic::parseSemVer(choice.version,parsed)) return false;
+  out=choice;
+  return true;
 }
 inline bool encodeSelection(const Choice& value,char* out,size_t cap) {
   otalogic::SemVer v;

@@ -5,6 +5,7 @@
 #include "SoundPublish.h"
 #include "SdArbiter.h"
 #include <SD.h>
+#include <new>
 #include <esp_partition.h>
 #include <esp_system.h>
 
@@ -85,6 +86,7 @@ extern "C" bool verifyRollbackLater() { return true; }
 
 void OtaService::begin(bool sdMounted) {
   configured_ = loadRepository(sdMounted);
+  if(configured_ && sdMounted) loadCatalogCache();
   mbedtls_sha256_init(&sha_);
 
   const esp_partition_t* running = esp_ota_get_running_partition();
@@ -167,7 +169,7 @@ void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
 bool OtaService::requestCheck() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
-  soundMode_ = false;
+  soundMode_ = catalogMode_ = false;
   installRequested_ = false;
   requestPending_ = true;
   return true;
@@ -184,6 +186,8 @@ bool OtaService::setRepository(const char* value) {
   if (n <= 0 || size_t(n) >= sizeof(json) ||
       !storage::upload("/clock/config/ota.json",json,n)) return false;
   configured_ = loadRepository(false);
+  catalog_.reset(); catalogCacheCurrentValid_=false; catalogFreshness_=soundlogic::CatalogFreshness::None;
+  if(configured_) loadCatalogCache();
   installRequested_ = false;
   availableVersion_[0] = lastError_[0] = 0;
   state_ = otalogic::OtaState::kIdle;
@@ -193,14 +197,16 @@ bool OtaService::setRepository(const char* value) {
 bool OtaService::requestUpdate() {
   if (!canQueuePortalRequest()) return false;
   availableVersion_[0] = lastError_[0] = 0;
-  soundMode_ = false;
+  soundMode_ = catalogMode_ = false;
   installRequested_ = true;
   requestPending_ = true;
   return true;
 }
 
 bool OtaService::requestSound(const char* id) {
-  if (!canQueuePortalRequest() || !soundlogic::validId(id)) return false;
+  auto entry=catalog_?catalog_->find(id):nullptr;
+  if (!canQueuePortalRequest() || !entry) return false;
+  pinnedSound_=*entry; catalogMode_=false;
   snprintf(soundId_, sizeof(soundId_), "%s", id);
   snprintf(soundManifestUrl_, sizeof(soundManifestUrl_),
       "https://github.com/%s/releases/download/alarm-sounds/sound-%s.json", repository_, id);
@@ -212,6 +218,105 @@ bool OtaService::requestSound(const char* id) {
   return true;
 }
 
+bool OtaService::requestCatalog() {
+  if(!canQueuePortalRequest()) return false;
+  snprintf(catalogUrl_,sizeof(catalogUrl_),
+      "https://github.com/%s/releases/download/alarm-sounds/sound-index.json",repository_);
+  catalogMode_=true; soundMode_=false; installRequested_=false;
+  staleCatalog(); lastError_[0]=0; received_=0; requestPending_=true;
+  return true;
+}
+void OtaService::staleCatalog() {
+  catalogFreshness_=catalog_?soundlogic::CatalogFreshness::Cached:soundlogic::CatalogFreshness::None;
+}
+namespace {
+constexpr char kCatalogPath[]="/clock/audio/.sound-index";
+constexpr char kCatalogPrevious[]="/clock/audio/.sound-index.prev";
+constexpr char kCatalogTemp[]="/clock/audio/.sound-index.tmp";
+}
+void OtaService::loadCatalogCache() {
+  SdArbiter::Guard guard;
+  if(!guard.acquired()) return;
+  for(const char* path:{kCatalogPath,kCatalogPrevious}){
+    auto f=SD.open(path,FILE_READ);
+    const size_t total=f?f.size():0;
+    const size_t prefix=strlen(repository_)+1;
+    if(!f || total<=prefix || total>prefix+soundlogic::kCatalogBytes) {f.close();continue;}
+    char repo[96]{};
+    if(f.read(reinterpret_cast<uint8_t*>(repo),prefix)!=prefix||
+       repo[prefix-1]!='\n'||memcmp(repo,repository_,prefix-1)){f.close();continue;}
+    std::unique_ptr<char[]> json(new(std::nothrow) char[total-prefix+1]);
+    std::unique_ptr<soundlogic::Catalog> parsed(new(std::nothrow) soundlogic::Catalog);
+    if(!json||!parsed){f.close();return;}
+    const size_t n=f.read(reinterpret_cast<uint8_t*>(json.get()),total-prefix);f.close();
+    if(n!=total-prefix||memchr(json.get(),0,n))continue;
+    json[n]=0;
+    if(!soundlogic::parseCatalog(json.get(),*parsed))continue;
+    catalog_=std::move(parsed);catalogCacheCurrentValid_=path==kCatalogPath;staleCatalog();return;
+  }
+}
+bool OtaService::cacheCatalog(const char* json,size_t length) {
+  SdArbiter::Guard guard;
+  if(!guard.acquired())return false;
+  if(SD.totalBytes()<SD.usedBytes()+length+4096U)return false;
+  SD.remove(kCatalogTemp);
+  auto f=SD.open(kCatalogTemp,FILE_WRITE);
+  if(!f)return false;
+  const size_t prefix=strlen(repository_);
+  const bool wrote=f.write(reinterpret_cast<const uint8_t*>(repository_),prefix)==prefix &&
+    f.write(uint8_t('\n'))==1 && f.write(reinterpret_cast<const uint8_t*>(json),length)==length;
+  f.flush();f.close();
+  f=SD.open(kCatalogTemp,FILE_READ);
+  bool valid=wrote && f && f.size()==prefix+1+length;
+  for(size_t i=0;valid&&i<prefix;++i) valid=f.read()==repository_[i];
+  if(valid)valid=f.read()=='\n';
+  uint8_t buf[128];
+  for(size_t i=0;valid&&i<length;i+=sizeof(buf)){
+    size_t n=min(sizeof(buf),length-i);
+    valid=f.read(buf,n)==n&&!memcmp(buf,json+i,n);
+  }
+  f.close();
+  if(!valid){SD.remove(kCatalogTemp);return false;}
+  struct CacheStorage {
+    bool exists(const char* p){return SD.exists(p);}
+    bool remove(const char* p){return SD.remove(p);}
+    bool rename(const char* a,const char* b){return SD.rename(a,b);}
+  } sd;
+  if(!soundlogic::publishCatalogCache(sd,kCatalogTemp,kCatalogPath,kCatalogPrevious,catalogCacheCurrentValid_)){
+    SD.remove(kCatalogTemp);
+    // The prior active may remain after a failed rotation; otherwise the
+    // valid previous recovery record is left untouched.
+    catalogCacheCurrentValid_=catalogCacheCurrentValid_ && SD.exists(kCatalogPath);
+    return false;
+  }
+  catalogCacheCurrentValid_=true;
+  return true;
+}
+void OtaService::processCatalog(){
+  std::unique_ptr<soundlogic::Catalog> parsed(new(std::nothrow) soundlogic::Catalog);
+  if(!parsed||!catalogJson_||memchr(catalogJson_.get(),0,manifestReceived_)){
+    fail("catalog allocation/bytes invalid");return;
+  }
+  catalogJson_[manifestReceived_]=0;
+  if(!soundlogic::parseCatalog(catalogJson_.get(),*parsed)){
+    fail("catalog invalid");return;
+  }
+  if(catalog_){
+    otalogic::SemVer oldVersion,newVersion;
+    if(otalogic::parseSemVer(catalog_->version,oldVersion)&&
+       otalogic::parseSemVer(parsed->version,newVersion)&&
+       otalogic::compareSemVer(newVersion,oldVersion)<0){
+      fail("catalog downgrade rejected");return;
+    }
+  }
+  if(!cacheCatalog(catalogJson_.get(),manifestReceived_)){
+    fail("catalog cache failed");return;
+  }
+  catalog_=std::move(parsed);catalogJson_.reset();
+  catalogFreshness_=soundlogic::CatalogFreshness::Live;
+  state_=otalogic::OtaState::kIdle;
+  Serial.printf("[SOUND_CATALOG] version=%s count=%u\n",catalog_->version,unsigned(catalog_->count));
+}
 bool OtaService::busy() const {
   return state_ == otalogic::OtaState::kChecking ||
          state_ == otalogic::OtaState::kDownloading;
@@ -247,12 +352,13 @@ void OtaService::updateFirstBootHealth() {
 
 void OtaService::update(const Conditions& conditions) {
   updateFirstBootHealth();
+  if(!conditions.wifiConnected && catalogFreshness_==soundlogic::CatalogFreshness::Live) staleCatalog();
 
   if (connecting_) {
     finishConnection(conditions);
     return;
   }
-  if ((conditions.alarmActive || conditions.alarmAudioPlaying || (soundMode_ && !conditions.rebootSafe)) && busy()) {
+  if ((conditions.alarmActive || conditions.alarmAudioPlaying || ((soundMode_ || catalogMode_) && !conditions.rebootSafe)) && busy()) {
     abortDownload("alarm started", true);
     return;
   }
@@ -307,7 +413,7 @@ void OtaService::connectTask(void* context) {
   auto& self = *static_cast<OtaService*>(context);
   self.connectionError_ = self.firmwareConnection_
       ? self.openUrl(self.soundMode_ ? self.soundUrl_ : self.firmwareUrl_, self.manifest_.size, true)
-      : self.openUrl(self.soundMode_ ? self.soundManifestUrl_ : self.manifestUrl_, 0, false);
+      : self.openUrl(self.catalogMode_ ? self.catalogUrl_ : (self.soundMode_ ? self.soundManifestUrl_ : self.manifestUrl_), 0, false);
   if (self.connectionError_ || self.cancelConnection_) self.closeHttp();
   self.connectionDone_.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
@@ -332,8 +438,12 @@ void OtaService::finishConnection(const Conditions& c) {
 
 bool OtaService::beginManifest() {
   const int contentLength = http_.getSize();
-  if (contentLength <= 0 || contentLength > static_cast<int>(kMaxManifestBytes)) {
+  if (contentLength <= 0 || contentLength > static_cast<int>(catalogMode_?soundlogic::kCatalogBytes:kMaxManifestBytes)) {
     closeHttp(); fail("manifest size invalid"); return false;
+  }
+  if(catalogMode_){
+    catalogJson_.reset(new(std::nothrow) char[contentLength+1]);
+    if(!catalogJson_){closeHttp();fail("catalog allocation failed");return false;}
   }
   manifestExpected_ = static_cast<std::uint32_t>(contentLength);
   manifestReceived_ = 0;
@@ -359,15 +469,17 @@ void OtaService::pumpManifest(const Conditions& conditions) {
   const std::size_t amount = min<std::size_t>(
       min<std::size_t>(static_cast<std::size_t>(available), kChunkBytes), remaining);
   const int read = stream_->read(reinterpret_cast<uint8_t*>(
-      manifestJson_ + manifestReceived_), amount);
+      (catalogMode_?catalogJson_.get():manifestJson_) + manifestReceived_), amount);
   if (read <= 0) return;
   manifestReceived_ += static_cast<std::uint32_t>(read);
+  if(catalogMode_) received_=manifestReceived_;
   lastDataMs_ = millis();
   if (manifestReceived_ == manifestExpected_) processManifest();
 }
 
 void OtaService::processManifest() {
   closeHttp();
+  if(catalogMode_){processCatalog();return;}
   manifestJson_[manifestReceived_] = '\0';
   if (!otalogic::parseManifest(manifestJson_, manifest_)) {
     fail("manifest malformed"); return;
@@ -400,7 +512,7 @@ void OtaService::processManifest() {
 }
 
 void OtaService::processSoundManifest() {
-  if (!soundlogic::manifest(manifest_, soundId_) ||
+  if (!soundlogic::matchesCatalog(manifest_, pinnedSound_) ||
       !soundlogic::path(soundId_, manifest_.version, soundPath_,sizeof(soundPath_))) {
     fail("sound manifest invalid"); return;
   }
@@ -408,6 +520,7 @@ void OtaService::processSoundManifest() {
   if (!guard.acquired()) { fail("SD busy"); return; }
   // Existing versions are immutable. Never overwrite an installed sound.
   if (SD.exists(soundPath_)) { fail("sound version already installed"); return; }
+  if(SD.totalBytes()<SD.usedBytes()+manifest_.size+65536U){fail("insufficient SD space");return;}
   snprintf(soundVersion_, sizeof(soundVersion_), "%s", manifest_.version);
   startConnection(true);
 }
@@ -623,6 +736,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
 }
 
 void OtaService::abortDownload(const char* reason, bool cancelled) {
+  if(catalogMode_){catalogJson_.reset();staleCatalog();}
   closeHttp();
   if (soundMode_) { SdArbiter::Guard guard; if (guard.acquired()) SD.remove("/clock/audio/.sound.part"); }
   if (otaOpen_) {
@@ -639,6 +753,7 @@ void OtaService::abortDownload(const char* reason, bool cancelled) {
 }
 
 void OtaService::fail(const char* reason) {
+  if(catalogMode_){catalogJson_.reset();staleCatalog();}
   std::snprintf(lastError_, sizeof(lastError_), "%s", reason);
   state_ = otalogic::OtaState::kFailed;
   Serial.printf("[OTA] failed reason=%s\n", reason);
@@ -698,4 +813,8 @@ void OtaService::printStatus() const {
       availableVersion_[0] ? availableVersion_ : "none",
       rebootPending() ? "yes" : "no", pendingVerify_ ? "yes" : "no",
       lastError_[0] ? lastError_ : "none", soundVersion_[0] ? soundVersion_ : "none");
+  Serial.printf("[SOUND_CATALOG] freshness=%s count=%u version=%s\n",
+      catalogFreshness_==soundlogic::CatalogFreshness::Live?"live":
+      catalogFreshness_==soundlogic::CatalogFreshness::Cached?"cached":"none",
+      unsigned(catalogCount()),catalog_?catalog_->version:"none");
 }

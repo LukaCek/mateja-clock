@@ -15,6 +15,8 @@
 #include <mbedtls/sha256.h>
 
 #include "OtaLogic.h"
+#include "SoundCatalog.h"
+#include <memory>
 #include "PortalOtaPolicy.h"
 
 class OtaService {
@@ -41,6 +43,15 @@ class OtaService {
   const char* error() const { return lastError_; }
   bool requestUpdate();
   bool requestSound(const char* id);
+  bool requestCatalog();
+  size_t catalogCount() const { return catalog_ ? catalog_->count : 0; }
+  const soundlogic::CatalogEntry* catalogEntry(size_t i) const {
+    return catalog_ && i<catalog_->count ? &catalog_->entries[i] : nullptr;
+  }
+  const char* catalogTitle(const char* id) const {
+    auto entry=catalog_?catalog_->find(id):nullptr; return entry?entry->title:nullptr;
+  }
+  soundlogic::CatalogFreshness catalogFreshness() const { return catalogFreshness_; }
   bool canQueuePortalRequest() const;
   bool queuePortalRequest(portalota::Action action);
   void tickPortalRequest(const Conditions&, bool stationRestored);
@@ -77,7 +88,17 @@ class OtaService {
   char manifestUrl_[256] = {0};
   char firmwareUrl_[256] = {0};
   bool configured_ = false;
-  bool soundMode_ = false;
+  bool soundMode_ = false, catalogMode_ = false;
+  std::unique_ptr<soundlogic::Catalog> catalog_;
+  std::unique_ptr<char[]> catalogJson_;
+  soundlogic::CatalogEntry pinnedSound_{};
+  soundlogic::CatalogFreshness catalogFreshness_=soundlogic::CatalogFreshness::None;
+  char catalogUrl_[256]{};
+  bool catalogCacheCurrentValid_=false;
+  void loadCatalogCache();
+  bool cacheCatalog(const char* json,size_t length);
+  void processCatalog();
+  void staleCatalog();
   char soundVersion_[otalogic::kMaxVersionBytes]{};
   char soundId_[32]{}, soundManifestUrl_[256]{}, soundUrl_[256]{}, soundPath_[96]{};
   void processSoundManifest();

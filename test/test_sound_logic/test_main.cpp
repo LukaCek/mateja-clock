@@ -46,7 +46,7 @@ void test_choice_records() {
   TEST_ASSERT_FALSE(soundlogic::parseSelection("../alarm 1.1.6\n",roundtrip));
   TEST_ASSERT_FALSE(soundlogic::parseFilename("/clock/audio/.sound.part",roundtrip));
   TEST_ASSERT_FALSE(soundlogic::parseFilename("gentle_stream-1.1.6.wav.tmp",roundtrip));
-  TEST_ASSERT_FALSE(soundlogic::parseFilename("unknown-1.1.6.wav",roundtrip));
+  TEST_ASSERT_TRUE(soundlogic::parseFilename("future_sound-1.1.6.wav",roundtrip));
   TEST_ASSERT_FALSE(soundlogic::parseFilename("gentle_stream-01.1.6.wav",roundtrip));
 }
 void test_preview_pending_quiescence_and_cancel() {

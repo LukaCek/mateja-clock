@@ -7,7 +7,7 @@ mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
 def test_existing_assets(tmp_path):
     source=ROOT/"assets/sd/audio/melodies"
     mod.package(source,tmp_path,"1.1.6")
-    assert len(list(tmp_path.iterdir()))==10
+    assert len(list(tmp_path.iterdir()))==11
     for name in mod.IDS:
         a=(tmp_path/f"sound-{name}.wav").read_bytes()
         m=json.loads((tmp_path/f"sound-{name}.json").read_text())
@@ -43,3 +43,13 @@ def test_firmware_release_does_not_duplicate_sound_pack():
     assert "generate_sound_assets.py" not in workflow
     assert "sound-*.wav" not in workflow
     assert "mateja-clock.bin manifest.json" in workflow
+
+def test_live_catalog_parser_and_cache_atomicity(tmp_path):
+    import subprocess
+    mod.package(ROOT/"assets/sd/audio/melodies",tmp_path,"1.1.6")
+    exe=tmp_path/"catalog"
+    subprocess.run(["g++","-std=c++11","-Wall","-Wextra","-Werror",
+                    "-I",str(ROOT/"include"),str(ROOT/"tests/sound_catalog_fixture.cpp"),
+                    str(ROOT/"src/SoundCatalog.cpp"),str(ROOT/"src/OtaLogic.cpp"),
+                    "-o",str(exe)],check=True)
+    subprocess.run([str(exe),str(tmp_path/"sound-index.json")],check=True)
