@@ -390,12 +390,28 @@ bool AlarmAudio::startExternal() {
   // Before the DAC is activated; do not make ring correctness depend on Wi-Fi.
   acquireWavWifiOverride();
 #endif
-  if (path == selectedSoundPath_ && !SD.exists(path)) path=kAlarmPath;
-  if (
+  // The chosen file may have been damaged/removed since selection or boot.
+  // Validate under the existing SD lease; if rejected or unplayable, attempt
+  // the original WAV once before the normal delayed built-in fallback.
+  auto connect = [&](const char* candidate) {
+    if (candidate == selectedSoundPath_) {
+      auto file=SD.open(candidate,FILE_READ);
+      const bool valid=validSoundFile(file); file.close();
+      if(!valid) return false;
+    }
 #if !defined(MATEJA_TINY_PCM_WAV)
-      !SD.exists(path) || !wavIsPlayable(path) ||
+    if(!SD.exists(candidate)||!wavIsPlayable(candidate)) return false;
 #endif
-      !audio_.connecttoFS(SD, path)) {
+    return audio_.connecttoFS(SD,candidate);
+  };
+  bool connected=connect(path);
+  if(!connected && path==selectedSoundPath_) {
+    audio_.stopSong();
+    path=kAlarmPath;
+    Serial.println("[ALARM_AUDIO] selected WAV failed; retrying default");
+    connected=connect(path);
+  }
+  if (!connected) {
     SdArbiter::give();
     logTinyMemory("start-failed");
 #if defined(MATEJA_TINY_PCM_WAV)

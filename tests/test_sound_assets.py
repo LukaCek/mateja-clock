@@ -16,3 +16,24 @@ def test_existing_assets(tmp_path):
 @pytest.mark.parametrize("version",["../1","01.1.1","1.2","1.2.65536","1.2.3/"])
 def test_bad_version(version,tmp_path):
     with pytest.raises(ValueError): mod.package(ROOT/"assets/sd/audio/melodies",tmp_path,version)
+
+def test_real_sound_publish_policy(tmp_path):
+    import subprocess
+    fixture=ROOT/"assets/sd/audio/melodies/morning_dew.wav"
+    digest=hashlib.sha256(fixture.read_bytes()).hexdigest()
+    exe=tmp_path/"publish"
+    subprocess.run(["g++","-std=c++11","-Wall","-Wextra","-Werror",
+                    "-I",str(ROOT/"include"),str(ROOT/"tests/sound_publish_fixture.cpp"),
+                    "-o",str(exe)],check=True)
+    subprocess.run([str(exe),str(fixture),digest],check=True)
+
+
+def test_sound_and_firmware_release_urls_are_distinct():
+    ota=(ROOT/"src/OtaService.cpp").read_text()
+    sound=ota.split("bool OtaService::requestSound",1)[1].split("bool OtaService::busy",1)[0]
+    assert "/releases/download/alarm-sounds/sound-%s.json" in sound
+    assert "/releases/download/alarm-sounds/sound-%s.wav" in sound
+    assert "/releases/latest/download/" not in sound
+    assert "availableVersion_[0]" not in sound
+    assert "/releases/latest/download/manifest.json" in ota
+    assert "/releases/latest/download/mateja-clock.bin" in ota

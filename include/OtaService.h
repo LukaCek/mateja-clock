@@ -37,6 +37,7 @@ class OtaService {
   const char* repository() const { return configured_ ? repository_ : ""; }
   const char* status() const { return portalRequest_.active() ? "waiting_wifi" : stateName(state_); }
   const char* available() const { return availableVersion_; }
+  const char* soundAvailable() const { return soundVersion_; }
   const char* error() const { return lastError_; }
   bool requestUpdate();
   bool requestSound(const char* id);
@@ -77,6 +78,7 @@ class OtaService {
   char firmwareUrl_[256] = {0};
   bool configured_ = false;
   bool soundMode_ = false;
+  char soundVersion_[otalogic::kMaxVersionBytes]{};
   char soundId_[32]{}, soundManifestUrl_[256]{}, soundUrl_[256]{}, soundPath_[96]{};
   void processSoundManifest();
   bool beginSound();

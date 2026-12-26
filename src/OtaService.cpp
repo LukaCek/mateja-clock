@@ -2,6 +2,7 @@
 
 #include "DeviceStore.h"
 #include "SoundLogic.h"
+#include "SoundPublish.h"
 #include "SdArbiter.h"
 #include <SD.h>
 #include <esp_partition.h>
@@ -202,11 +203,11 @@ bool OtaService::requestSound(const char* id) {
   if (!canQueuePortalRequest() || !soundlogic::validId(id)) return false;
   snprintf(soundId_, sizeof(soundId_), "%s", id);
   snprintf(soundManifestUrl_, sizeof(soundManifestUrl_),
-      "https://github.com/%s/releases/latest/download/sound-%s.json", repository_, id);
+      "https://github.com/%s/releases/download/alarm-sounds/sound-%s.json", repository_, id);
   snprintf(soundUrl_, sizeof(soundUrl_),
-      "https://github.com/%s/releases/latest/download/sound-%s.wav", repository_, id);
+      "https://github.com/%s/releases/download/alarm-sounds/sound-%s.wav", repository_, id);
   soundMode_=true; soundPath_[0]=0;
-  availableVersion_[0]=lastError_[0]=0;
+  soundVersion_[0]=lastError_[0]=0;
   installRequested_=false; requestPending_=true;
   return true;
 }
@@ -407,7 +408,7 @@ void OtaService::processSoundManifest() {
   if (!guard.acquired()) { fail("SD busy"); return; }
   // Existing versions are immutable. Never overwrite an installed sound.
   if (SD.exists(soundPath_)) { fail("sound version already installed"); return; }
-  snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
+  snprintf(soundVersion_, sizeof(soundVersion_), "%s", manifest_.version);
   startConnection(true);
 }
 
@@ -429,23 +430,30 @@ bool OtaService::beginSound() {
 }
 
 void OtaService::finishSound() {
-  unsigned char digest[32]; char hex[65];
+  unsigned char digest[32];
   if (!shaOpen_ || mbedtls_sha256_finish_ret(&sha_,digest)!=0) {
     abortDownload("sound hash failed",false); return;
   }
   shaOpen_=false; mbedtls_sha256_free(&sha_);
-  bytesToHex(digest,sizeof(digest),hex);
-  if (strcmp(hex,manifest_.sha256)) { abortDownload("sound hash mismatch",false); return; }
   closeHttp();
   SdArbiter::Guard guard;
   if (!guard.acquired()) { fail("SD busy"); return; }
-  const char* part="/clock/audio/.sound.part";
-  auto file=SD.open(part,FILE_READ); uint8_t header[44];
-  bool valid=file && file.size()==manifest_.size && file.read(header,44)==44 &&
-    soundlogic::canonicalWav(header,manifest_.size);
-  file.close();
-  if (!valid || SD.exists(soundPath_) || !SD.rename(part,soundPath_)) {
-    SD.remove(part); fail("sound validation/commit failed"); return;
+  struct Storage {
+    bool readHeader(const char* path,uint8_t* header,uint32_t& actual) {
+      auto file=SD.open(path,FILE_READ);
+      bool ok=file && !file.isDirectory() && file.size()<=soundlogic::kMaxBytes &&
+        file.read(header,44)==44;
+      actual=ok?file.size():0; file.close(); return ok;
+    }
+    bool exists(const char* path){return SD.exists(path);}
+    bool rename(const char* a,const char* b){return SD.rename(a,b);}
+  } sd;
+  const auto result=soundlogic::publish(sd,manifest_,received_,digest,soundPath_);
+  if(result!=soundlogic::PublishResult::Ok) {
+    SD.remove(soundlogic::kPartPath);
+    fail(result==soundlogic::PublishResult::Hash ? "sound hash mismatch" :
+      result==soundlogic::PublishResult::Length ? "sound length mismatch" :
+      "sound validation/commit failed"); return;
   }
   state_=otalogic::OtaState::kIdle;
   Serial.printf("[SOUND] installed=%s bytes=%u\n",soundPath_,unsigned(received_));
@@ -679,7 +687,7 @@ void OtaService::printStatus() const {
   Serial.printf(
       "[OTA_STATUS] version=%s state=%s configured=%s repository=%s "
       "running=%s boot=%s target=%s image_state=%s slots=%u slot_bytes=%u received=%u "
-      "available=%s reboot_pending=%s pending_verify=%s error=%s\n",
+      "available=%s reboot_pending=%s pending_verify=%s error=%s sound_available=%s\n",
       MATEJA_CLOCK_VERSION, status(), configured_ ? "yes" : "no",
       configured_ ? repository_ : "(none)", running ? running->label : "none",
       boot ? boot->label : "none", next ? next->label : "none",
@@ -689,5 +697,5 @@ void OtaService::printStatus() const {
       static_cast<unsigned>(received_),
       availableVersion_[0] ? availableVersion_ : "none",
       rebootPending() ? "yes" : "no", pendingVerify_ ? "yes" : "no",
-      lastError_[0] ? lastError_ : "none");
+      lastError_[0] ? lastError_ : "none", soundVersion_[0] ? soundVersion_ : "none");
 }
