@@ -7,8 +7,9 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def test_web_settings_service_lifecycle(tmp_path):
     source=(ROOT/"src/PortalServices.cpp").read_text()
-    methods=source[source.index("void PortalServices::submit("):source.index("const char* PortalServices::describe(")]
+    methods=source[source.index("void PortalServices::submit("):source.index("namespace {\nbool safeRemoteFrame(")]
     notifications=source[source.index("bool prepareNotifications("):source.index("bool saveNotifications(")]
+    delete_gate=source[source.index("bool PortalServices::anniversaryPreviewAvailable() const"):source.index("bool PortalServices::soundPreviewPath(")]
     unit=tmp_path/"portal.cpp"
     unit.write_text(r'''
 #include <cassert>
@@ -19,10 +20,16 @@ def test_web_settings_service_lifecycle(tmp_path):
 #include <string>
 #include <new>
 #include "SetupEdit.h"
+#include "SoundLogic.h"
+#include "AlarmLogic.h"
 #include "PortalServices.h"
 #include "AnniversaryLogic.h"
 #include "ImmichConfig.h"
 #include "NtfyConfig.h"
+#include "PhotoQueue.h"
+#include "LocalMemoryStore.h"
+#include "DiagnosticLog.h"
+#include "NetworkLease.h"
 unsigned fakeNow=100;
 uint32_t millis(){return fakeNow;}
 void mbedtls_platform_zeroize(void* p,size_t n){memset(p,0,n);}
@@ -33,7 +40,8 @@ struct TimeService {
 };
 struct AnniversaryState {
  anniversary::RelationshipDate current{2026,4,11};
- bool fail=false;unsigned saves=0;
+ bool fail=false,waiting=false,ready=false;unsigned saves=0;
+ bool pending()const{return waiting;}bool invitationReady()const{return ready;}
  bool setStart(anniversary::RelationshipDate d){++saves;if(fail)return false;current=d;return true;}
 };
 struct OtaService {
@@ -46,7 +54,7 @@ struct OtaService {
 };
 struct PortalWifi {
  bool connected=true, exhaustedNow=false;unsigned renews=0,resets=0;
- void renew(){++renews;}void resetAttempts(){++resets;}
+ void renew(){++renews;}void resetAttempts(){++resets;}void releaseMediaStation(){connected=false;resetAttempts();}
  bool exhausted(const TimeService&,uint32_t){return exhaustedNow;}
  bool online(){return connected;}
 };
@@ -62,14 +70,33 @@ const char invalid[]="invalid",saved[]="saved",failed[]="failed",storageError[]=
 template<size_t N> bool copyField(char(&out)[N],const char* v){
  if(!v||strlen(v)>=N)return false;strcpy(out,v);return true;
 }
+struct AlarmService {alarmclock::AlarmConfig config(){return {};};alarmclock::AlarmState st=alarmclock::AlarmState::Armed;alarmclock::AlarmState state(){return st;}bool applyConfig(alarmclock::AlarmConfig){return true;}};
+struct AlarmAudio {bool playing=false;unsigned deletes=0;bool isPlaying(){return playing;}bool selectSound(const char*,const char*){return true;}enum class DeleteSoundResult:uint8_t {Removed,RemovedSelected,Rejected,Missing,SelectionFailed,RemoveFailed,RemoveFailedDefault};DeleteSoundResult next=DeleteSoundResult::Removed;DeleteSoundResult deleteOwnSound(const char* id,const char* version){++deletes;assert(soundlogic::ownUpload(id,version));return next;}};
+struct BrightnessService {void set(unsigned){}};
+namespace storage {bool saveBrightness(unsigned){return true;}}
+AlarmService* alarmSettingsService;AlarmAudio* audio;BrightnessService* brightness;
+struct RtcLink {bool volumeKnown(){return false;} unsigned volumePercent(){return 0;}}; RtcLink* rtc;
+bool safeMedia=true;bool mediaSafe(){return safeMedia;}
+bool sdMounted=true;uint64_t freeBytes=99999999;
+bool number(const char* x,unsigned min,unsigned max,unsigned& n){if(!x||!*x)return false;n=atoi(x);return n>=min&&n<=max;}
+namespace localmem{Summary summary(){Summary s;s.valid=true;return s;}bool awaitingFrame(unsigned){return true;}bool paused=true;bool backgroundPaused(){return paused;}bool acknowledgeRemotePause(){paused=false;return true;}}
+photoqueue::Manifest queueManifest{},queueScratch{};bool queueValid=true;
+void destinationDigest(const immichconfig::Config&,char (&o)[65]){memset(o,'0',64);o[64]=0;}
+bool saveQueue(photoqueue::Manifest& m){queueManifest=m;return true;}
+void queuePath(unsigned,char (&p)[48]){strcpy(p,"/mock");}
+struct SdArbiter{struct Guard{Guard(unsigned){}explicit operator bool(){return true;}};};
+struct SDT{bool remove(const char*){return true;}}SD;
+enum class MediaPhase{Connecting};
 struct Job {
  bool cancel=false,done=false,launched=false,success=false,list=false,save=false;
- uint32_t started=millis(),networkStart=0;unsigned page=0;
+ uint32_t started=millis(),networkStart=0,stagedAt=0;unsigned page=0;
  immichconfig::Config photos;
  std::unique_ptr<ntfyconfig::Config> ntfy;
- char albums[2048]{};
+ std::unique_ptr<char[]> albums;
+ bool media=false,wav=false,received=false,receiving=false,mayHaveUploaded=false,queueStage=false,queueRun=false,localOriginal=false,localFrame=false;int slot=-1;char path[48]{};MediaPhase phase=MediaPhase::Connecting;
+ size_t bytes=0;char extension[5]{},slug[19]{};const char* mediaResult=nullptr;const char* cancelReason=nullptr;
 };
-Job* pending;
+Job* pending;Job* background=nullptr;uint32_t backgroundNext=0;
 bool encodeOk=true, saveOk=true;
 unsigned photoCommits=0,ntfyCommits=0;
 immichconfig::Config stored;
@@ -84,7 +111,7 @@ int xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,int,void*,int){
 bool PortalServices::busy()const{return pending;}
 PortalServices::~PortalServices(){delete pending;pending=nullptr;delete[] albums_;}
 const char* PortalServices::describe(const PortalWifi&){return result_;}
-''' + notifications + methods + r'''
+''' + notifications + methods + delete_gate + r'''
 void post(PortalServices& s,PortalWifi& w,const char* text){
  std::string body(text);s.submit(w,&body[0]);
 }
@@ -100,15 +127,60 @@ int main(){
  stored.valid=true;strcpy(stored.baseUrl,"https://photos.example");
  strcpy(stored.apiKey,"fake-key");
  PortalServices s;
- // Date must be valid in real trusted local clock and explicitly confirmed.
+ AlarmService alarmFixture;AlarmAudio audioFixture;BrightnessService brightnessFixture;
+ alarmSettingsService=&alarmFixture;audio=&audioFixture;brightness=&brightnessFixture;
+ const char* preview="op=anniversaryPreview&confirm=yes";
+ post(s,wifi,preview);assert(!s.anniversaryPreviewQueued());
+ assert(networkLease().acquire(NetworkOwner::Setup));post(s,wifi,"op=anniversaryPreview&confirm=no");assert(!s.anniversaryPreviewQueued());post(s,wifi,"op=anniversaryPreview&confirm=yes&extra=1");assert(!s.anniversaryPreviewQueued());
+ anniversary.waiting=true;post(s,wifi,preview);assert(!s.anniversaryPreviewQueued());anniversary.waiting=false;
+ anniversary.ready=true;post(s,wifi,preview);assert(!s.anniversaryPreviewQueued());anniversary.ready=false;
+ safeMedia=false;post(s,wifi,preview);assert(!s.anniversaryPreviewQueued());safeMedia=true;
+ post(s,wifi,preview);assert(s.anniversaryPreviewQueued()&&!anniversary.saves&&!photoCommits&&!ntfyCommits);
+ post(s,wifi,"op=anniversaryPreviewCancel&confirm=yes");assert(!s.anniversaryPreviewQueued()&& !anniversary.saves);networkLease().release(NetworkOwner::Setup);
+ const char* removeOwn="op=soundDelete&id=own_test_01234567&version=1.0.0&confirm=yes";
+ // A mutation must be authenticated at the existing route and pass all real server gates.
+ auto routeOwn=[](const char* token,const char* origin){std::string body="op=soundDelete&id=own_test_01234567&version=1.0.0&confirm=yes";std::string r=std::string("POST /settings HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: ")+origin+"\r\nX-Session: "+token+"\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;return setupportal::route(&r[0],"token");};
+ assert(routeOwn("token","http://192.168.4.1")==setupportal::Route::Configure&&routeOwn("wrong","http://192.168.4.1")==setupportal::Route::Reject&&routeOwn("token","https://outside.invalid")==setupportal::Route::Reject);
+ post(s,wifi,removeOwn);assert(!audioFixture.deletes);assert(networkLease().acquire(NetworkOwner::Setup));
+ post(s,wifi,"op=soundDelete&id=default&version=&confirm=yes");post(s,wifi,"op=soundDelete&id=morning_dew&version=1.0.0&confirm=yes");post(s,wifi,"op=soundDelete&id=own_test_01234567&version=2.0.0&confirm=yes");post(s,wifi,"op=soundDelete&id=own_test_01234567&version=1.0.0&confirm=no");post(s,wifi,"op=soundDelete&id=own_test_01234567&version=1.0.0&confirm=yes&extra=1");assert(!audioFixture.deletes);
+ safeMedia=false;post(s,wifi,removeOwn);assert(!audioFixture.deletes);safeMedia=true;sdMounted=false;post(s,wifi,removeOwn);assert(!audioFixture.deletes);sdMounted=true;
+ audioFixture.playing=true;post(s,wifi,removeOwn);assert(!audioFixture.deletes);audioFixture.playing=false;alarmFixture.st=alarmclock::AlarmState::Ringing;post(s,wifi,removeOwn);assert(!audioFixture.deletes);alarmFixture.st=alarmclock::AlarmState::Armed;
+ background=new Job;post(s,wifi,removeOwn);assert(!audioFixture.deletes);delete background;background=nullptr;pending=new Job;post(s,wifi,removeOwn);assert(!audioFixture.deletes);delete pending;pending=nullptr;
+ post(s,wifi,"op=otaCheck&repo=owner/project&confirm=yes");post(s,wifi,removeOwn);assert(!audioFixture.deletes);post(s,wifi,"op=otaCancel");
+ post(s,wifi,removeOwn);assert(audioFixture.deletes==1&&!strcmp(s.describe(wifi),"Melodija je izbrisana."));audioFixture.next=AlarmAudio::DeleteSoundResult::SelectionFailed;post(s,wifi,removeOwn);assert(audioFixture.deletes==2&&strstr(s.describe(wifi),"ni izbrisana"));
+ audioFixture.next=AlarmAudio::DeleteSoundResult::RemovedSelected;post(s,wifi,removeOwn);assert(audioFixture.deletes==3&&strstr(s.describe(wifi),"privzeto"));networkLease().release(NetworkOwner::Setup);
+
+ safeMedia=false;
+ post(s,wifi,"op=localRetry&confirm=no");assert(localmem::paused&&!backgroundNext);
+ background=new Job;post(s,wifi,"op=localRetry&confirm=yes");assert(localmem::paused&&!backgroundNext);delete background;background=nullptr;
+ post(s,wifi,"op=localRetry&confirm=yes");assert(!localmem::paused&&backgroundNext==fakeNow+60000);
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(!pending);
+ safeMedia=true;
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=gif&bytes=100&confirm=yes");assert(!pending);
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=20000000&confirm=yes");assert(!pending);
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=no");assert(!pending);
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(pending&&pending->media&&!pending->received);
+ safeMedia=false;s.tick(wifi,clock,fakeNow);assert(!pending);safeMedia=true;
+ // Distinguish an exhausted connection, failed worker allocation, and
+ // waiting for an acknowledged SD stage. Never silently retry a mutation.
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(pending);pending->received=true;pending->stagedAt=fakeNow;
+ s.tick(wifi,clock,fakeNow);assert(pending&&!pending->launched);
+ wifi.exhaustedNow=true;fakeNow+=1000;s.tick(wifi,clock,fakeNow);assert(!pending&&strstr(s.describe(wifi),"Ni povezave"));wifi.exhaustedNow=false;
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(pending);pending->received=true;pending->stagedAt=fakeNow;
+ wifi.connected=true; // simulated successful STA reassociation for the next job
+ launchOk=false;fakeNow+=1000;s.tick(wifi,clock,fakeNow);assert(!pending&&strstr(s.describe(wifi),"Premalo pomnilnika")&&!wifi.connected);launchOk=true;
+ post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(pending);fakeNow+=15000;
+ s.tick(wifi,clock,fakeNow);assert(!pending&&strstr(s.describe(wifi),"ni prispela"));
+
+ // Date writes are never accepted through the normal settings portal.
  post(s,wifi,"op=date&date=2026-02-30&confirm=yes");assert(!anniversary.saves);
  post(s,wifi,"op=date&date=2027-01-01&confirm=yes");assert(!anniversary.saves);
  post(s,wifi,"op=date&date=2026-04-12&confirm=no");assert(!anniversary.saves);
  clock.now.valid=false;post(s,wifi,"op=date&date=2026-04-12&confirm=yes");assert(!anniversary.saves);
  clock.now.valid=true;anniversary.fail=true;
- post(s,wifi,"op=date&date=2026-04-12&confirm=yes");assert(anniversary.saves==1&&anniversary.current.day==11);
+ post(s,wifi,"op=date&date=2026-04-12&confirm=yes");assert(anniversary.saves==0&&anniversary.current.day==11);
  anniversary.fail=false;post(s,wifi,"op=date&date=2026-04-12&confirm=yes");
- assert(anniversary.current.day==12);
+ assert(anniversary.current.day==11&&anniversary.saves==0);
  // OTA intent must match saved repository and confirmation; no transfer until
  // successful explicit browser close, and cancellation is irreversible.
  post(s,wifi,"op=otaInstall&repo=other/project&confirm=yes");assert(!s.otaStaged());
@@ -133,7 +205,7 @@ int main(){
  assert(!pending);
  const char* notify="op=ntfy&url=https%3A%2F%2Fntfy.example&inbox=&ack=&auth=keep&token=&ca=keep&pem=";
  post(s,wifi,notify);assert(pending&&pending->ntfy&&!strcmp(pending->ntfy->accessToken,"not-a-real-secret"));
- s.tick(wifi,clock,fakeNow);assert(pending->launched);
+ wifi.connected=true; s.tick(wifi,clock,fakeNow);assert(pending->launched);
  post(s,wifi,"op=cancel");assert(pending->cancel);
  pending->done=true;pending->success=true;s.tick(wifi,clock,fakeNow);assert(!pending&&!ntfyCommits);
  post(s,wifi,notify);s.tick(wifi,clock,fakeNow);pending->done=true;pending->success=true;saveOk=false;
@@ -161,7 +233,7 @@ int main(){
  s.tick(wifi,clock,fakeNow);assert(!pending&&!strcmp(s.describe(wifi),"failed"));
  post(s,wifi,"op=albums&page=0&url=https%3A%2F%2Fphotos.example&key=&album=");
  s.tick(wifi,clock,fakeNow);pending->done=true;pending->success=true;
- strcpy(pending->albums,"{\"page\":0}");
+ pending->albums.reset(new char[16]);strcpy(pending->albums.get(),"{\"page\":0}");
  s.tick(wifi,clock,fakeNow);assert(!pending&&!strcmp(s.describe(wifi),"Izberi album."));
  const char* save="op=photos&page=0&url=https%3A%2F%2Fphotos.example&key=&album=12345678-1234-1234-1234-123456789abc";
  post(s,wifi,save);assert(pending);s.tick(wifi,clock,fakeNow);
@@ -177,7 +249,7 @@ int main(){
     exe=tmp_path/"portal"
     subprocess.run(["g++","-std=c++17","-Wall","-Wextra","-Werror","-Wno-misleading-indentation","-Wno-sign-compare",
                     "-I",str(ROOT/"include"),str(unit),str(ROOT/"src/ImmichConfig.cpp"),
-                    str(ROOT/"src/AnniversaryLogic.cpp"),"-o",str(exe)],check=True)
+                    str(ROOT/"src/AnniversaryLogic.cpp"),str(ROOT/"src/NetworkLease.cpp"),str(ROOT/"src/AlarmLogic.cpp"),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
 
 def test_actual_browser_script_controls():

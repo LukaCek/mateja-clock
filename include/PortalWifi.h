@@ -3,6 +3,7 @@
 #include "SetupEdit.h"
 #include "TimeService.h"
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <mbedtls/platform_util.h>
 
 // Main loop only. STA belongs to the portal lease until the session closes.
@@ -15,6 +16,8 @@ class PortalWifi {
   uint32_t attempt_ = 0;
   uint8_t tries_ = 0;
   int trying_ = -1;
+  bool mediaApPaused_ = false;
+  wifi_config_t mediaApConfig_{};
 
   void leaveStation() {
     if (WiFi.getMode() & WIFI_STA) WiFi.disconnect();
@@ -51,6 +54,40 @@ class PortalWifi {
   bool testing() const { return change_.result == Result::Testing; }
   bool online() const { return connected_ >= 0 && WiFi.status() == WL_CONNECTED && uint32_t(WiFi.localIP()); }
   void resetAttempts() { tries_ = 0; trying_ = -1; }
+  bool mediaApPaused() const { return mediaApPaused_; }
+  // Retain the secured AP credentials only in RAM, as in normal setup.
+  // Close HTTP/DNS before entering STA-only mode. No new session is created.
+  bool pauseMediaAp() {
+    if(mediaApPaused_ || !(WiFi.getMode() & WIFI_AP) ||
+       esp_wifi_get_config(WIFI_IF_AP,&mediaApConfig_)!=ESP_OK ||
+       mediaApConfig_.ap.authmode!=WIFI_AUTH_WPA2_PSK) return false;
+    mediaApPaused_=true;
+    if(!WiFi.mode(WIFI_STA))return false;
+    resetAttempts();
+#ifdef ARDUINO
+    Serial.printf("[SETUP] media AP paused heap=%u largest=%u\n",ESP.getFreeHeap(),ESP.getMaxAllocHeap());
+#endif
+    return true;
+  }
+  // Media has no reason to keep STA competing with the local portal once
+  // its terminal outcome is retained. The next operation reconnects normally.
+  void releaseMediaStation() {
+    if(mediaApPaused_){
+      // Set secured config before starting the AP, not after. Keep the
+      // original SSID/password and the session token, with no open AP window.
+      WiFi.disconnect();
+      const bool restored=esp_wifi_stop()==ESP_OK &&
+          esp_wifi_set_mode(WIFI_MODE_AP)==ESP_OK &&
+          esp_wifi_set_config(WIFI_IF_AP,&mediaApConfig_)==ESP_OK &&
+          esp_wifi_start()==ESP_OK;
+      if(restored){mediaApPaused_=false;mbedtls_platform_zeroize(&mediaApConfig_,sizeof(mediaApConfig_));}
+      connected_=-1;
+    }else if(WiFi.getMode() & WIFI_STA) leaveStation();
+    resetAttempts();
+#ifdef ARDUINO
+    Serial.printf("[SETUP] media radio released mode=%d clients=%u channel=%u\n",int(WiFi.getMode()),unsigned(WiFi.softAPgetStationNum()),unsigned(WiFi.channel()));
+#endif
+  }
   // The portal owns the radio. Never persist an opportunistic connection.
   bool exhausted(const TimeService& clock, uint32_t now) {
     const auto& list = clock.profiles();
@@ -58,13 +95,17 @@ class PortalWifi {
     if (trying_ >= 0) {
       if (TimeService::associated(list.items[trying_])) {
         connected_ = trying_;
+#ifdef ARDUINO
+        Serial.printf("[SETUP] STA associated channel=%u heap=%u largest=%u\n",unsigned(WiFi.channel()),ESP.getFreeHeap(),ESP.getMaxAllocHeap());
+#endif
         return false;
       }
       if (now - attempt_ < 12000) return false;
       WiFi.disconnect();
     }
-    if (tries_ >= list.count || !WiFi.mode(WIFI_AP_STA)) return true;
-    trying_ = (list.preferred + tries_++) % list.count;
+    if (tries_ >= list.count || !WiFi.mode(mediaApPaused_?WIFI_STA:WIFI_AP_STA)) return true;
+    const int first = before_ >= 0 && before_ < list.count ? before_ : list.preferred;
+    trying_ = (first + tries_++) % list.count;
     const auto& item = list.items[trying_];
     WiFi.begin(item.ssid, item.password);
     attempt_ = now;

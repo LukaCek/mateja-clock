@@ -13,5 +13,5 @@ class LocalSettingsScreens {
   Action otaTap(int x,int y)const;
  private:
   Adafruit_GFX& d_;U8G2_FOR_ADAFRUIT_GFX& t_;
-  anniversary::RelationshipDate date_{};bool available_=false;
+  anniversary::RelationshipDate date_{};bool available_=false;bool otaEligible_=false;
 };

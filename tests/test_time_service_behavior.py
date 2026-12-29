@@ -6,6 +6,7 @@ def test_time_snapshot_loses_stale_valid_display(tmp_path):
     source=(ROOT/"src/TimeService.cpp").read_text()
     constants=source[source.index("namespace {"):source.index("void TimeService::begin")]
     methods=source[source.index("bool TimeService::update()"):source.index("bool TimeService::wifiConnected()")]
+    methods+=source[source.index("std::int32_t TimeService::utcOffsetSeconds()"):source.index("void TimeService::printStatus()")]
     unit=tmp_path/"clock.cpp"
     unit.write_text(r'''
 #include <cassert>
@@ -14,6 +15,8 @@ def test_time_snapshot_loses_stale_valid_display(tmp_path):
 #include <cstdlib>
 #include <sys/time.h>
 #include "TimeService.h"
+#include "MessageLogic.h"
+#include "DiagnosticLog.h"
 bool online=false;unsigned configurations=0;
 struct {int RSSI(){return -60;}} WiFi;
 void configTzTime(const char*,const char*,const char*){++configurations;}
@@ -32,6 +35,7 @@ int main(){
  assert(!clock.update()&&!clock.snapshot().valid);
  rtc=1798268400;assert(clock.update()&&clock.snapshot().valid);
  assert(clock.source()==timesource::Source::kRtc&&clock.snapshot().epochSeconds==rtc);
+ assert(clock.utcOffsetSeconds()==3600);
  ++rtc;assert(!clock.update()&&clock.snapshot().epochSeconds==rtc);
  // Invalid RTC must remove displayed stale time, once, not leave it valid.
  rtc=0;assert(clock.update()&&!clock.snapshot().valid);
@@ -52,5 +56,5 @@ int main(){
     exe=tmp_path/"clock"
     subprocess.run(["g++","-std=c++17","-Wall","-Wextra","-Werror",
                     "-I",str(ROOT/"tests/store"),"-I",str(ROOT/"include"),str(unit),
-                    str(ROOT/"src/TimeSource.cpp"),"-o",str(exe)],check=True)
+                    str(ROOT/"src/TimeSource.cpp"),str(ROOT/"src/MessageLogic.cpp"),"-o",str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

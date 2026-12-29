@@ -21,10 +21,17 @@ LocalSettingsScreens::Action LocalSettingsScreens::dateTap(int x,int y){
   return hit(x,y,0,0,48,44)?Action::Back:Action::None;
 }
 void LocalSettingsScreens::drawOta(const char* version,const char* status,const char* available,bool eligible,bool error){
+  otaEligible_=eligible;
   title(d_,t_,u8"Posodobitve");
   label(t_,160,60,u8"Trenutna različica",clockui::muted);clockui::font(t_,u8g2_font_helvB18_te);clockui::center(t_,160,87,version);
   const char* state=status?status:"";const char* description="Pripravljeno";
   if(!strcmp(state,"waiting_wifi"))description=u8"Čakam Wi-Fi";
+  else if(!strcmp(state,"checking"))description=u8"Preverjam …";
+  else if(!strcmp(state,"downloading"))description=u8"Prenos poteka …";
+  else if(!strcmp(state,"verifying"))description=u8"Preverjam zapis …";
+  else if(!strcmp(state,"ready_to_reboot"))description=u8"Pripravljen ponovni zagon";
+  else if(!strcmp(state,"reboot_deferred"))description=u8"Ponovni zagon odložen";
+  else if(!strcmp(state,"cancelled"))description=u8"Prekinjeno · poskusi znova";
   else if(!strcmp(state,"failed"))description=u8"Preverjanje ni uspelo";
   else if(!eligible)description=u8"Trenutno ni na voljo";
   label(t_,160,117,description,clockui::muted);
@@ -35,6 +42,6 @@ void LocalSettingsScreens::drawOta(const char* version,const char* status,const 
 }
 LocalSettingsScreens::Action LocalSettingsScreens::otaTap(int x,int y)const{
   if(hit(x,y,0,0,48,44))return Action::Back;
-  if(hit(x,y,18,176,284,42))return Action::CheckUpdate;
+  if(otaEligible_&&hit(x,y,18,176,284,42))return Action::CheckUpdate;
   return Action::None;
 }

@@ -1,6 +1,7 @@
 #include "RtcLinkService.h"
 
 #include "hardware_pins.h"
+#include "DiagnosticLog.h"
 #include <esp_timer.h>
 
 namespace {
@@ -11,7 +12,7 @@ void RtcLinkService::begin(HardwareSerial& link) {
   link_ = &link;
   link_->begin(pins::kRtcUartBaud, SERIAL_8N1, pins::kRtcUartRx,
                pins::kRtcUartTx);
-  Serial.printf("[RTC_LINK] link=%s baud=%lu proto=%u\n",
+  DIAG_PRINTF("[RTC_LINK] link=%s baud=%lu proto=%u\n",
                 &link == &Serial ? "Serial (USB)" : "dedicated UART",
                 static_cast<unsigned long>(pins::kRtcUartBaud),
                 static_cast<unsigned>(rtclink::kProtocolVersion));
@@ -26,10 +27,25 @@ void RtcLinkService::update() {
     core_.pushByte(static_cast<std::uint8_t>(link_->read()), nowMs);
   }
   core_.onTick(nowMs);
-  if (core_.hasOutFrame()) {
-    link_->write(core_.outData(), core_.outLength());
-    core_.clearOutFrame();
+  const bool normal=core_.hasOutFrame();
+  if (normal) {link_->write(core_.outData(), core_.outLength());core_.clearOutFrame();}
+  auto& q=diaglog::queue();
+  if(!core_.diagnosticActive(nowMs)){q.disable();return;}
+  if(!q.enabled()){
+    if(!q.enable())return;
+    diaglog::mirrorFormatted("[CYD_DIAG] version=%s uptime_ms=%lu heap=%u\n",MATEJA_CLOCK_VERSION,(unsigned long)nowMs,ESP.getFreeHeap());diagnosticLastStatusAt_=uint32_t(nowMs);
   }
+  // RTC/inputs always win. Reserve one full normal frame even after queuing
+  // the largest diagnostic chunk; no flush or blocking wait for diagnostics.
+  if(normal||uint32_t(nowMs)-diagnosticLastAt_<rtcdiag::kSendIntervalMs||link_->availableForWrite()<2*rtclink::kMaxFrame)return;
+  if(uint32_t(nowMs)-diagnosticLastStatusAt_>=5000){
+    diagnosticLastStatusAt_=uint32_t(nowMs);
+    char status[rtcdiag::kMaxLine+1];const int n=snprintf(status,sizeof(status),"[CYD_DIAG] uptime_ms=%lu heap=%u largest=%u rtc=%u battery_valid=%u cell_mV=%u wifi=%u sd=%u alarm=%u power=%u pwm=%u drops=%lu\n",(unsigned long)nowMs,ESP.getFreeHeap(),ESP.getMaxAllocHeap(),unsigned(rtcValid()),unsigned(batteryKnown()),unsigned(batteryMv()),unsigned(diagnosticWifi_),unsigned(diagnosticSd_),unsigned(diagnosticAlarm_),unsigned(diagnosticPower_),unsigned(diagnosticBrightness_),(unsigned long)q.drops());
+    if(n>0&&size_t(n)<sizeof(status))q.push(status,uint16_t(n),false);
+  }
+  uint8_t data[rtclink::kMaxFrame];uint32_t sequence=0;const uint8_t n=q.next(data,sizeof(data),sequence);if(!n)return;
+  if(link_->write(data,n)!=n)q.failed(sequence);
+  diagnosticLastAt_=uint32_t(nowMs);
 }
 
 bool RtcLinkService::connected() const {
@@ -90,7 +106,7 @@ std::uint16_t RtcLinkService::batteryMv() const {
 }
 
 void RtcLinkService::printStatus() const {
-  Serial.printf(
+  DIAG_PRINTF(
       "[RTC_LINK] connected=%s compat=%s rtc=%s epoch=%u switch=%s volume=%s "
       "frames=%u accepted=%u rejected=%u crc=%u u=%u/l=%u/v=%u "
       "ping=%u status=%u writes=%u results=%u last_seen_ms=%lld\n",
@@ -113,11 +129,11 @@ void RtcLinkService::printStatus() const {
       static_cast<unsigned>(core_.rtcWritesSent()),
       static_cast<unsigned>(core_.setRtcResultsSeen()),
       static_cast<long long>(core_.lastSeenMs()));
-  Serial.printf("[RTC_SYNC] state=%s result=%d failures=%u sample_age_ms=%lld retry_due_ms=%lld\n",
+  DIAG_PRINTF("[RTC_SYNC] state=%s result=%d failures=%u sample_age_ms=%lld retry_due_ms=%lld\n",
                 RtcLinkCore::syncStateName(core_.syncState()), core_.lastSetRtcResult(),
                 static_cast<unsigned>(core_.syncFailures()),
                 static_cast<long long>(core_.rtcAgeMs(monotonicMs())),
                 static_cast<long long>(core_.nextSyncAtMs()));
-  Serial.printf("[BATTERY] valid=%u cell_mV=%u\n", batteryKnown() ? 1U : 0U,
+  DIAG_PRINTF("[BATTERY] valid=%u cell_mV=%u\n", batteryKnown() ? 1U : 0U,
                 static_cast<unsigned>(batteryMv()));
 }

@@ -13,7 +13,10 @@ class SoundSettingsScreen {
   size_t pageOffset()const{return page_*capacity();}
   size_t installedTotal()const{return total_;}
   void resetPage(){changePage(0);}
+  // A refreshed remote catalog may shrink while this view is on a later page.
+  void syncCatalogPage();
   void setChoices(size_t n,size_t total,bool truncated);
+  void setScanning(bool scanning){scanning_=scanning;}
   void setError(bool error){error_=error;}
   void setNetworkHint(const char* hint){networkHint_=hint?hint:"";}
   const soundlogic::Choice& choice() const {return draft_;}
@@ -31,5 +34,5 @@ class SoundSettingsScreen {
   char downloadId_[32]{};
   const char* networkHint_="";
   size_t page_=0,count_=0,total_=0;
-  bool catalog_=false,truncated_=false,error_=false,catalogInstalled_[3]{};
+  bool catalog_=false,truncated_=false,scanning_=false,error_=false,catalogInstalled_[3]{};
 };

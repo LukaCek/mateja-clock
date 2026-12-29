@@ -44,7 +44,8 @@ def test_portal_ota_wiring():
     services = (ROOT / "src/PortalServices.cpp").read_text()
     main = (ROOT / "src/main.cpp").read_text()
     ota = (ROOT / "src/OtaService.cpp").read_text()
-    assert "if (server_->closeDelivered) server_->services.commitOtaOnClose();" in setup
+    assert "if (server_->closeDelivered)" in setup and "server_->services.commitOtaOnClose();" in setup
+    assert "if(safeClose){anniversaryPreviewReady_=" in setup and "PortalServices::requestUploadBatch(true);}server_->services.commitOtaOnClose();" in setup
     assert "closeDelivered = n == 0;" in setup
     assert "ota->queuePortalRequest(otaAction_)" in services
     assert 'strcmp(repo,ota->repository())' in services

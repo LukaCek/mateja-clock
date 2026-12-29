@@ -19,7 +19,7 @@ class AlarmService final : public AlarmStatusProvider {
 
   bool update(const TimeService::Snapshot& snapshot);
   bool applyConfig(const alarmclock::AlarmConfig& config);
-#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_UI_ACCEPTANCE)
   bool setRamTestSchedule(const alarmclock::AlarmConfig& config);
 #endif
   bool setEnabled(bool enabled);
@@ -47,7 +47,7 @@ class AlarmService final : public AlarmStatusProvider {
   alarmclock::AlarmEngine engine_;
   alarmclock::ClockSample lastClock_;
   bool sdMounted_ = false;
-#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_UI_ACCEPTANCE)
   bool ramTestSchedule_ = false;
 #endif
   bool invalidTimeLogged_ = false;

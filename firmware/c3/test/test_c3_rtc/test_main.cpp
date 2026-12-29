@@ -6,6 +6,7 @@
 #include "RtclinkProtocol.h"
 #include "InputDebounce.h"
 #include "RtcPolicy.h"
+#include "RtcConsole.h"
 #include "VolumeFilter.h"
 
 namespace {
@@ -322,10 +323,43 @@ void testBatteryMalformedAndBadCrc() {
   n=rtclink::encodePing(buf,sizeof(buf));
   TEST_ASSERT_TRUE(parsePacket(parser,buf,n)==rtclink::ParseStatus::kFrame);
 }
+rtcconsole::Command feed(rtcconsole::Parser& p, const char* line) {
+  rtcconsole::Command result = {rtcconsole::Action::None, 0};
+  for (; *line; ++line) result = p.push(static_cast<unsigned char>(*line));
+  return result;
+}
+void testUsbRtcReadAndSet() {
+  rtcconsole::Parser p;
+  TEST_ASSERT_TRUE(feed(p, "!rtc\r").action == rtcconsole::Action::Read);
+  TEST_ASSERT_TRUE(p.push('\n').action == rtcconsole::Action::None);
+  auto cmd = feed(p, "!rtc set 1789482605\n");
+  TEST_ASSERT_TRUE(cmd.action == rtcconsole::Action::Set);
+  TEST_ASSERT_EQUAL_UINT32(1789482605u, cmd.epoch);
+}
+void testUsbRtcRejectsMalformedAndRecovers() {
+  rtcconsole::Parser p;
+  const char* invalid[] = {"!rtc set 0\n", "!rtc set 42949672960\n", "!rtc set -1789482605\n", "!rtc set 1789482605x\n", "!rtc set 1789482605 extra\n", "!rtc set \n", "!rtc set 99999999999999999999999999999999999999999\n", "other\n"};
+  for (const char* command : invalid) {
+    TEST_ASSERT_TRUE(feed(p, command).action == rtcconsole::Action::Invalid);
+    TEST_ASSERT_TRUE(feed(p, "!rtc\n").action == rtcconsole::Action::Read);
+  }
+  feed(p, "!rtc set 1789482605");
+  p.push(0);
+  TEST_ASSERT_TRUE(p.push('\n').action == rtcconsole::Action::Invalid);
+  TEST_ASSERT_TRUE(feed(p, "!rtc\n").action == rtcconsole::Action::Read);
+}
+void testUsbRtcPartialDoesNotExecute() {
+  rtcconsole::Parser p;
+  TEST_ASSERT_TRUE(feed(p, "!rtc set 1789482605").action == rtcconsole::Action::None);
+  TEST_ASSERT_TRUE(p.push('\n').action == rtcconsole::Action::Set);
+}
 }  // namespace
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(testUsbRtcReadAndSet);
+  RUN_TEST(testUsbRtcRejectsMalformedAndRecovers);
+  RUN_TEST(testUsbRtcPartialDoesNotExecute);
   RUN_TEST(testBatteryRequestAndLegacyPing);
   RUN_TEST(testBatteryWireRoundTrip);
   RUN_TEST(testBatteryMalformedAndBadCrc);

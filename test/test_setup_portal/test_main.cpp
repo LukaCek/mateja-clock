@@ -29,6 +29,43 @@ void testHardDeadlineIncludesWaitAndSurvivesWrap() {
   TEST_ASSERT_TRUE(s.next(start + 600000, false, false, false) == Step::Close);
 }
 
+void testRepeatedExtensionAndBoundedTransferGrace() {
+  Session s;const uint32_t start=UINT32_MAX-200;
+  TEST_ASSERT_TRUE(s.request(start,false,false));TEST_ASSERT_FALSE(s.canExtend(start));
+  s.next(start,true,false,false);s.state=Step::Serve;
+  TEST_ASSERT_TRUE(s.canExtend(start+590000));TEST_ASSERT_TRUE(s.extend(start+590000));
+  TEST_ASSERT_EQUAL_UINT32(610,s.seconds(start+590000));
+  TEST_ASSERT_TRUE(s.extend(start+590000));TEST_ASSERT_EQUAL_UINT32(1210,s.seconds(start+590000));
+  TEST_ASSERT_TRUE(s.extend(start+590000));TEST_ASSERT_EQUAL_UINT32(1810,s.seconds(start+590000));
+  TEST_ASSERT_FALSE(s.extend(start+590000));TEST_ASSERT_FALSE(s.extend(start+600000));
+  TEST_ASSERT_TRUE(s.extend(start+601000));TEST_ASSERT_EQUAL_UINT32(2399,s.seconds(start+601000));
+  TEST_ASSERT_FALSE(s.extend(start+601000));
+  // Repeated manual renewals can span millis wrap without overflow.
+  uint32_t now=start+601000;
+  for(int i=0;i<8000;++i){now+=600000;TEST_ASSERT_TRUE(s.extend(now));TEST_ASSERT_EQUAL_UINT32(2399,s.seconds(now));}
+  TEST_ASSERT_FALSE(s.noteMediaProgress(now+2339000));
+  TEST_ASSERT_TRUE(s.next(now+2399000,false,false,false,true)==Step::Serve);
+  TEST_ASSERT_TRUE(s.finishingMedia(now+2399000,true));
+  TEST_ASSERT_FALSE(s.extend(now+2399000));
+  TEST_ASSERT_TRUE(s.next(now+2699000,false,false,false,true)==Step::Close);
+  TEST_ASSERT_FALSE(s.extend(now+2699000));
+  s.finish();s.request(start,false,false);s.state=Step::Serve;TEST_ASSERT_TRUE(s.extend(start+590000));
+  TEST_ASSERT_TRUE(s.next(start+1200000,false,false,false,true)==Step::Serve);
+  TEST_ASSERT_TRUE(s.finishingMedia(start+1200000,true));
+  TEST_ASSERT_TRUE(s.next(start+1500000,false,false,false,true)==Step::Close);
+  s.finish();s.request(start,false,false);s.state=Step::Serve;
+  TEST_ASSERT_TRUE(s.next(start+600000,false,true,false,true)==Step::Close);
+  s.finish();s.request(start,false,false);s.state=Step::Serve;
+  TEST_ASSERT_TRUE(s.next(start+600000,false,false,true,true)==Step::Close);
+  s.finish();s.request(start,false,false);s.state=Step::Serve;
+  TEST_ASSERT_TRUE(s.next(start+600000,false,false,false,true)==Step::Serve);
+  TEST_ASSERT_FALSE(s.extend(start+600001));
+  TEST_ASSERT_TRUE(s.next(start+600002,false,false,false,false)==Step::Serve);
+  TEST_ASSERT_TRUE(s.next(start+620001,false,false,false,false)==Step::Serve);
+  TEST_ASSERT_TRUE(s.next(start+620002,false,false,false,false)==Step::Close);
+}
+
+void testAutomaticMediaProgressExtension(){Session s;const uint32_t start=UINT32_MAX-500;TEST_ASSERT_TRUE(s.request(start,false,false));s.state=Step::Serve;TEST_ASSERT_FALSE(s.noteMediaProgress(start+539000));TEST_ASSERT_EQUAL_UINT32(61,s.seconds(start+539000));TEST_ASSERT_TRUE(s.noteMediaProgress(start+540000));TEST_ASSERT_EQUAL_UINT32(660,s.seconds(start+540000));TEST_ASSERT_FALSE(s.noteMediaProgress(start+1199000));TEST_ASSERT_TRUE(s.next(start+1199000,false,true,false,true)==Step::Close);s.finish();s.request(start,false,false);s.state=Step::Serve;TEST_ASSERT_FALSE(s.noteMediaProgress(start+600000));}
 void testCancelAndAlarmWinEvenOnAdmissionTurn() {
   for (int reason = 0; reason < 2; ++reason) {
     for (int serving = 0; serving < 2; ++serving) {
@@ -63,6 +100,11 @@ Route parse(const char* input) {
 }
 
 void testPortalRoutes() {
+  char extension[]="POST /extend HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\nX-Session: abc\r\nContent-Length: 0\r\n\r\n";
+  TEST_ASSERT_TRUE(route(extension,"abc")==Route::Extend);
+  TEST_ASSERT_TRUE(route(extension,"wrong")==Route::Reject);
+  TEST_ASSERT_TRUE(parse("GET /progress HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n")==Route::Progress);
+  TEST_ASSERT_TRUE(parse("POST /extend HTTP/1.1\r\nHost: 192.168.4.1\r\nOrigin: http://192.168.4.1\r\n\r\n")==Route::Reject);
   TEST_ASSERT_TRUE(parse("GET / HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n") == Route::Status);
   TEST_ASSERT_TRUE(parse("GET /probe HTTP/1.1\r\nHost: probe.test\r\n\r\n") == Route::Redirect);
   TEST_ASSERT_TRUE(parse("POST /close HTTP/1.1\r\nHost: 192.168.4.1\r\n"
@@ -162,6 +204,8 @@ int main() {
   RUN_TEST(testProtectedServiceRoutes);
   RUN_TEST(testOnlyLocalRequestCanStartAfterDrain);
   RUN_TEST(testHardDeadlineIncludesWaitAndSurvivesWrap);
+  RUN_TEST(testRepeatedExtensionAndBoundedTransferGrace);
+  RUN_TEST(testAutomaticMediaProgressExtension);
   RUN_TEST(testCancelAndAlarmWinEvenOnAdmissionTurn);
   RUN_TEST(testExclusiveLeaseAndRecovery);
   RUN_TEST(testPortalRoutes);

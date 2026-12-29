@@ -16,6 +16,7 @@ class AnniversaryState {
 
   bool begin(bool sdMounted);
   bool ensureMonth(int monthKey);
+  bool completeLocal(int monthKey, bool allowEmpty);
   bool completeSync(int monthKey, const char* const* newIds,
                     uint16_t newCount);
   bool markViewed();

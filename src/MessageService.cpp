@@ -108,7 +108,13 @@ void MessageService::begin(bool sdMounted) {
     Serial.println("[MSG] sd unavailable; messages disabled");
     return;
   }
-  loadStore();
+  // A power loss between the two rename operations must not turn a
+  // committed inbox into an empty one. Prefer the existing final, if any.
+  if (!SD.exists(kStorePath) && SD.exists(kStoreBackupPath) &&
+      !SD.rename(kStoreBackupPath,kStorePath)) {
+    indexComplete_=false;
+    Serial.println("[MSG] store recovery deferred");
+  } else loadStore();
   loadProcessedIndex();
   Serial.printf("[MSG] restored messages=%u last_processed=%s\n",
                 static_cast<unsigned>(count_),
@@ -127,7 +133,8 @@ MessageStatus MessageService::status() const {
 
 const MessageService::Summary& MessageService::at(std::size_t index) const {
   if (count_ == 0) {
-    return index_[0];
+    static const Summary empty{};
+    return empty;
   }
   if (index >= count_) {
     index = count_ - 1;
@@ -137,6 +144,7 @@ const MessageService::Summary& MessageService::at(std::size_t index) const {
 
 MessageService::AddResult MessageService::addIncoming(
     const messagelogic::InboxMessage& incoming) {
+  if (!indexComplete_) return AddResult::kStorageWriteFailed;
   if (hasId(incoming.id, incoming.channel)) {
     return AddResult::kDuplicate;
   }
@@ -167,7 +175,13 @@ MessageService::AddResult MessageService::addIncoming(
     prune = true;
     pruneChannel = index_[oldestRead].channel;
   }
+  // Reserve before writing or acknowledging. At capacity, pruning reuses a row.
+  if (!prune && !index_.reserve(count_+1)) {
+    Serial.println("[MSG] index allocation deferred; replay will retry");
+    return AddResult::kStorageWriteFailed;
+  }
   if (!persistMessages(&incoming, prune ? pruneId : nullptr, pruneChannel)) {
+    index_.trim(count_);
     Serial.println("[MSG] store write failed; replay will retry");
     return AddResult::kStorageWriteFailed;
   }
@@ -175,6 +189,9 @@ MessageService::AddResult MessageService::addIncoming(
     removeFromIndex(pruneId, pruneChannel);
   }
   addToIndex(incoming);
+  ++latestArrival_.generation;
+  latestArrival_.channel=incoming.channel;
+  memcpy(latestArrival_.id,incoming.id,sizeof(latestArrival_.id));
   return AddResult::kAccepted;
 }
 
@@ -217,7 +234,7 @@ bool MessageService::openDetail(std::size_t index, char* sender,
 }
 
 bool MessageService::markReadAtIndex(std::size_t index) {
-  if (index >= count_) {
+  if (!indexComplete_ || index >= count_) {
     return false;
   }
   index_[index].read = true;
@@ -229,7 +246,7 @@ bool MessageService::markReadAtIndex(std::size_t index) {
 }
 
 bool MessageService::markAckSentAtIndex(std::size_t index) {
-  if (index >= count_) {
+  if (!indexComplete_ || index >= count_) {
     return false;
   }
   index_[index].seenAckSent = true;
@@ -242,6 +259,7 @@ bool MessageService::markAckSentAtIndex(std::size_t index) {
 }
 
 int MessageService::firstPendingAckIndex() const {
+  if (!indexComplete_) return -1;
   for (std::size_t index = 0; index < count_; ++index) {
     if (index_[index].channel == channel_ && index_[index].read && !index_[index].seenAckSent) {
       return static_cast<int>(index);
@@ -259,6 +277,7 @@ void MessageService::lastProcessedId(char* out, std::size_t size) const {
 }
 
 bool MessageService::saveProcessedId(const char* id) {
+  if (!indexComplete_) return false;
   SdArbiter::Guard sd(25);
   if (!sd) return false;
   if (!sdMounted_ || id == nullptr) {
@@ -305,6 +324,7 @@ bool MessageService::saveProcessedId(const char* id) {
 }
 
 bool MessageService::resetProcessedId() {
+  if (!indexComplete_) return false;
   lastProcessedId_[0] = '\0';
   return saveProcessedId(lastProcessedId_);
 }
@@ -312,7 +332,6 @@ bool MessageService::resetProcessedId() {
 bool MessageService::clearAll() {
   SdArbiter::Guard sd(25);
   if (!sd) return false;
-  count_ = 0;
   if (!sdMounted_) {
     return false;
   }
@@ -323,6 +342,26 @@ bool MessageService::clearAll() {
       return false;
     }
   }
+  count_ = 0;
+  index_.trim(0);
+  indexComplete_ = true;
+  return true;
+}
+
+// TEMPORARY INBOX MAINTENANCE: exact channel + id, no checkpoint mutation.
+bool MessageService::deleteExact(const char* id,uint32_t channel) {
+  if (!maintenanceReady()||!id||!*id||strlen(id)>=messagelogic::kMaxIdBytes) return false;
+  size_t target=count_, checkpoint=count_;
+  for(size_t i=0;i<count_;++i){
+    if(index_[i].channel==channel&&!strcmp(index_[i].id,id))target=i;
+    if(index_[i].channel==processedChannel_&&!strcmp(index_[i].id,lastProcessedId_))checkpoint=i;
+  }
+  if(target==count_ || (channel==processedChannel_&&checkpoint<count_&&target<checkpoint))return false;
+  // Copy before compacting the lazy index; callers may pass an index field.
+  char exact[messagelogic::kMaxIdBytes];strcpy(exact,id);
+  if(!persistMessages(nullptr,exact,channel,true))return false;
+  if(removeFromIndex(exact,channel)!=1){indexComplete_=false;return false;}
+  index_.trim(count_);
   return true;
 }
 
@@ -361,6 +400,8 @@ void MessageService::printList() const {
 
 bool MessageService::loadStore() {
   count_ = 0;
+  index_.trim(0);
+  indexComplete_ = true;
   LineReader reader;
   if (!reader.open(kStorePath)) {
     Serial.println("[MSG] store missing; starting empty");
@@ -386,6 +427,12 @@ bool MessageService::loadStore() {
     if (count_ >= kIndexCapacity) {
       ++skipped;
       continue;
+    }
+    if (!index_.reserve(count_+1)) {
+      indexComplete_=false;
+      reader.close();
+      Serial.println("[MSG] index restore out of memory; stored messages preserved, writes paused");
+      return false;
     }
     summaryFromMessage(message, index_[count_]);
     ++count_;
@@ -467,7 +514,8 @@ bool MessageService::commitTmpFile(const char* path, const char* tmpPath,
 }
 
 bool MessageService::persistMessages(
-    const messagelogic::InboxMessage* newMessage, const char* pruneId, uint32_t pruneChannel) {
+    const messagelogic::InboxMessage* newMessage, const char* pruneId, uint32_t pruneChannel, bool exactDelete) {
+  if (!indexComplete_) return false;
   SdArbiter::Guard sd(25);
   if (!sd) return false;
   if (!sdMounted_ || !ensureDirectory()) {
@@ -483,7 +531,7 @@ bool MessageService::persistMessages(
   }
 
   bool ok = true;
-  std::size_t written = 0;
+  std::size_t written = 0, removed = 0, scanned = 0;
 
   auto emit = [&temporary, &ok, &written](const messagelogic::InboxMessage& m) {
     if (!ok) {
@@ -510,23 +558,30 @@ bool MessageService::persistMessages(
 
   LineReader reader;
   const bool hadStore = reader.open(kStorePath);
+  if(exactDelete&&!hadStore)ok=false;
   if (ok && hadStore) {
     char line[kMessageLineBytes];
     std::size_t length = 0;
     while (ok && reader.next(line, sizeof(line), length)) {
       if (length == 0 || reader.truncated()) {
+        if(exactDelete)ok=false;
         continue;
       }
       messagelogic::InboxMessage message;
       if (!messagelogic::parseMessageJson(line, message)) {
+        if(exactDelete)ok=false;
         continue;
+      }
+      if(exactDelete){
+        if(scanned>=count_||index_[scanned].channel!=message.channel||strcmp(index_[scanned].id,message.id)){ok=false;break;}
+        ++scanned;
       }
       if (newMessage != nullptr &&
           message.channel == newMessage->channel && std::strcmp(message.id, newMessage->id) == 0) {
         continue;  // duplicate defensive skip (index dedupe is primary)
       }
       if (pruneId && message.channel == pruneChannel && std::strcmp(message.id, pruneId) == 0) {
-        continue;  // pruned message is removed from the file too
+        ++removed;continue;  // pruned message is removed from the file too
       }
       // Merge in-memory read/ack state into the stored line so flags we
       // changed after the last save are not lost.
@@ -544,34 +599,38 @@ bool MessageService::persistMessages(
   temporary.flush();
   temporary.close();
 
-  if (!ok || written == 0) {
+  if (!ok || (exactDelete?(removed!=1||scanned!=count_||written+1!=count_):written==0)) {
     SD.remove(kStoreTmpPath);
     return false;
   }
 
   // Verify the temporary store is readable and whole before committing.
   LineReader verify;
-  std::size_t verified = 0;
+  std::size_t verified = 0;bool verifyComplete=false;
   if (verify.open(kStoreTmpPath)) {
+    verifyComplete=true;
     char line[kMessageLineBytes];
     std::size_t length = 0;
     while (verify.next(line, sizeof(line), length)) {
       if (length == 0 || verify.truncated()) {
+        if(exactDelete)verifyComplete=false;
         continue;
       }
       messagelogic::InboxMessage message;
       if (messagelogic::parseMessageJson(line, message)) {
         ++verified;
-      }
+        if(exactDelete&&message.channel==pruneChannel&&!strcmp(message.id,pruneId))verifyComplete=false;
+      }else if(exactDelete)verifyComplete=false;
     }
     verify.close();
   }
-  if (verified != written) {
+  if (verified != written || (exactDelete&&!verifyComplete)) {
     SD.remove(kStoreTmpPath);
     return false;
   }
 
   if (!commitTmpFile(kStorePath, kStoreTmpPath, kStoreBackupPath)) {
+    if(exactDelete&&!SD.exists(kStorePath))indexComplete_=false;
     return false;
   }
   return true;

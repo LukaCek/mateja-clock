@@ -1,4 +1,7 @@
 #include "ImmichSyncService.h"
+#include "DiagnosticLog.h"
+#include "LocalMemoryStore.h"
+#include "ImmichDestination.h"
 #include "AnniversaryLogic.h"
 #include "DeviceStore.h"
 
@@ -403,6 +406,18 @@ bool activeRecordFileValid(const char* filename) {
   return file && validateBaselineFile(file) && jpegFileComplete(file);
 }
 
+// Called only after activation of a successful complete authenticated album
+// transaction. Never infer absence from a stale/partial/failed read.
+bool membershipUuid(const char* id,uint8_t (&out)[16]){if(!immichconfig::validAlbumId(id))return false;unsigned n=0,value=0;for(unsigned i=0;i<36;i++){char c=id[i];if(c=='-')continue;value=(value<<4)|unsigned(c>='0'&&c<='9'?c-'0':(c|32)-'a'+10);if(++n%2==0)out[n/2-1]=value;}return n==32;}
+bool completeAlbumMembership(const char* path,uint16_t expected,const char* sought,bool& present){
+  uint8_t target[16];if(expected<2||expected>immichsync::kMaxAssets||!membershipUuid(sought,target))return false;
+  SdArbiter::Guard sd(kMainSdWaitMs);if(!sd)return false;File file=SD.open(path,FILE_READ);if(!file)return false;
+  const auto exactLine=[&](char* line,size_t cap){size_t n=0;while(file.available()){const int v=file.read();if(v<0)return false;if(v=='\n'){line[n]=0;return n!=0;}if(v=='\r')continue;if(!v||n+1>=cap)return false;line[n++]=char(v);}return false;};
+  char line[256];if(!exactLine(line,sizeof(line)))return false;StaticJsonDocument<256> header;
+  if(deserializeJson(header,line)||header.overflowed()||(header["version"]!=1&&header["version"]!=2)||!header["records"].is<uint16_t>()||header["records"].as<uint16_t>()!=expected||!header["last_successful_remote_count"].is<uint16_t>()||header["last_successful_remote_count"].as<uint16_t>()!=expected)return false;
+  uint8_t ids[immichsync::kMaxAssets][16];bool found=false;for(unsigned i=0;i<expected;i++){Record r;if(!exactLine(line,sizeof(line))||!parseRecord(line,r,true)||!membershipUuid(r.id,ids[i]))return false;char filename[24];snprintf(filename,sizeof(filename),"photo_%04u.jpg",i+1);if(strcmp(filename,r.filename))return false;for(unsigned j=0;j<i;j++)if(!memcmp(ids[i],ids[j],16))return false;if(!memcmp(ids[i],target,16))found=true;}
+  if(file.available())return false;present=found;return true;
+}
 bool validateState(const char* statePath, uint16_t expectedCount) {
   File state = SD.open(statePath, FILE_READ);
   if (!state) return false;
@@ -646,6 +661,8 @@ class ImmichSyncService::DownloadValidator {
 
 ImmichSyncService::ImmichSyncService(PhotoService& photos) : photos_(photos) {}
 
+bool ImmichSyncService::completeCachedMembership(const char* path,uint16_t expected,const char* id,bool& present){return completeAlbumMembership(path,expected,id,present);}
+
 bool ImmichSyncService::recoverStorage() {
   if (!SD.exists(kJournalPath) && !SD.exists(kPreviousPath) &&
       !SD.exists(kStagePath) && !SD.exists(kManifestPreviousPath) &&
@@ -741,7 +758,7 @@ void ImmichSyncService::begin(bool sdMounted) {
   #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
   maintenanceIsolation_ = true;
   #endif
-  Serial.println("[PHOTO_SYNC] ordinary automatic polling disabled");
+  DIAG_PRINTLN("[PHOTO_SYNC] ordinary automatic polling disabled");
   if (!sdMounted) return;
   configured_ = loadConfig();
   if (!readStateHeader(lastSuccessfulRemoteCount_, &localCount_)) {
@@ -844,7 +861,7 @@ bool ImmichSyncService::requestSync(RequestReason reason) {
   if (active() || requestPending_ || workerSelfTestRequested_) return false;
   requestReason_ = reason;
   requestPending_ = true;
-  Serial.printf("[PHOTO_SYNC] scheduled reason=%u\n",
+  DIAG_PRINTF("[PHOTO_SYNC] scheduled reason=%u\n",
                 static_cast<unsigned>(reason));
   return true;
 }
@@ -1014,7 +1031,7 @@ bool ImmichSyncService::startWorkerSelfTest() {
     options.stackBytes = 6144;
     workerStarted_ = processingWorker_.begin(options);
     if (!workerStarted_ || !processingWorker_.running()) return false;
-    Serial.printf("[PHOTO_MEM] phase=worker_created stack=%lu free=%lu largest=%lu\n",
+    DIAG_PRINTF("[PHOTO_MEM] phase=worker_created stack=%lu free=%lu largest=%lu\n",
                   static_cast<unsigned long>(options.stackBytes),
                   static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                   static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
@@ -1336,6 +1353,14 @@ bool ImmichSyncService::fetchMetadataPage() {
     if (processingWorker_.cancelRequested()) return false;
     const PageAsset& asset = pageAssets[itemIndex];
     const char* id = asset.id;
+    // Positive exact checksum evidence only: suppress a locally deleted,
+    // formerly uncertain upload before publishing a refreshed gallery.
+    if(immichconfig::validAlbumId(id)&&immichconfig::validAlbumId(albumId_)){
+      char sha1[41]{},dest[65];if(localmem::checksumHex(asset.checksum,sha1)){
+        immichdestination::digest(config_,dest);
+        if(!localmem::resolveDeletionChecksum(dest,albumId_,id,sha1))return reject("metadata_deletion_intent");
+      }
+    }
     char editDigest[65] = {0};
     if (asset.edited && !fetchEditDigest(id, editDigest)) {
       return reject("metadata_edits");
@@ -1468,7 +1493,7 @@ bool ImmichSyncService::compareNextRecord() {
                 kPhotoPipelineVersion, remoteCount_, remoteCount_);
   output.close();
   recordIndex_ = downloaded_ = processed_ = 0;
-  Serial.printf("[PHOTO_SYNC] remote=%u local=%u changed=%u\n",
+  DIAG_PRINTF("[PHOTO_SYNC] remote=%u local=%u changed=%u\n",
                 remoteCount_, localCount_, changed_);
   return true;
 }
@@ -1616,7 +1641,7 @@ bool ImmichSyncService::submitProcessing() {
       std::strcpy(lastError_, "worker_start_failed");
       return false;
     }
-    Serial.printf("[PHOTO_WORKER] started requested_core=0 main_core=%d priority=0\n",
+    DIAG_PRINTF("[PHOTO_WORKER] started requested_core=0 main_core=%d priority=0\n",
                   xPortGetCoreID());
   }
   uint32_t expectedToken = lastSubmittedWorkerToken_ + 1U;
@@ -1676,7 +1701,7 @@ bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
         return true;
       }
       processingRetryAtMs_ = millis() + photoretry::kBackoffMs;
-      Serial.printf("[PHOTO_SYNC] storage write failure attempt=%u/%u; fresh retry in %lu ms\n",
+      DIAG_PRINTF("[PHOTO_SYNC] storage write failure attempt=%u/%u; fresh retry in %lu ms\n",
                     processingAttempts_, photoretry::kMaximumAttempts,
                     static_cast<unsigned long>(photoretry::kBackoffMs));
       return true;
@@ -1710,7 +1735,7 @@ bool ImmichSyncService::processDownloaded(const Conditions& conditions) {
   processingResultPending_ = false;
 
   if (result.token != expectedToken) {
-    Serial.printf("[PHOTO_SYNC] stale worker result=%lu expected=%lu\n",
+    DIAG_PRINTF("[PHOTO_SYNC] stale worker result=%lu expected=%lu\n",
                   static_cast<unsigned long>(result.token),
                   static_cast<unsigned long>(expectedToken));
     cleanupProcessingFiles();
@@ -1855,7 +1880,7 @@ bool ImmichSyncService::activate() {
   if (publication_ == Publication::Staged) {
     if (!validateImage(kStagePath, ++checked_, true)) return false;
     if (checked_ == remoteCount_) {
-      Serial.printf("[PHOTO_SYNC] staging complete count=%u elapsed_ms=%u\n",
+      DIAG_PRINTF("[PHOTO_SYNC] staging complete count=%u elapsed_ms=%u\n",
                     remoteCount_, unsigned(millis() - publicationStart_));
       publication_ = Publication::Prepare;
     }
@@ -1900,7 +1925,7 @@ bool ImmichSyncService::activate() {
     }
     checked_ = 0;
     publication_ = Publication::Active;
-    Serial.printf("[PHOTO_SYNC] promoted elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
+    DIAG_PRINTF("[PHOTO_SYNC] promoted elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
     return true;
   }
   if (publication_ == Publication::Active &&
@@ -1908,7 +1933,7 @@ bool ImmichSyncService::activate() {
       validateImage(kActivePath, ++checked_, false)) {
     if (checked_ == remoteCount_) {
       publication_ = Publication::Reload;
-      Serial.printf("[PHOTO_SYNC] verified elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
+      DIAG_PRINTF("[PHOTO_SYNC] verified elapsed_ms=%u\n", unsigned(millis() - publicationStart_));
     }
     return true;
   }
@@ -1945,7 +1970,7 @@ bool ImmichSyncService::activate() {
       entry.close();
       directory.close();
       if (SD.remove(path)) return true;
-      Serial.println("[PHOTO_SYNC] retired file cleanup deferred to boot");
+      DIAG_PRINTLN("[PHOTO_SYNC] retired file cleanup deferred to boot");
     } else {
       directory.close();
       SD.rmdir(kPreviousPath);
@@ -1955,7 +1980,7 @@ bool ImmichSyncService::activate() {
   SD.remove(kStatePreviousPath);
   SD.remove(kJournalPath);
   publication_ = Publication::Done;
-  Serial.printf("[PHOTO_SYNC] activated count=%u elapsed_ms=%u\n", remoteCount_,
+  DIAG_PRINTF("[PHOTO_SYNC] activated count=%u elapsed_ms=%u\n", remoteCount_,
                 unsigned(millis() - publicationStart_));
   return true;
 }
@@ -2017,7 +2042,7 @@ void ImmichSyncService::fail(const char* error) {
   transactionNewIds_.clear();
   completion_.error = lastError_;
   photos_.restoreJpegRenderer();
-  Serial.printf("[PHOTO_SYNC] failed error=%s remote=%u local=%u\n", lastError_,
+  DIAG_PRINTF("[PHOTO_SYNC] failed error=%s remote=%u local=%u\n", lastError_,
                  remoteCount_, localCount_);
   if (abortedAdopt) {
     Serial.println("[PHOTO_SYNC] adopt_remote authorization cleared");
@@ -2278,7 +2303,7 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
     // performs deferred FreeRTOS deletion; this records the actual allocator
     // state visible after that opportunity, not merely logical completion.
     if (millis() - workerReclaimObservedMs_ >= 20) {
-      Serial.printf("[PHOTO_MEM] phase=worker_reclaimed free=%lu largest=%lu\n",
+      DIAG_PRINTF("[PHOTO_MEM] phase=worker_reclaimed free=%lu largest=%lu\n",
                     static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
                     static_cast<unsigned long>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
       workerReclaimPending_ = false;
@@ -2377,6 +2402,19 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
       if (!activate()) fail("activation_failed");
       return;  // Anniversary persistence gets a separate scheduler turn.
     }
+    // Publication is complete and the current remote manifest is from this
+    // exact authenticated transaction. Reconcile one mapped local per main
+    // loop turn; never inspect a partial or failed fetch, never change remote.
+    if(localReconcileSlot_<localmem::kSlots+localmem::kDeleteSlots){
+      if(!conditions.otaClear||conditions.browsing||!conditions.wifiConnected||!conditions.alarmArmed||conditions.alarmAudio||conditions.minutesUntilAlarm<=15)localReconcileSlot_=localmem::kSlots+localmem::kDeleteSlots;
+      const time_t epoch=time(nullptr);char dest[65];immichdestination::digest(config_,dest);
+      if(epoch>=1700000000&&immichconfig::validAlbumId(albumId_)&&!strcmp(PhotoService::committedStatePath(),kStatePath)){
+        while(localReconcileSlot_<localmem::kSlots+localmem::kDeleteSlots){const unsigned slot=localReconcileSlot_++;char asset[37];if(slot>=localmem::kSlots){if(localmem::deletionCacheCandidate(slot-localmem::kSlots,dest,albumId_,asset)){bool present=false;if(completeAlbumMembership(kStatePath,remoteCount_,asset,present)&&!present)localmem::clearConfirmedDeletion(slot-localmem::kSlots,dest,albumId_,asset);return;}continue;}if(!localmem::membershipCandidate(slot,dest,asset))continue;
+          bool present=false;if(completeAlbumMembership(kStatePath,remoteCount_,asset,present))localmem::reconcileMembership(slot,dest,albumId_,asset,present,uint32_t(epoch));
+          return;
+        }
+      }else localReconcileSlot_=localmem::kSlots+localmem::kDeleteSlots;
+    }
     const bool completedAdopt = adoptMode_;
     adoptMode_ = false;
     lastSuccessfulRemoteCount_ = remoteCount_;
@@ -2395,7 +2433,7 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
     completion_.newCount = transactionNewCount_;
     completion_.error = lastError_;
     SD.remove(kRemotePath);
-    Serial.printf("[PHOTO_SYNC] complete remote=%u changed=%u downloaded=%u processed=%u\n",
+    DIAG_PRINTF("[PHOTO_SYNC] complete remote=%u changed=%u downloaded=%u processed=%u\n",
                    remoteCount_, changed_, downloaded_, processed_);
     if (completedAdopt) {
       Serial.printf(
@@ -2428,7 +2466,7 @@ void ImmichSyncService::update(const Conditions& conditions, bool otaExclusive) 
   // staged, failing every cycle with activation_failed until the next reboot.
   remoteCount_ = changed_ = downloaded_ = processed_ = 0;
   pipelineMigration_ = false;
-  recordIndex_ = 0;
+  recordIndex_ = 0;localReconcileSlot_=0;
   phase_ = Phase::kAlbum;
   char host[128] = "invalid";
   configHost(config_.baseUrl, host, sizeof(host));

@@ -1,4 +1,6 @@
 #include <unity.h>
+#include <cstdlib>
+#include <ctime>
 
 #include <cstdint>
 #include <cstdio>
@@ -304,6 +306,27 @@ void testTimeLabelOlderDateAndInvalid() {
   TEST_ASSERT_EQUAL_STRING("", output);
 }
 
+void testTimeLabelLocalDstAndMidnight() {
+  setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1);tzset();
+  auto civil=[](int mo,int da,int h,int m,int dst){
+    std::tm t{};t.tm_year=127;t.tm_mon=mo-1;t.tm_mday=da;t.tm_hour=h;t.tm_min=m;t.tm_isdst=dst;return std::mktime(&t);
+  };
+  char out[32]{};
+  auto check=[&](std::time_t msg,std::time_t now,const char* expected){
+    TEST_ASSERT_TRUE(messagelogic::formatMessageTimeLabelLocal(msg,now,true,out,sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING(expected,out);
+  };
+  auto before=civil(10,31,2,30,1),after=civil(10,31,2,30,0),now=civil(10,31,4,0,0);
+  check(before,now,"02:30");check(after,now,"02:30");
+  check(civil(10,31,2,59,1),civil(10,31,2,0,0),"zdaj");
+  check(civil(3,28,1,59,0),civil(3,28,3,0,1),"zdaj");
+  check(civil(3,28,0,5,0),civil(3,28,4,0,1),"00:05");
+  check(civil(10,30,0,15,1),civil(10,31,8,0,0),"včeraj");
+  check(civil(10,2,0,15,1),civil(10,31,8,0,0),"2. okt.");
+  TEST_ASSERT_FALSE(messagelogic::formatMessageTimeLabelLocal(before,now,false,out,sizeof(out)));
+  TEST_ASSERT_EQUAL_STRING("",out);
+}
+
 void testCivilDateMath() {
   TEST_ASSERT_EQUAL(static_cast<std::int64_t>(0),
                     messagelogic::daysFromCivil(1970, 1, 1));
@@ -404,6 +427,7 @@ int main() {
   RUN_TEST(testTimeLabelSameDay);
   RUN_TEST(testTimeLabelJustNowAndYesterday);
   RUN_TEST(testTimeLabelOlderDateAndInvalid);
+  RUN_TEST(testTimeLabelLocalDstAndMidnight);
   RUN_TEST(testCivilDateMath);
   RUN_TEST(testPopupVerdict);
   RUN_TEST(testCopyPreviewUtf8DoesNotSplitSequences);

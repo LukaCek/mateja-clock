@@ -62,9 +62,14 @@ static void test_bounce_rejects_pending_off() {
   TEST_ASSERT_EQUAL(Decision::kPending, guard.observe(1, false, 1100));
   TEST_ASSERT_EQUAL(Decision::kBounceRejected, guard.observe(2, true, 1200));
   TEST_ASSERT_EQUAL(State::kRejected, guard.state());
-  // Terminal state ignores further observations.
-  TEST_ASSERT_EQUAL(Decision::kNone, guard.observe(3, false, 1300));
-  TEST_ASSERT_EQUAL(Decision::kNone, guard.poll(1400));
+  // A new distinct OFF after the returned ON is a fresh edge. It has
+  // to satisfy its own full protection window confirmation, not reuse counts.
+  TEST_ASSERT_EQUAL(Decision::kNone, guard.observe(2, false, 1250));
+  TEST_ASSERT_EQUAL(Decision::kPending, guard.observe(3, false, 1300));
+  TEST_ASSERT_EQUAL_UINT8(1, guard.offObservationCount());
+  TEST_ASSERT_EQUAL(Decision::kPending, guard.poll(1400));
+  TEST_ASSERT_EQUAL(Decision::kPending, guard.observe(4, false, 1450));
+  TEST_ASSERT_EQUAL(Decision::kConfirmed, guard.observe(5, false, 1650));
 }
 
 static void test_confirmation_timeout_keeps_ringing() {
@@ -77,6 +82,11 @@ static void test_confirmation_timeout_keeps_ringing() {
   // The hard timeout finally gives up and keeps the alarm ringing.
   TEST_ASSERT_EQUAL(Decision::kTimedOut, guard.poll(2200));
   TEST_ASSERT_EQUAL(State::kTimedOut, guard.state());
+  // Stable OFF observations after timeout do not represent a new user edge.
+  TEST_ASSERT_EQUAL(Decision::kNone, guard.observe(2, false, 2500));
+  TEST_ASSERT_EQUAL(Decision::kNone, guard.observe(3, true, 3000));
+  TEST_ASSERT_EQUAL(Decision::kNone, guard.observe(3, false, 3100));
+  TEST_ASSERT_EQUAL(Decision::kImmediate, guard.observe(4, false, 3200));
 }
 
 static void test_off_after_protection_window_is_immediate() {

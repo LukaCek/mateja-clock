@@ -11,6 +11,7 @@ def test_sound_selection_atomic_recovery(tmp_path):
     harness=tmp_path/"sound.cpp"
     harness.write_text(r'''
 #include "SoundLogic.h"
+#include "SoundIndex.h"
 #include <cassert>
 #include <map>
 #include <string>
@@ -31,9 +32,9 @@ struct File {
 };
 struct Card {
     std::map<std::string,std::string> files;
-    bool failTempPublish=false;
+    bool failTempPublish=false,failOwnRemove=false;unsigned ownRemoves=0;
     bool exists(const char* x){return files.count(x)!=0;}
-    bool remove(const char* x){return files.erase(x)!=0;}
+    bool remove(const char* x){if(std::string(x).find("/clock/audio/own_")==0){++ownRemoves;if(failOwnRemove)return false;}return files.erase(x)!=0;}
     File open(const char* x,int mode){return {mode==FILE_WRITE||exists(x)?&files[x]:nullptr,0};}
     bool rename(const char* from,const char* to){
         if(failTempPublish && std::string(from).find(".tmp")!=std::string::npos){failTempPublish=false;return false;}
@@ -41,8 +42,10 @@ struct Card {
         files[to]=files.at(from);remove(from);return true;
     }
 } SD;
-struct SdArbiter {struct Guard{bool acquired(){return true;}};};
+bool lockAllowed=true;struct SdArbiter {struct Guard{bool acquired(){return lockAllowed;}};};
 struct AlarmAudio {
+    soundlogic::SoundIndex soundIndex_;File soundDirectory_;
+    void pauseSoundIndex(bool=false){}
     bool mediaAvailable_=false,playing_=false,preview_=false;
     bool isPlaying() const {return playing_||preview_;}
     void stopPreview(){preview_=false;}
@@ -51,6 +54,8 @@ struct AlarmAudio {
     void setMediaAvailable(bool);
     void loadSoundSelection();
     bool selectSound(const char*,const char*);
+    enum class DeleteSoundResult:uint8_t {Removed,RemovedSelected,Rejected,Missing,SelectionFailed,RemoveFailed,RemoveFailedDefault};
+    DeleteSoundResult deleteOwnSound(const char*,const char*);
 };
 ''' + production + r'''
 int main(int argc,char** argv){
@@ -90,6 +95,34 @@ int main(int argc,char** argv){
     assert(!strcmp(afterDefault.selectedChoice_.id,"default")&&!afterDefault.selectedSoundPath_[0]);
     assert(!afterDefault.selectSound("../alarm","1.1.7"));
     assert(SD.files[kSoundSelection]=="default -\n");
+    using R=AlarmAudio::DeleteSoundResult;
+    const char* own1="/clock/audio/own_test_01234567-1.0.0.wav",*own2="/clock/audio/own_other_89abcdef-1.0.0.wav";
+    const char* own3="/clock/audio/own_broken_11111111-1.0.0.wav",*wrong="/clock/audio/own_other_89abcdef-2.0.0.wav";
+    SD.files[own1]=wav;SD.files[own2]=wav;SD.files[own3]="not WAV";SD.files[wrong]=wav;SD.files[second]=wav;
+    soundlogic::Choice c1{},c2{};strcpy(c1.id,"own_test_01234567");strcpy(c1.version,"1.0.0");strcpy(c2.id,"own_other_89abcdef");strcpy(c2.version,"1.0.0");
+    afterDefault.soundIndex_.add(c1);afterDefault.soundIndex_.add(c2);const auto originalIndex=afterDefault.soundIndex_.generation;
+    assert(!soundlogic::ownUpload("default","")&&!soundlogic::ownUpload("morning_dew","1.0.0")&&!soundlogic::ownUpload("own_x_ABCDEFGH","1.0.0")&&!soundlogic::ownUpload("own_other_89abcdef","2.0.0")&&!soundlogic::ownUpload("../own_test_01234567","1.0.0"));
+    assert(afterDefault.deleteOwnSound("forest_dawn","1.1.7")==R::Rejected&&SD.exists(second));
+    assert(afterDefault.deleteOwnSound("own_other_89abcdef","2.0.0")==R::Rejected&&SD.exists(wrong));
+    assert(afterDefault.deleteOwnSound("own_broken_11111111","1.0.0")==R::Rejected&&SD.exists(own3));
+    afterDefault.preview_=true;assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::Rejected&&SD.exists(own1));afterDefault.preview_=false;
+    afterDefault.playing_=true;assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::Rejected&&SD.exists(own1));afterDefault.playing_=false;
+    lockAllowed=false;assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::Rejected&&SD.exists(own1));lockAllowed=true;
+    assert(SD.ownRemoves==0&&afterDefault.soundIndex_.generation==originalIndex);
+    // Selected file deletion must first durably commit fallback. Inject failed rename.
+    assert(afterDefault.selectSound(c1.id,c1.version));SD.failTempPublish=true;
+    assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::SelectionFailed&&SD.exists(own1)&&SD.ownRemoves==0&&!strcmp(afterDefault.selectedChoice_.id,c1.id));
+    AlarmAudio afterFailedDelete;afterFailedDelete.setMediaAvailable(true);assert(!strcmp(afterFailedDelete.selectedChoice_.id,c1.id));
+    // Removal fault after commit leaves file and exact safe default persisted.
+    SD.failOwnRemove=true;assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::RemoveFailedDefault&&SD.exists(own1)&&SD.ownRemoves==1&&!strcmp(afterDefault.selectedChoice_.id,"default"));SD.failOwnRemove=false;
+    AlarmAudio afterFallback;afterFallback.setMediaAvailable(true);assert(!strcmp(afterFallback.selectedChoice_.id,"default")&&!afterFallback.selectedSoundPath_[0]);
+    assert(afterDefault.selectSound(c1.id,c1.version));assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::RemovedSelected&&!SD.exists(own1)&&SD.exists(own2)&&SD.exists(second)&&SD.exists(wrong));
+    assert(afterDefault.soundIndex_.count==1&&!strcmp(afterDefault.soundIndex_.rows[0].id,c2.id));
+    AlarmAudio afterDelete;afterDelete.setMediaAvailable(true);assert(!strcmp(afterDelete.selectedChoice_.id,"default")&&!afterDelete.selectedSoundPath_[0]);
+    const auto writes=SD.ownRemoves;assert(afterDefault.deleteOwnSound(c1.id,c1.version)==R::Missing&&SD.ownRemoves==writes);
+    // Unselected delete never modifies the selection file.
+    const auto selection=SD.files[kSoundSelection];assert(afterDefault.deleteOwnSound(c2.id,c2.version)==R::Removed&&!SD.exists(own2)&&SD.files[kSoundSelection]==selection&&afterDefault.soundIndex_.count==0);
+
 }
 ''')
     binary=tmp_path/"sound"

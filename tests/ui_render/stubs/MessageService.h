@@ -11,6 +11,10 @@ class MessageService : public MessageStatusProvider {
  };
  struct Fixture {Summary summary; std::string body; bool detailAvailable=true;};
  std::vector<Fixture> rows;
+ struct Arrival{uint32_t generation=0,channel=0;char id[messagelogic::kMaxIdBytes]{};};
+ Arrival arrival{};
+ const Arrival& latestArrival()const{return arrival;}
+ void noteArrival(const Summary& s){++arrival.generation;arrival.channel=s.channel;snprintf(arrival.id,sizeof(arrival.id),"%s",s.id);}
  MessageStatus status() const override {
    uint16_t n=0;for(auto& r:rows)if(!r.summary.read)++n;return MessageStatus{n};
  }

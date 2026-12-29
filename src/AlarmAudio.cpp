@@ -1,4 +1,5 @@
 #include "AlarmAudio.h"
+#include "DiagnosticLog.h"
 
 #include <SD.h>
 #include <driver/i2s.h>
@@ -133,7 +134,7 @@ bool AlarmAudio::begin() {
   muteOutput();
   audio_.forceMono(true);
   setVolume(volume_);
-  Serial.println("[ALARM_AUDIO] idle gpio=26 level=low dac=i2s_disabled");
+  DIAG_PRINTLN("[ALARM_AUDIO] idle gpio=26 level=low dac=i2s_disabled");
   return true;
 }
 
@@ -143,7 +144,7 @@ void AlarmAudio::start(uint8_t volume) {
   // even be connected, stay silent and let the uniform fallback deadline fire.
   if (!startExternal()) {
     fallbackReason_ = "wav_connect_failed";
-    Serial.println("[ALARM_AUDIO] WAV unavailable; melody fallback pending");
+    DIAG_PRINTLN("[ALARM_AUDIO] WAV unavailable; melody fallback pending");
   }
 }
 
@@ -154,7 +155,7 @@ void AlarmAudio::startForWorkerCancellation(uint8_t volume,
   if (workerQuiescent) {
     if (!startExternal()) {
       fallbackReason_ = "wav_connect_failed";
-      Serial.println("[ALARM_AUDIO] WAV unavailable; melody fallback pending");
+      DIAG_PRINTLN("[ALARM_AUDIO] WAV unavailable; melody fallback pending");
     }
     return;
   }
@@ -175,14 +176,14 @@ bool AlarmAudio::tryDeferredExternal(bool workerQuiescent) {
   externalTakeoverPending_ = false;
   if (!startExternal()) {
     fallbackReason_ = "wav_connect_failed";
-    Serial.println("[ALARM_AUDIO] deferred WAV unavailable; fallback pending");
+    DIAG_PRINTLN("[ALARM_AUDIO] deferred WAV unavailable; fallback pending");
     return false;
   }
   return true;
 }
 
 void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
-  stopPreview();
+  stopPreview();pauseSoundIndex();
   melodyPlayer_.stop();
   melodyActive_ = false;
   if (external_) {
@@ -223,7 +224,7 @@ void AlarmAudio::prepareStart(uint8_t volume, uint32_t recognizedAtMs) {
 void AlarmAudio::acquireWavWifiOverride() {
   AudioWifiDriver driver;
   if (wifiSleepGuard_.acquire(driver) && wifiSleepGuard_.held()) {
-    Serial.println("[ALARM_AUDIO_WIFI] modem sleep temporarily disabled");
+    DIAG_PRINTLN("[ALARM_AUDIO_WIFI] modem sleep temporarily disabled");
   }
   // Network unavailable or set failed: continue the alarm unchanged.
 }
@@ -232,9 +233,9 @@ void AlarmAudio::restoreWavWifiOverride() {
   wifiRestoreAttemptMs_ = millis();
   AudioWifiDriver driver;
   if (wifiSleepGuard_.release(driver)) {
-    Serial.println("[ALARM_AUDIO_WIFI] original modem sleep restored/released");
+    DIAG_PRINTLN("[ALARM_AUDIO_WIFI] original modem sleep restored/released");
   } else {
-    Serial.println("[ALARM_AUDIO_WIFI] restore pending; will retry while idle");
+    DIAG_PRINTLN("[ALARM_AUDIO_WIFI] restore pending; will retry while idle");
   }
 }
 #endif
@@ -295,6 +296,7 @@ bool writeSoundSelection(const soundlogic::Choice& choice) {
 }
 
 void AlarmAudio::setMediaAvailable(bool available) {
+  pauseSoundIndex();soundIndex_.clear();
   mediaAvailable_=available;
   if (!available) stopPreview();
   if (!isPlaying()) loadSoundSelection();
@@ -335,65 +337,58 @@ bool AlarmAudio::selectSound(const char* id,const char* version) {
   return true;
 }
 
-size_t AlarmAudio::listSounds(soundlogic::Choice* out,size_t capacity,bool& truncated) const {
-  truncated=false;
-  if(!out||!capacity) { truncated=true; return 0; }
-  out[0]=soundlogic::Choice{};
-  snprintf(out[0].id,sizeof(out[0].id),"default");
-  size_t count=1;
-  if(!mediaAvailable_) return count;
-  if(isPlaying()) { truncated=true; return count; }
-  SdArbiter::Guard guard;
-  if(!guard.acquired()) { truncated=true; return count; }
-  auto directory=SD.open("/clock/audio",FILE_READ);
-  if(!directory||!directory.isDirectory()) { directory.close(); return count; }
-  unsigned scanned=0;
-  const uint32_t started=millis();
-  for(auto entry=directory.openNextFile();entry;entry=directory.openNextFile()) {
-    if(++scanned>128 || millis()-started>=120U) { truncated=true; entry.close(); break; }
-    soundlogic::Choice choice;
-    if(soundlogic::parseFilename(entry.name(),choice)&&validSoundFile(entry)) {
-      if(count>=capacity) { truncated=true; entry.close(); break; }
-      out[count++]=choice;
-    }
-    entry.close();
+AlarmAudio::DeleteSoundResult AlarmAudio::deleteOwnSound(const char* id,const char* version){
+  using R=DeleteSoundResult;
+  if(isPlaying()||!mediaAvailable_||!soundlogic::ownUpload(id,version))return R::Rejected;
+  soundlogic::Choice choice{};snprintf(choice.id,sizeof(choice.id),"%s",id);snprintf(choice.version,sizeof(choice.version),"%s",version);
+  char path[96];if(!soundlogic::path(choice.id,choice.version,path,sizeof(path)))return R::Rejected;
+  SdArbiter::Guard guard;if(!guard.acquired()||isPlaying())return R::Rejected;
+  // Directory iteration and one exact mutation are serialized under the SD
+  // arbiter. The prior index cannot retain an open directory during removal.
+  if(soundDirectory_)soundDirectory_.close();
+  if(!SD.exists(path)){soundIndex_.remove(choice);return R::Missing;}
+  if(!installedSound(choice,path,sizeof(path)))return R::Rejected;
+  soundlogic::Choice persisted{};const bool hasPersisted=readSoundSelection(kSoundSelection,persisted)||readSoundSelection(kSoundPrevious,persisted);
+  const bool selected=(!strcmp(selectedChoice_.id,choice.id)&&!strcmp(selectedChoice_.version,choice.version))||
+      (hasPersisted&&!strcmp(persisted.id,choice.id)&&!strcmp(persisted.version,choice.version));
+  if(selected){
+    // Never delete the active sound until the same normal selection record
+    // is durably replaced and read back. The default retains WAV/fallback.
+    soundlogic::Choice def{};snprintf(def.id,sizeof(def.id),"default");
+    if(!writeSoundSelection(def))return R::SelectionFailed;
+    selectedChoice_=def;selectedSoundPath_[0]=0;
   }
-  directory.close(); return count;
+  if(!SD.remove(path)||SD.exists(path))return selected?R::RemoveFailedDefault:R::RemoveFailed;
+  soundIndex_.remove(choice);return selected?R::RemovedSelected:R::Removed;
 }
 
-size_t AlarmAudio::listSoundsPage(soundlogic::Choice* out, size_t capacity,
-                                 size_t offset, size_t& total, bool& truncated) const {
-  total = 0;
-  truncated = false;
-  if (!out || !capacity) { truncated = true; return 0; }
-  size_t copied = 0;
-  const auto append = [&](const soundlogic::Choice& choice) {
-    if (total >= offset && copied < capacity) out[copied++] = choice;
-    ++total;
-  };
-  soundlogic::Choice def;
-  snprintf(def.id,sizeof(def.id),"default");
-  append(def);
-  if (!mediaAvailable_) return copied;
-  if (isPlaying()) { truncated = true; return copied; }
-  SdArbiter::Guard guard;
-  if (!guard.acquired()) { truncated = true; return copied; }
-  auto directory = SD.open("/clock/audio",FILE_READ);
-  if (!directory || !directory.isDirectory()) { directory.close(); return copied; }
-  unsigned scanned = 0;
-  const uint32_t started = millis();
-  for (auto entry = directory.openNextFile(); entry; entry = directory.openNextFile()) {
-    if (++scanned > 128 || millis()-started >= 120U) {
-      truncated = true;
-      entry.close();
-      break;
-    }
-    soundlogic::Choice choice;
-    if (soundlogic::parseFilename(entry.name(),choice) && validSoundFile(entry)) append(choice);
-    entry.close();
-  }
-  directory.close();
-  return copied;
+size_t AlarmAudio::listSounds(soundlogic::Choice* out,size_t capacity,bool& truncated) const {
+  size_t total=0;auto n=listSoundsPage(out,capacity,0,total,truncated);truncated=truncated||total>capacity;return n;
+}
+size_t AlarmAudio::listSoundsPage(soundlogic::Choice* out,size_t capacity,size_t offset,size_t& total,bool& truncated) const {
+  auto n=soundIndex_.page(out,capacity,offset,total,truncated);
+  if(!mediaAvailable_)truncated=false;
+  return n;
+}
+void AlarmAudio::pauseSoundIndex(bool rescan){
+  SdArbiter::Guard guard;if(!guard.acquired())return;
+  if(soundDirectory_)soundDirectory_.close();
+  if(rescan&&soundIndex_.complete){soundIndex_.complete=false;soundIndex_.capped=false;++soundIndex_.generation;}
+}
+void AlarmAudio::serviceSoundIndex(bool allowed){
+  if(!allowed||isPlaying()||!mediaAvailable_){if(soundDirectory_)pauseSoundIndex();return;}
+  if(soundIndex_.complete||millis()-soundScanAt_<100)return;
+  soundScanAt_=millis();SdArbiter::Guard guard;if(!guard.acquired())return;
+  // One directory entry per service call, no mutex held between calls.
+  if(!soundDirectory_){soundDirectory_=SD.open("/clock/audio",FILE_READ);if(!soundDirectory_||!soundDirectory_.isDirectory()){soundDirectory_.close();return;}return;}
+  auto entry=soundDirectory_.openNextFile();
+  if(!entry){soundDirectory_.close();soundIndex_.finish();return;}
+  soundlogic::Choice c;if(soundlogic::parseFilename(entry.name(),c)&&validSoundFile(entry))soundIndex_.add(c);
+  entry.close();if(soundIndex_.capped){soundDirectory_.close();soundIndex_.finish();}
+}
+void AlarmAudio::noteSavedSound(const char* id,const char* version){
+  soundlogic::Choice c;snprintf(c.id,sizeof(c.id),"%s",id);snprintf(c.version,sizeof(c.version),"%s",version);
+  if(soundlogic::validId(c.id))soundIndex_.add(c,true);
 }
 
 bool AlarmAudio::soundInstalled(const soundlogic::Choice& choice) const {
@@ -421,7 +416,7 @@ bool AlarmAudio::startExternal() {
   const bool admitted = ntfyowner::admitWavStartup(free,largest,inputBufferProvedRetained_);
 #endif
   if (!admitted) {
-    Serial.printf("[ALARM_AUDIO_MEMORY] WAV admission refused free=%lu largest=%lu retained_proof=%u caps=0x1800\n",
+    DIAG_PRINTF("[ALARM_AUDIO_MEMORY] WAV admission refused free=%lu largest=%lu retained_proof=%u caps=0x1800\n",
       (unsigned long)free,(unsigned long)largest,unsigned(inputBufferProvedRetained_));
     return false;
   }
@@ -454,7 +449,7 @@ bool AlarmAudio::startExternal() {
   if(!connected && path==selectedSoundPath_) {
     audio_.stopSong();
     path=kAlarmPath;
-    Serial.println("[ALARM_AUDIO] selected WAV failed; retrying default");
+    DIAG_PRINTLN("[ALARM_AUDIO] selected WAV failed; retrying default");
     connected=connect(path);
   }
   if (!connected) {
@@ -488,7 +483,7 @@ bool AlarmAudio::startExternal() {
 }
 
 bool AlarmAudio::startPreview(const soundlogic::Choice& choice, uint8_t volume) {
-  stopPreview();
+  stopPreview();pauseSoundIndex();
   previewFailed_ = false;
   const uint32_t now = millis();
   if (playing_ || !mediaAvailable_) { previewFailed_ = true; return false; }
@@ -549,7 +544,7 @@ bool AlarmAudio::startPreview(const soundlogic::Choice& choice, uint8_t volume) 
     previewFailed_ = true;
     return false;
   }
-  Serial.printf("[SOUND_PREVIEW] started volume=%u limit_ms=%u\n",
+  DIAG_PRINTF("[SOUND_PREVIEW] started volume=%u limit_ms=%u\n",
                 unsigned(volume_), unsigned(soundpreview::kPlaybackLimitMs));
   return true;
 }
@@ -566,7 +561,7 @@ void AlarmAudio::stopPreview() {
 #if defined(MATEJA_TINY_PCM_WAV)
   restoreWavWifiOverride();
 #endif
-  Serial.println("[SOUND_PREVIEW] stopped");
+  DIAG_PRINTLN("[SOUND_PREVIEW] stopped");
 }
 
 void AlarmAudio::setVolume(uint8_t volume) {
@@ -652,7 +647,7 @@ void AlarmAudio::update() {
           firstAudibleStarted_ = true;
           firstAudibleStartMs_ = now;
         }
-        Serial.printf("[ALARM_AUDIO] WAV proved pos=%u ms=%lu\n",
+        DIAG_PRINTF("[ALARM_AUDIO] WAV proved pos=%u ms=%lu\n",
                       static_cast<unsigned>(pos),
                       static_cast<unsigned long>(recognitionToAudibleMs()));
       } else if (now - wavDeadlineBaseMs_ >= kAlarmWavFallbackDelayMs) {
@@ -823,7 +818,7 @@ void AlarmAudio::playMelody(const char* reason) {
     firstAudibleStarted_ = true;
     firstAudibleStartMs_ = millis();
   }
-  Serial.printf("[ALARM_AUDIO] fallback melody reason=%s audible_ms=%lu\n",
+  DIAG_PRINTF("[ALARM_AUDIO] fallback melody reason=%s audible_ms=%lu\n",
                 reason,
                 static_cast<unsigned long>(recognitionToAudibleMs()));
 }

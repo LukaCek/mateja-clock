@@ -43,7 +43,7 @@ bool Guard::statusRequestDue(std::uint32_t nowMs) const {
 
 Decision Guard::observe(std::uint32_t sequence, bool on,
                                std::uint32_t nowMs) {
-  if (state_ != State::kProtecting && state_ != State::kConfirming) {
+  if (state_ == State::kIdle || state_ == State::kConfirmed) {
     return Decision::kNone;
   }
   if (haveSequence_ && !sequenceIsNewer(sequence, lastSequence_)) {
@@ -54,12 +54,22 @@ Decision Guard::observe(std::uint32_t sequence, bool on,
   lastObservationAtMs_ = nowMs;
   lastObservationOn_ = on;
 
+  // A rejected bounce already observed a fresh ON. A timed-out OFF has
+  // not, so ignore subsequent OFF until a new ON proves a fresh edge.
+  // Never leave an entire ongoing alarm permanently unable to stop.
+  if (state_ == State::kTimedOut && !on) return Decision::kNone;
+  if (state_ == State::kRejected || state_ == State::kTimedOut) {
+    state_ = State::kProtecting;
+    offCount_ = 0;
+    firstOffAtMs_ = firstOffSequence_ = lastStatusRequestAtMs_ = 0;
+  }
+
   if (on) {
     if (state_ == State::kConfirming) {
       state_ = State::kRejected;
       return Decision::kBounceRejected;
     }
-    ++onCount_;
+    if (onCount_ < UINT8_MAX) ++onCount_;
     return Decision::kNone;
   }
 
@@ -74,7 +84,13 @@ Decision Guard::observe(std::uint32_t sequence, bool on,
     return Decision::kPending;
   }
 
-  ++offCount_;
+  // An incoming observation may precede the loop's poll(). Apply the same
+  // hard deadline here, so a late frame cannot confirm a timed-out edge.
+  if ((nowMs - firstOffAtMs_) >= kHardTimeoutMs) {
+    state_ = State::kTimedOut;
+    return Decision::kTimedOut;
+  }
+  if (offCount_ < UINT8_MAX) ++offCount_;
   return confirmCheck(nowMs);
 }
 

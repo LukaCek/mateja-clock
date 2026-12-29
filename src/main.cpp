@@ -1,4 +1,5 @@
 #include <Adafruit_GFX.h>
+#include "DiagnosticLog.h"
 #include <Adafruit_ST7789.h>
 #include <Arduino.h>
 #include <SD.h>
@@ -32,8 +33,11 @@
 #include "AnniversaryLogic.h"
 #include "AnniversaryState.h"
 #include "SetupPortal.h"
+#include "LocalMemoryStore.h"
 #include "PortalServices.h"
 #include "BrightnessService.h"
+#include "BatterySaver.h"
+#include "AnniversaryPreview.h"
 #include "StorageStats.h"
 #include "DeviceStore.h"
 #include "EmojiService.h"
@@ -90,6 +94,11 @@ PhotoProcessingWorker::State anniversaryProgressStage =
     PhotoProcessingWorker::State::kIdle;
 TimeService clockTime;
 BrightnessService brightness;
+powersaver::Policy batterySaver;
+#ifdef MATEJA_BATTERY_DIAGNOSTIC
+bool batterySimulated=false;
+uint16_t batterySimMv=0;
+#endif
 MessageService messageService;
 NtfyClient ntfyClient;
 #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
@@ -146,17 +155,21 @@ enum class ScreenMode : uint8_t {
   AnniversaryGallery,
   AnniversarySync,
   AnniversaryOpening,
+  AnniversaryPreviewInvitation,
+  AnniversaryPreviewGallery,
   Settings,
   LocalDate,
   LocalOta,
   LocalSound,
   PhoneSetup,
+  LocalUpload,
 };
 ScreenMode screenMode = ScreenMode::Home;
+anniversarypreview::Session anniversaryPreview;
 
 bool browsingMemories() {
   return screenMode == ScreenMode::AnniversaryOpening ||
-         screenMode == ScreenMode::AnniversaryGallery;
+         screenMode == ScreenMode::AnniversaryGallery || anniversaryPreview.active();
 }
 
 bool monthlySyncActive() {
@@ -179,7 +192,6 @@ bool volumeOverlayDirty = false;
 bool lastSwitchOn = false;
 bool switchKnown = false;
 
-char lastPopupMessageId[messagelogic::kMaxIdBytes] = {0};
 
 struct QueuedTouchTap {
   uint16_t x;
@@ -665,12 +677,12 @@ void recordSwitchObservation(bool on, std::uint32_t sequence,
 }
 
 void showHome() {
+  if(anniversaryPreview.active())anniversaryPreview.cancel();
   volumeOverlayVisible = volumeOverlayDirty = false;
   screenMode = ScreenMode::Home;
-  messagePopup.dismiss();
   homeScreen.refresh();
   markPhotoChanged();
-  Serial.printf("[SCREEN] home free_heap=%u\n", ESP.getFreeHeap());
+  DIAG_PRINTF("[SCREEN] home free_heap=%u\n", ESP.getFreeHeap());
 }
 
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
@@ -706,7 +718,7 @@ bool tinyWavCanOverlapTls(NetworkOwner owner) {
   // Let a cancelling TLS owner unwind in parallel only if current heap
   // also admits Tiny WAV. Never stop its socket from the alarm path.
   return (owner == NetworkOwner::Ntfy || owner == NetworkOwner::Ota ||
-          (owner == NetworkOwner::Setup && !setupPortal.active())) && ntfyClient.paused() &&
+          ((owner == NetworkOwner::Setup||owner==NetworkOwner::LocalMemory) && !setupPortal.active())) && ntfyClient.paused() &&
          tinywav::startupMemoryAvailable();
 #else
   (void)owner;
@@ -714,8 +726,18 @@ bool tinyWavCanOverlapTls(NetworkOwner owner) {
 #endif
 }
 
+#ifdef MATEJA_UI_ACCEPTANCE
+bool uiRamScheduled = false;
+uint32_t uiAlarmStartedAt = 0;
+#endif
 void showRinging() {
+  brightness.setPowerPercent(100);
+  batterySaver.activity(millis());
   const uint32_t recognizedAtMs = millis();
+#ifdef MATEJA_UI_ACCEPTANCE
+  if (uiRamScheduled || alarmService.origin()==alarmclock::AlarmOrigin::Test)
+    uiAlarmStartedAt=recognizedAtMs;
+#endif
   cancelSoundPreview();
   setupPortal.preempt();
 #if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
@@ -735,11 +757,11 @@ void showRinging() {
   captureAlarmAuditOnRinging(recognizedAtMs);
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
-    Serial.println("[DISPLAY] wake alarm");
+    DIAG_PRINTLN("[DISPLAY] wake alarm");
   }
+  anniversaryPreview.cancel();
   screenMode = ScreenMode::Ringing;
   volumeOverlayVisible = volumeOverlayDirty = false;
-  messagePopup.dismiss();
   const alarmclock::AlarmConfig& config = alarmService.config();
   const TimeService::Snapshot& now = clockTime.snapshot();
   const bool workerQuiescent = immichSync == nullptr ||
@@ -777,7 +799,7 @@ void showRinging() {
     Serial.printf("[PHOTO_WORKER] alarm recognized core=%d audible_ms=%lu\n",
                   xPortGetCoreID(), static_cast<unsigned long>(audibleMs));
   }
-  Serial.printf("[SCREEN] ringing free_heap=%u\n", ESP.getFreeHeap());
+  DIAG_PRINTF("[SCREEN] ringing free_heap=%u\n", ESP.getFreeHeap());
 }
 
 void showSnoozedHome(const char* inputLog) {
@@ -840,13 +862,13 @@ bool snoozeAlarm(alarmaudit::SnoozeSource source) {
   markAlarmAuditDirty();
   showSnoozedHome(nullptr);
   persistAlarmAudit();
-  Serial.printf("[ALARM_END] kind=snooze source=%s\n",
+  DIAG_PRINTF("[ALARM_END] kind=snooze source=%s\n",
                 alarmaudit::snoozeSourceName(source));
   return true;
 }
 
 void endAlarmBySwitch(alarmswitch::Decision decision) {
-  Serial.printf("[INPUT] switch=off decision=%s\n",
+  DIAG_PRINTF("[INPUT] switch=off decision=%s\n",
                 decision == alarmswitch::Decision::kConfirmed ? "confirmed"
                                                               : "immediate");
   if (alarmService.state() == alarmclock::AlarmState::Ringing ||
@@ -855,7 +877,7 @@ void endAlarmBySwitch(alarmswitch::Decision decision) {
   }
   alarmSwitchGuard.end();
   alarmService.setHardwareAllowed(false);
-  Serial.println("[INPUT] switch=off alarms_blocked");
+  DIAG_PRINTLN("[INPUT] switch=off alarms_blocked");
   if (screenMode == ScreenMode::Ringing) {
     showHome();
   } else if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
@@ -874,12 +896,12 @@ void handleSwitchDecision(alarmswitch::Decision decision) {
     case alarmswitch::Decision::kBounceRejected:
       alarmAuditRecord.confirmState = alarmaudit::ConfirmState::BounceRejected;
       markAlarmAuditDirty();
-      Serial.println("[INPUT] switch bounce rejected; alarm continues");
+      DIAG_PRINTLN("[INPUT] switch bounce rejected; alarm continues");
       break;
     case alarmswitch::Decision::kTimedOut:
       alarmAuditRecord.confirmState = alarmaudit::ConfirmState::TimedOut;
       markAlarmAuditDirty();
-      Serial.println("[INPUT] switch confirmation timeout; alarm continues");
+      DIAG_PRINTLN("[INPUT] switch confirmation timeout; alarm continues");
       break;
     default:
       break;
@@ -888,48 +910,35 @@ void handleSwitchDecision(alarmswitch::Decision decision) {
 
 void showMessagesList() {
   screenMode = ScreenMode::MessagesList;
-  messagePopup.dismiss();
   messagesListScreen.draw();
   Serial.printf("[SCREEN] messages_list free_heap=%u\n", ESP.getFreeHeap());
 }
 
-void drawAnniversaryInvitation() {
+// Production invitation and the read-only preview share the exact visual
+// renderer; only the date label, counts and top-right action differ.
+void drawAnniversaryInvitationView(const char* label,int months,unsigned count,bool preview){
   using namespace clockui;
-  screenMode = ScreenMode::AnniversaryInvitation;
   display.fillScreen(background);
   button(display,266,8,44,40,panel);
-  envelope(display,277,20);
-  const auto& now = clockTime.snapshot();
-  const char* month=home::slovenianMonth(now.month);
-  char value[64];
-  if(now.valid && month) snprintf(value,sizeof(value),"11. %s",month);
-  else snprintf(value,sizeof(value),"Mesečnica");
-  font(unicodeText,u8g2_font_6x12_te,muted);
-  center(unicodeText,160,29,value);
+  if(preview){font(unicodeText,u8g2_font_helvB14_te,ink,panel);center(unicodeText,288,34,"X");}
+  else envelope(display,277,20);
+  font(unicodeText,u8g2_font_6x12_te,muted);center(unicodeText,160,29,label);
   heart(display,160,52,9);
-  font(unicodeText,u8g2_font_helvB18_te);
-  center(unicodeText,160,102,u8"Najini spomini");
-  const auto localDate=anniversary::fromLocalSnapshot(
-      now.valid,now.year,now.month,now.day,now.hour,now.minute);
-  const int months=anniversary::completedCalendarMonths(
-      anniversaryState.relationshipDate(),localDate);
-  font(unicodeText,u8g2_font_helvR12_te,muted);
-  if(months>=0) {
-    snprintf(value,sizeof(value),"%d mesecev skupaj",months);
-    center(unicodeText,160,127,value);
-  }
-  const unsigned count=anniversaryState.revealCount();
-  if(count) {
-    font(unicodeText,u8g2_font_helvB14_te,rose);
-    snprintf(value,sizeof(value),u8"Novih spominov: %u",count);
-    center(unicodeText,160,162,value);
-  } else {
-    center(unicodeText,160,162,u8"Za zdaj še ni novih spominov");
-  }
-  button(display,22,187,276,43,rose);
-  font(unicodeText,u8g2_font_helvB14_te,background,rose);
+  font(unicodeText,u8g2_font_helvB18_te);center(unicodeText,160,102,u8"Najini spomini");
+  char value[64];font(unicodeText,u8g2_font_helvR12_te,muted);
+  if(months>=0){snprintf(value,sizeof(value),"%d mesecev skupaj",months);center(unicodeText,160,127,value);}
+  if(count){font(unicodeText,u8g2_font_helvB14_te,rose);snprintf(value,sizeof(value),u8"Novih spominov: %u",count);center(unicodeText,160,162,value);}
+  else center(unicodeText,160,162,u8"Za zdaj še ni novih spominov");
+  button(display,22,187,276,43,rose);font(unicodeText,u8g2_font_helvB14_te,background,rose);
   center(unicodeText,160,215,count?u8"Poglej spomine":"V redu");
-  anniversaryNextPollMs = millis() + anniversary::kInvitationPollMs;
+}
+void drawAnniversaryInvitation() {
+  screenMode=ScreenMode::AnniversaryInvitation;
+  const auto& now=clockTime.snapshot();const char* month=home::slovenianMonth(now.month);
+  char label[32];if(now.valid&&month)snprintf(label,sizeof(label),"11. %s",month);else snprintf(label,sizeof(label),"Mesečnica");
+  const auto localDate=anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day,now.hour,now.minute);
+  drawAnniversaryInvitationView(label,anniversary::completedCalendarMonths(anniversaryState.relationshipDate(),localDate),anniversaryState.revealCount(),false);
+  anniversaryNextPollMs=millis()+batterySaver.optionalInterval(anniversary::kInvitationPollMs);
 }
 
 void galleryError() {
@@ -950,6 +959,27 @@ void finishGallery() {
   showHome();
 }
 
+void drawAnniversaryGalleryControls(unsigned index,unsigned count,bool preview){
+  using namespace clockui;
+  display.fillRoundRect(preview?80:121,8,preview?160:78,25,8,background);
+  font(unicodeText,u8g2_font_helvB10_te,ink);
+  char position[24];
+  std::snprintf(position,sizeof(position),preview?"Predogled: %u / %u":"%u / %u",index+1,count);
+  center(unicodeText,160,25,position);
+  display.fillRect(0,195,320,45,background);
+  button(display,8,201,58,32,panel);
+  arrow(display,37,216,false,index?ink:border);
+  button(display,80,201,88,32,panel);
+  button(display,181,201,46,32,panel);
+  arrow(display,204,216,true,
+        index+1<count?ink:border);
+  button(display,239,201,73,32,rose);
+  font(unicodeText,u8g2_font_helvB12_te,ink,panel);
+  center(unicodeText,124,222,"Nazaj");
+  font(unicodeText,u8g2_font_helvB12_te,background,rose);
+  center(unicodeText,275,222,u8"Končaj");
+}
+
 void showAnniversaryGallery() {
   if (anniversaryState.revealCount() == 0) {
     finishGallery();
@@ -965,25 +995,7 @@ void showAnniversaryGallery() {
   screenMode = ScreenMode::AnniversaryGallery;
   Serial.printf("[ANNIVERSARY] rendered=%u count=%u\n",
                 anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  using namespace clockui;
-  display.fillRoundRect(121,8,78,25,8,background);
-  font(unicodeText,u8g2_font_helvB10_te,ink);
-  char position[24];
-  std::snprintf(position, sizeof(position), "%u / %u",
-                anniversaryGalleryIndex + 1, anniversaryState.revealCount());
-  center(unicodeText,160,25,position);
-  display.fillRect(0,195,320,45,background);
-  button(display,8,201,58,32,panel);
-  arrow(display,37,216,false,anniversaryGalleryIndex?ink:border);
-  button(display,80,201,88,32,panel);
-  button(display,181,201,46,32,panel);
-  arrow(display,204,216,true,
-        anniversaryGalleryIndex+1<anniversaryState.revealCount()?ink:border);
-  button(display,239,201,73,32,rose);
-  font(unicodeText,u8g2_font_helvB12_te,ink,panel);
-  center(unicodeText,124,222,"Nazaj");
-  font(unicodeText,u8g2_font_helvB12_te,background,rose);
-  center(unicodeText,275,222,u8"Končaj");
+  drawAnniversaryGalleryControls(anniversaryGalleryIndex,anniversaryState.revealCount(),false);
 }
 
 void drawAnniversarySync() {
@@ -1017,14 +1029,83 @@ void drawAnniversarySync() {
   center(unicodeText,160,186,stage);
 }
 
+// Foreground local-original upload, independent from anniversary sync.
+// A real byte percentage is shown only while transmitting the original.
+void drawLocalUpload(const localupload::Progress& p,bool full){
+  if(brightness.screenBlanked())return;
+  using namespace clockui;
+  if(full){display.fillScreen(background);heart(display,160,29,6);font(unicodeText,u8g2_font_helvB14_te);center(unicodeText,160,64,u8"Nalaganje spominov v album");button(display,94,199,132,34,panel);font(unicodeText,u8g2_font_helvB12_te,ink,panel);center(unicodeText,160,221,u8"Prekliči");}
+  display.fillRect(15,76,290,113,background);char text[48];font(unicodeText,u8g2_font_helvB12_te,ink);snprintf(text,sizeof(text),"Dodano v album: %u",p.completed);center(unicodeText,160,94,text);
+  font(unicodeText,u8g2_font_helvR12_te,muted);
+  if(p.item){snprintf(text,sizeof(text),"Fotografija %u/%u · Poskus %u",p.item,p.total,p.attempt);center(unicodeText,160,119,text);}
+  const char* stage=p.stage==localupload::Stage::Verify?u8"Preverjam original…":p.stage==localupload::Stage::Album?u8"Preverjam album…":p.stage==localupload::Stage::Associate?u8"Dodajam v album…":p.stage==localupload::Stage::RetryWait?u8"Čakam na ponovni poskus…":u8"Čakam na povezavo…";
+  if(p.stage==localupload::Stage::Upload&&p.bytes){const unsigned pct=localupload::percentage(p.uploaded,p.bytes);snprintf(text,sizeof(text),"Prenašam original · %u%%",pct);center(unicodeText,160,146,text);display.fillRoundRect(30,157,260,10,5,panel);if(pct)display.fillRoundRect(30,157,std::max(1U,pct*260U/100U),10,5,rose);snprintf(text,sizeof(text),"%u / %u B",unsigned(p.uploaded),unsigned(p.bytes));font(unicodeText,u8g2_font_6x12_te,muted);center(unicodeText,160,184,text);}
+  else center(unicodeText,160,151,stage);
+}
+// Terminal view is a short, nonblocking acknowledgement of the exact
+// confirmed count. Local originals remain on SD even for uncertain results.
+void drawLocalUploadSummary(const localupload::Progress& p){
+  if(brightness.screenBlanked())return;
+  using namespace clockui;
+  display.fillScreen(background);heart(display,160,29,6);
+  font(unicodeText,u8g2_font_helvB14_te,ink);
+  center(unicodeText,160,64,p.reason==localupload::Reason::Success?u8"Spomini so v albumu":u8"Spomini čakajo");
+  char text[48];font(unicodeText,u8g2_font_helvB12_te,ink);
+  snprintf(text,sizeof(text),"Dodano v album: %u/%u",p.completed,p.total);center(unicodeText,160,98,text);
+  const unsigned remaining=p.total>p.completed?p.total-p.completed:0;
+  if(remaining){snprintf(text,sizeof(text),"Na uri ostaja: %u",remaining);center(unicodeText,160,125,text);}
+  const char* reason=p.reason==localupload::Reason::Memory?u8"Premalo pomnilnika":p.reason==localupload::Reason::Network?u8"Težava pri povezavi ali prenosu":p.reason==localupload::Reason::Timeout?u8"Čas za prenos je potekel":p.reason==localupload::Reason::Rejected?u8"Album ali datoteka zavrnjena":p.reason==localupload::Reason::Pending?u8"Čaka na potrditev prenosa":u8"Vse fotografije potrjene";
+  font(unicodeText,u8g2_font_helvR12_te,muted);center(unicodeText,160,158,reason);
+  button(display,94,199,132,34,panel);font(unicodeText,u8g2_font_helvB12_te,ink,panel);center(unicodeText,160,221,u8"V redu");
+}
 void showMessageDetail(std::size_t index) {
   screenMode = ScreenMode::MessageDetail;
-  messagePopup.dismiss();
   messageDetail.open(index);
   messageDetail.draw();
   ntfyClient.requestAck();
   Serial.printf("[SCREEN] message_detail idx=%u free_heap=%u\n",
                 static_cast<unsigned>(index), ESP.getFreeHeap());
+}
+
+void drawAnniversaryPreviewInvitation(){
+  if(brightness.screenBlanked())return;
+  screenMode=ScreenMode::AnniversaryPreviewInvitation;
+  const auto& now=clockTime.snapshot();auto next=anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day);
+  char label[40]="PREDOGLED";
+  if(next.valid){if(next.day>=anniversary::kAnniversaryDay){if(++next.month>12){next.month=1;++next.year;}}next.day=anniversary::kAnniversaryDay;
+    const char* month=home::slovenianMonth(next.month-1);if(month)snprintf(label,sizeof(label),"Predogled: 11. %s",month);}
+  drawAnniversaryInvitationView(label,anniversary::completedCalendarMonths(anniversaryState.relationshipDate(),next),anniversaryPreview.count(),true);
+}
+void showAnniversaryPreviewGallery(){
+  if(brightness.screenBlanked())return;
+  char id[40]{};const char* status=nullptr;
+  if(!anniversaryPreview.gallery()||!localmem::galleryItem(anniversaryPreview.index(),true,id,status)||!photos.renderAssetId(id)){
+    anniversaryPreview.back();drawAnniversaryPreviewInvitation();
+    clockui::button(display,22,187,276,43,clockui::panel);clockui::font(unicodeText,u8g2_font_helvB12_te,clockui::ink);clockui::center(unicodeText,160,215,u8"Slika ni na voljo · poskusi znova");return;
+  }
+  screenMode=ScreenMode::AnniversaryPreviewGallery;
+  drawAnniversaryGalleryControls(anniversaryPreview.index(),anniversaryPreview.count(),true);
+}
+void closeAnniversaryPreview(){anniversaryPreview.cancel();showHome();}
+bool handleAnniversaryPreviewTap(uint16_t x,uint16_t y){
+  if(!anniversaryPreview.active())return false;
+  if(screenMode==ScreenMode::AnniversaryPreviewInvitation){
+    if(x>=260&&y<=60){closeAnniversaryPreview();return true;}
+    if(y>=187&&x>=22&&x<298){if(anniversaryPreview.open())showAnniversaryPreviewGallery();else closeAnniversaryPreview();}
+    return true;
+  }
+  if(screenMode==ScreenMode::AnniversaryPreviewGallery){
+    if(x>=235&&y>=195)closeAnniversaryPreview();
+    else if(x>=75&&x<175&&y>=195){anniversaryPreview.back();drawAnniversaryPreviewInvitation();}
+    else {anniversaryPreview.move(x<display.width()/2);showAnniversaryPreviewGallery();}
+    return true;
+  }
+  return false;
+}
+bool realAnniversaryTakesPriority(){
+  if(!anniversaryStateReady)return true;
+  const auto& now=clockTime.snapshot();const auto today=anniversary::fromLocalSnapshot(now.valid,now.year,now.month,now.day,now.hour,now.minute);
+  return anniversaryState.pending()||anniversaryState.invitationReady()||anniversary::anniversaryDue(anniversaryState.relationshipDate(),today,anniversaryState.monthKey());
 }
 
 bool requestSetup(bool restart = false) {
@@ -1065,9 +1146,10 @@ void refreshLocalSoundInstalled() {
     soundSettingsScreen.resetPage();
     n=alarmAudio.listSoundsPage(soundSettingsScreen.choices(),SoundSettingsScreen::capacity(),0,total,truncated);
   }
-  soundSettingsScreen.setChoices(n,total,truncated);
+  soundSettingsScreen.setChoices(n,total,truncated);soundSettingsScreen.setScanning(alarmAudio.soundIndexScanning());
 }
 void refreshLocalSoundCatalogMarkers() {
+  soundSettingsScreen.syncCatalogPage();
   if(!localSoundSafe()||alarmAudio.isPlaying()||!otaService||otaService->needsNetworkExclusivity())return;
   for(size_t row=0;row<SoundSettingsScreen::capacity();++row) {
     const auto* entry=otaService->catalogEntry(soundSettingsScreen.pageOffset()+row);
@@ -1098,11 +1180,27 @@ void drawLocalSound() {
   soundSettingsDrawAt=millis();
 }
 
+// Keep the modal action separate so both touch dispatch and its host test
+// execute exactly the same routing before the underlying Home controls.
+bool handleMessagePopupTap(uint16_t x,uint16_t y){
+  if(screenMode!=ScreenMode::Home||!messagePopup.active())return false;
+  std::size_t index=0;
+  const auto action=messagePopup.takeTap(x,y,index);
+  if(action==MessagePopup::Tap::Open)showMessageDetail(index);
+  else {volumeOverlayVisible=volumeOverlayDirty=false;homeScreen.refresh();}
+  return true;
+}
+
 void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
+  batterySaver.activity(millis());
+  brightness.setPowerPercent(batterySaver.brightnessPercent(millis(),screenMode==ScreenMode::Ringing||setupPortal.active()||screenMode==ScreenMode::LocalUpload||alarmAudio.isPlaying()||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity())));
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
-    Serial.println("[DISPLAY] wake touch");
-    if (monthlySyncActive()) {
+    DIAG_PRINTLN("[DISPLAY] wake touch");
+    if (screenMode==ScreenMode::LocalUpload) {const auto p=PortalServices::uploadBatchProgress();if(p.active)drawLocalUpload(p,true);else if(p.summary)drawLocalUploadSummary(p);else showHome();}
+    else if(screenMode==ScreenMode::AnniversaryPreviewInvitation)drawAnniversaryPreviewInvitation();
+    else if(screenMode==ScreenMode::AnniversaryPreviewGallery)showAnniversaryPreviewGallery();
+    else if (monthlySyncActive()) {
       drawAnniversarySync();
     } else if (anniversaryStateReady && anniversaryState.invitationReady()) {
       drawAnniversaryInvitation();
@@ -1126,18 +1224,19 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     const RingingScreen::Action action = ringingScreen.handleTap(x, y);
     if (action == RingingScreen::Action::Snooze) {
       if (snoozeAlarm(alarmaudit::SnoozeSource::Touch)) {
-        Serial.println("[INPUT] alarm snoozed");
+        DIAG_PRINTLN("[INPUT] alarm snoozed");
       }
     } else if (action == RingingScreen::Action::Stop) {
       if (stopAlarm(alarmaudit::StopSource::Touch)) {
         showHome();
-        Serial.println("[INPUT] alarm stopped");
+        DIAG_PRINTLN("[INPUT] alarm stopped");
       }
     }
     return;
   }
+  if (screenMode == ScreenMode::LocalUpload) {if(PortalServices::uploadBatchProgress().summary){PortalServices::cancelUploadBatch();showHome();return;}if(x>=94&&x<=226&&y>=199&&y<=233){PortalServices::cancelUploadBatch();showHome();}return;}
   if (screenMode == ScreenMode::PhoneSetup) {
-    if (x >= 175 && y >= 184) setupPortal.cancel();
+    if (x >= 175 && y >= 184) setupPortal.closeByUser();
     return;
   }
   if (screenMode == ScreenMode::Settings) {
@@ -1148,8 +1247,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     } else if (x >= 16 && x < 304 && y >= 54 && y < 108) {
       if (!requestSetup()) setupPortal.menu(display, unicodeText, true, home::batteryPercentFromMv(rtcLink.batteryMv()));
     } else if (y>=115 && y<170 && x>=16 && x<108) {
-      localSettingsScreens.beginDate(anniversaryState.relationshipDate(),anniversaryStateReady);
-      screenMode=ScreenMode::LocalDate;localSettingsScreens.drawDate();
+      if (!requestSetup()) setupPortal.menu(display, unicodeText, true, home::batteryPercentFromMv(rtcLink.batteryMv()));
     } else if (y>=115 && y<170 && x>=114 && x<206) {
       screenMode=ScreenMode::LocalOta;localOtaError=false;localOtaDrawAt=0;
       localSettingsScreens.drawOta(MATEJA_CLOCK_VERSION,otaService?otaService->status():"",otaService?otaService->available():"",otaService&&otaService->canQueuePortalRequest(),false);
@@ -1202,6 +1300,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     }
     drawLocalSound();return;
   }
+  if(handleAnniversaryPreviewTap(x,y))return;
   if (monthlySyncActive() || screenMode == ScreenMode::AnniversaryOpening) return;
   if (screenMode == ScreenMode::Home && anniversaryStateReady &&
       anniversaryState.invitationReady() && !(x >= 210 && y >= 155)) {
@@ -1225,7 +1324,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
       } else {
         alarmSettings.setSaveError(true);
         alarmSettings.draw();
-        Serial.println("[ALARM] settings save failed");
+        DIAG_PRINTLN("[ALARM] settings save failed");
       }
     } else {
       alarmSettings.startRepeatTracking(millis());
@@ -1283,20 +1382,12 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   }
   if (screenMode == ScreenMode::AnniversarySync) return;
 
+  if(handleMessagePopupTap(x,y))return;
+
   if (home::isHomeHeartTouch(x, y)) {
     brightness.blankScreen();
-    Serial.println("[DISPLAY] blanked");
+    DIAG_PRINTLN("[DISPLAY] blanked");
     return;
-  }
-
-  // Only the visible notification card opens a message. The sleep heart
-  // and alarm controls retain their usual touch behavior.
-  if (messagePopup.active() && messagePopup.contains(x,y)) {
-    const auto index = messagePopup.messageIndex();
-    if (index < messageService.count()) {
-      showMessageDetail(index);
-      return;
-    }
   }
 
   if (home::isSnoozeIndicatorTouch(
@@ -1304,7 +1395,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     alarmAudio.stop();
     if (alarmService.stop(clockTime.snapshot())) {
       showHome();
-      Serial.println("[INPUT] snooze cancelled");
+      DIAG_PRINTLN("[INPUT] snooze cancelled");
     }
     return;
   }
@@ -1324,7 +1415,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     alarmSettings.setHardwareAllowed(alarmService.hardwareAllowed());
     screenMode = ScreenMode::AlarmSettings;
     alarmSettings.draw();
-    Serial.printf("[SCREEN] alarm_settings free_heap=%u\n", ESP.getFreeHeap());
+    DIAG_PRINTF("[SCREEN] alarm_settings free_heap=%u\n", ESP.getFreeHeap());
     return;
   }
   if (photoStartResult != PhotoService::StartResult::kReady) {
@@ -1463,12 +1554,13 @@ void handlePhysicalInputs() {
   if (rtcLink.volumeKnown()) {
     const uint8_t volume = rtcLink.volumePercent();
     if (volume != lastVolume) {
+      if(abs(int(volume)-int(lastVolume))>=2)batterySaver.activity(millis());
       lastVolume = volume;
       alarmAudio.setVolume(volume);
       if (screenMode == ScreenMode::AlarmSettings) alarmSettings.setLiveVolume(volume,!brightness.screenBlanked());
       volumeChangedAtMs = millis();
       volumePersistPending = true;
-      Serial.printf("[INPUT] volume=%u\n", static_cast<unsigned>(volume));
+      DIAG_PRINTF("[INPUT] volume=%u\n", static_cast<unsigned>(volume));
 
       if (!brightness.screenBlanked() &&
           (screenMode == ScreenMode::Home || screenMode == ScreenMode::Ringing)) {
@@ -1508,6 +1600,7 @@ void handlePhysicalInputs() {
         lastSwitchOn = on;
         handleSwitchDecision(alarmSwitchGuard.observe(sequence, on, millis()));
       } else if (!switchKnown || on != lastSwitchOn) {
+        if(switchKnown)batterySaver.activity(millis());
         switchKnown = true;
         lastSwitchOn = on;
         if (!on) {
@@ -1520,10 +1613,10 @@ void handlePhysicalInputs() {
           }
           alarmSwitchGuard.end();
           alarmService.setHardwareAllowed(false);
-          Serial.println("[INPUT] switch=off alarms_blocked");
+          DIAG_PRINTLN("[INPUT] switch=off alarms_blocked");
         } else {
           alarmService.setHardwareAllowed(true);
-          Serial.println("[INPUT] switch=on alarms_allowed");
+          DIAG_PRINTLN("[INPUT] switch=on alarms_allowed");
         }
         // Give the physical switch immediate visual feedback on the active screen.
         if (screenMode == ScreenMode::Home && home::allowHomeDraw(brightness.screenBlanked())) {
@@ -1537,13 +1630,15 @@ void handlePhysicalInputs() {
 
   const std::uint32_t snoozeCount = rtcLink.consumeSnoozePressed();
   for (std::uint32_t index = 0; index < snoozeCount; ++index) {
+    batterySaver.activity(millis());
     if (screenMode == ScreenMode::Ringing) {
       snoozeAlarm(alarmaudit::SnoozeSource::PhysicalButton);
     } else if (setupPortal.active()) {
       setupPortal.cancel();
     } else {
+      if(screenMode==ScreenMode::LocalUpload)PortalServices::cancelUploadBatch();
       showHome();
-      Serial.println("[INPUT] button dismiss");
+      DIAG_PRINTLN("[INPUT] button dismiss");
     }
   }
 }
@@ -1571,6 +1666,7 @@ void printCommands() {
       "!msg [list|unread|read INDEX|ack] !ntfy [reconnect]\n"
       "!ota [status|check|update] !photos [status|sync|adopt-remote]\n"
       "!anniversary status !wifi [status|scan SSID] !rtc [sync] !c3 [ping]\n"
+      "!localmem list | !localmem delete ID YES | !localmem resume YES\n"
       "!storage status|restore-disabled|factory-reset !gift-reset !gift-reset-full\n"
       "!ls [DIR] !mkdir DIR !rmfile PATH !putfile PATH BYTES !wavraw BYTES");
 #ifndef MATEJA_BETA_REVISION
@@ -1651,20 +1747,11 @@ void runPhotoSwapBench() {
 #endif
 int minutesUntilNextScheduledAlarm() {
   const TimeService::Snapshot& now = clockTime.snapshot();
-  const alarmclock::AlarmConfig& config = alarmService.config();
-  if (!now.valid || !config.softwareEnabled || !alarmService.hardwareAllowed()) {
-    return 7 * 24 * 60;
-  }
-  const int currentMinutes = now.hour * 60 + now.minute;
-  const int alarmMinutes = config.hour * 60 + config.minute;
-  for (int dayOffset = 0; dayOffset <= 7; ++dayOffset) {
-    const int weekday = (now.weekday + dayOffset) % 7;
-    const uint8_t bit = static_cast<uint8_t>(1U << ((weekday + 6) % 7));
-    if ((config.daysMask & bit) == 0) continue;
-    const int delta = dayOffset * 24 * 60 + alarmMinutes - currentMinutes;
-    if (delta >= 0) return delta;
-  }
-  return 7 * 24 * 60;
+  static alarmclock::MaintenanceAlarmGuard guard;
+  const alarmclock::ClockSample sample(now.valid,now.epochSeconds,now.year,
+      now.yearDay,now.weekday,now.month+1,now.day,now.hour,now.minute);
+  return guard.minutesUntil(sample,alarmService.config(),
+                            alarmService.hardwareAllowed(),alarmService.handledOccurrence());
 }
 
 void refreshHomeIfVisible() {
@@ -1702,7 +1789,7 @@ void drawWavStatus() {
 void printSdInfo() {
   const uint64_t total = SD.totalBytes();
   const uint64_t used = SD.usedBytes();
-  Serial.printf("[SD_INFO] total=%llu used=%llu free=%llu audio_dir=%u "
+  DIAG_PRINTF("[SD_INFO] total=%llu used=%llu free=%llu audio_dir=%u "
                 "audio_file=%u\n", total, used, total - used,
                 static_cast<unsigned>(SD.exists("/clock/audio")),
                 static_cast<unsigned>(SD.exists(kWavPath)));
@@ -1861,19 +1948,24 @@ void executeAlarmCommand(const char* command) {
       saved = alarmService.setSnoozeMinutes(parsed.snoozeMinutes);
       break;
     case alarmclock::AlarmSerialCommandType::Test:
+      if (!alarmService.hardwareAllowed() ||
+          alarmService.state() != alarmclock::AlarmState::Armed) {
+        DIAG_PRINTLN("[ALARM] test rejected: hardware gate closed or alarm active");
+        return;
+      }
       alarmService.testRing(clockTime.snapshot());
       showRinging();
       return;
     case alarmclock::AlarmSerialCommandType::Snooze:
       if (!snoozeAlarm(alarmaudit::SnoozeSource::Serial)) {
-        Serial.println("[ALARM] snooze rejected");
+        DIAG_PRINTLN("[ALARM] snooze rejected");
       }
       return;
     case alarmclock::AlarmSerialCommandType::Stop:
       if (stopAlarm(alarmaudit::StopSource::Serial)) {
         showHome();
       } else {
-        Serial.println("[ALARM] stop rejected");
+        DIAG_PRINTLN("[ALARM] stop rejected");
       }
       return;
     case alarmclock::AlarmSerialCommandType::ResetHandledDay:
@@ -1881,7 +1973,7 @@ void executeAlarmCommand(const char* command) {
       if (alarmService.resetHandledDay()) {
         alarmService.printStatus();
       } else {
-        Serial.println("[ALARM] settings save failed");
+        DIAG_PRINTLN("[ALARM] settings save failed");
       }
       return;
 #endif
@@ -1890,7 +1982,7 @@ void executeAlarmCommand(const char* command) {
       return;
   }
   if (!saved) {
-    Serial.println("[ALARM] settings save failed");
+    DIAG_PRINTLN("[ALARM] settings save failed");
     refreshHomeIfVisible();
     return;
   }
@@ -1903,8 +1995,25 @@ void executeCommand(const char* command) {
   // Wired lab only: inject the exact normal touch dispatcher and report
   // nonprivate state. Never compiled into the production firmware.
   if(!strncmp(command,"uiaccept ",9)){
+    // RAM-only schedule and exact touch testing are reserved for this wired
+    // lab build. Never modify a real alarm occurrence or user schedule.
     const char* op=command+9;
-    if(!strcmp(op,"status")){
+    if(!strcmp(op,"schedule-next")){
+      const auto now=clockTime.snapshot();
+      if(uiRamScheduled || !now.valid || !alarmService.hardwareAllowed() ||
+         alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
+         setupPortal.active() || minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes){
+        Serial.println("[UI_ACCEPT] schedule rejected");return;
+      }
+      const time_t due=now.epochSeconds-now.epochSeconds%60+60;
+      struct tm local{};localtime_r(&due,&local);
+      auto next=alarmService.config();
+      next.softwareEnabled=true;next.daysMask=127;next.hour=local.tm_hour;
+      next.minute=local.tm_min;next.snoozeMinutes=1;
+      uiRamScheduled=alarmService.setRamTestSchedule(next);
+      Serial.printf("[UI_ACCEPT] ram_schedule=%u due=%lld local=%02d:%02d\n",
+                    unsigned(uiRamScheduled),static_cast<long long>(due),local.tm_hour,local.tm_min);
+    }else if(!strcmp(op,"status")){
       Serial.printf("[UI_ACCEPT] mode=%u blank=%u preview=%u pending=%u failed=%u selected=%s\n",
         unsigned(screenMode),unsigned(brightness.screenBlanked()),unsigned(alarmAudio.previewActive()),
         unsigned(soundPreviewRequest.pending()),unsigned(soundPreviewFailed()),
@@ -1913,9 +2022,20 @@ void executeCommand(const char* command) {
       cancelSoundPreview();Serial.println("[UI_ACCEPT] preview cancelled");
     }else {
       unsigned x,y;char tail;
-      if(sscanf(op,"tap %u %u %c",&x,&y,&tail)==2 && x<320 && y<240 &&
-         alarmService.state()==alarmclock::AlarmState::Armed &&
-         minutesUntilNextScheduledAlarm()>kOtaAlarmSafetyMinutes && !setupPortal.active()){
+      if(sscanf(op,"tap %u %u %c",&x,&y,&tail)==2 && x<320 && y<240){
+        const bool portalCancel=setupPortal.active() && screenMode==ScreenMode::PhoneSetup &&
+                                x>=175 && y>=184;
+        if(setupPortal.active() && !portalCancel){Serial.println("[UI_ACCEPT] rejected");return;}
+        const auto state=alarmService.state();
+        const bool audition=alarmService.origin()==alarmclock::AlarmOrigin::Test ||
+                            (uiRamScheduled && alarmService.origin()==alarmclock::AlarmOrigin::Scheduled);
+        const bool testControl=audition && ((state==alarmclock::AlarmState::Ringing &&
+          (RingingScreen::stopTarget().contains(x,y)||RingingScreen::snoozeTarget().contains(x,y))) ||
+          (state==alarmclock::AlarmState::Snoozed && home::isSnoozeIndicatorTouch(x,y,true)));
+        if(!testControl && !portalCancel && (state!=alarmclock::AlarmState::Armed || uiRamScheduled ||
+             minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes)){
+          Serial.println("[UI_ACCEPT] rejected");return;
+        }
         handleTap(x,y,30);
         Serial.printf("[UI_ACCEPT] tap=%u,%u mode=%u blank=%u\n",x,y,unsigned(screenMode),unsigned(brightness.screenBlanked()));
       }else Serial.println("[UI_ACCEPT] rejected");
@@ -1946,9 +2066,27 @@ void executeCommand(const char* command) {
       std::strcmp(command, "alarm") != 0 &&
       std::strcmp(command, "alarm stop") != 0 &&
       std::strcmp(command, "alarm snooze") != 0) {
-    Serial.println("[ALARM] administrative command unavailable while ringing");
+    DIAG_PRINTLN("[ALARM] administrative command unavailable while ringing");
     return;
   }
+#ifdef MATEJA_BATTERY_DIAGNOSTIC
+  if(!strncmp(command,"battery-test ",13)){
+    const char* op=command+13;unsigned long value=0;
+    if(strcmp(op,"status")&& (setupPortal.active()||alarmService.state()!=alarmclock::AlarmState::Armed||alarmAudio.isPlaying()||PortalServices::uploadBatchProgress().active||(otaService&&otaService->needsNetworkExclusivity()))){Serial.println("[BATTERY_TEST] rejected while busy");return;}
+    if(!strcmp(op,"clear")){batterySimulated=false;batterySaver.resetMeasurement(millis());}
+    else if(!strcmp(op,"idle")&&batterySimulated){batterySaver.activity(millis()-powersaver::kIdleMs);}
+    else if(!strncmp(op,"percent ",8)&&parseUnsigned(op+8,100,value)){
+      uint16_t mv=3300;while(mv<4200&&home::batteryPercentFromMv(mv)<int(value))++mv;
+      batterySimulated=true;batterySimMv=mv;batterySaver.resetMeasurement(millis());
+    }else if(!strncmp(op,"mv ",3)&&parseUnsigned(op+3,4300,value)&&(value==0||value>=2500)){
+      batterySimulated=true;batterySimMv=uint16_t(value);
+      // Preserve trend across successive simulated observations; explicit
+      // percent selection above instead starts an independent test.
+    }else if(strcmp(op,"status")){Serial.println("[BATTERY_TEST] use percent 0..100 | mv 2500..4300 or 0 invalid | idle | clear | status");return;}
+    Serial.printf("[BATTERY_TEST] enabled=%u mv=%u percent=%d mode=%u likely=%u configured=%u effective=%u blank=%u autoBlank=%u ntfyWindow=%u ntfyPaused=%u catchupAnchor=%u backgroundAllowed=%u\n",unsigned(batterySimulated),unsigned(batterySimMv),batterySaver.percent(),unsigned(batterySaver.mode()),unsigned(batterySaver.likelyCharging()),unsigned(brightness.value()),unsigned(brightness.effectiveValue()),unsigned(brightness.screenBlanked()),unsigned(brightness.batteryBlanked()),unsigned(batterySaver.ntfyWindowOpen()),unsigned(ntfyClient.paused()),unsigned(ntfyClient.hasCatchupAnchor()),unsigned(batterySaver.backgroundMayStart(millis())));
+    return;
+  }
+#endif
   if (!strcmp(command, "help") || !strcmp(command, "h") || !strcmp(command, "H")) {
     printCommands();
     return;
@@ -2334,7 +2472,7 @@ void executeCommand(const char* command) {
         brightness.printStatus();
         alarmService.printStatus();
         alarmAudio.printStatus();
-        Serial.printf("[SCREEN] mode=%u free_heap=%u\n",
+        DIAG_PRINTF("[SCREEN] mode=%u free_heap=%u\n",
                       static_cast<unsigned>(screenMode), ESP.getFreeHeap());
         return;
 #ifndef MATEJA_BETA_REVISION
@@ -2579,6 +2717,17 @@ void executeCommand(const char* command) {
     Serial.println("[NTFY] usage: !ntfy, !ntfy reconnect");
     return;
   }
+  if(!strncmp(command,"localmem",8)&&(command[8]==0||command[8]==' ')){
+    const char* action=command[8]==' '?command+9:"list";
+    // USB maintenance only, exact ID, no bulk action, no concurrent owners,
+    // gallery or alarm. Never emit photo contents or credentials.
+    const bool safe=sdIsMounted&&!setupPortal.active()&&!browsingMemories()&&alarmService.state()==alarmclock::AlarmState::Armed&&!alarmAudio.isPlaying()&&!soundPreviewRequest.pending()&&minutesUntilNextScheduledAlarm()>15&&networkLease().owner()==NetworkOwner::None&&(!immichSync||(!immichSync->active()&&!immichSync->pending()&&immichSync->processingQuiescent()))&&(!otaService||!otaService->needsNetworkExclusivity());
+    if(!safe){Serial.println("[LOCALMEM] busy");return;}
+    if(!strcmp(action,"list")){unsigned count=0;for(unsigned slot=0;slot<localmem::kSlots;slot++){localmem::MaintenanceRow row{};if(localmem::maintenanceRecord(slot,row)){Serial.printf("[LOCALMEM] slot=%u id=%s state=%u remote=%u asset=%s\n",slot,row.id,row.state,row.remote,*row.asset?row.asset:"none");++count;}}Serial.printf("[LOCALMEM] count=%u\n",count);return;}
+    if(!strncmp(action,"delete ",7)){char id[40]{};const char* text=action+7;if(strlen(text)==33&&!strcmp(text+29," YES")){memcpy(id,text,29);Serial.printf("[LOCALMEM] deleted=%u id=%s\n",unsigned(localmem::maintenanceDelete(id)),id);return;}}
+    if(!strcmp(action,"resume YES")){Serial.printf("[LOCALMEM] resume=%u\n",unsigned(localmem::acknowledgeRemotePause()));return;}
+    Serial.println("[LOCALMEM] exact ID and YES required");return;
+  }
   if (strncmp(command, "photos", 6) == 0 &&
       (command[6] == '\0' || command[6] == ' ')) {
     const char* action = command[6] == ' ' ? command + 7 : "status";
@@ -2719,7 +2868,7 @@ void executeCommand(const char* command) {
       const size_t count=alarmAudio.listSounds(choices,16,truncated);
       for(size_t n=0;n<count;++n)
         Serial.printf("[SOUND] id=%s version=%s name=%s\n",choices[n].id,choices[n].version,
-                      AlarmAudio::soundDisplayName(choices[n].id));
+                      AlarmAudio::soundDisplayName(choices[n].id)?AlarmAudio::soundDisplayName(choices[n].id):choices[n].id);
       Serial.printf("[SOUND] list_count=%u truncated=%u\n",unsigned(count),unsigned(truncated));
     } else if (alarmService.state()!=alarmclock::AlarmState::Armed || alarmAudio.isPlaying() ||
                minutesUntilNextScheduledAlarm()<=kOtaAlarmSafetyMinutes || setupPortal.active()) {
@@ -3388,9 +3537,9 @@ void setup() {
   alarmAudio.begin();
   delay(500);
   Serial.println("\nMateja Clock - Phase 4 Messages");
-  Serial.printf("[BOOT] free_heap=%u\n", ESP.getFreeHeap());
+  DIAG_PRINTF("[BOOT] free_heap=%u\n", ESP.getFreeHeap());
 #ifdef MATEJA_BETA_REVISION
-  Serial.printf("[BETA] version=%s backend=tiny storage=2 git=%s\n",
+  DIAG_PRINTF("[BETA] version=%s backend=tiny storage=2 git=%s\n",
                 MATEJA_CLOCK_VERSION, MATEJA_BETA_REVISION);
 #endif
 #ifdef MATEJA_GRACE_DIAGNOSTIC
@@ -3423,7 +3572,9 @@ void setup() {
 #endif
   sdIsMounted = photoStartResult != PhotoService::StartResult::kSdUnavailable;
   const bool sdMounted = sdIsMounted;
+  localmem::begin(sdMounted);
   PortalServices::device(rtcLink, sdMounted);
+  PortalServices::clockSettings(alarmService, alarmAudio, brightness, minutesUntilNextScheduledAlarm);
   alarmAudio.setMediaAvailable(sdMounted);
   if (sdMounted) alarmService.begin(true);
   storage::migrateServices(sdMounted);
@@ -3487,6 +3638,7 @@ void setup() {
   }
   if (sdMounted) ntfyClient.begin(ntfyConfig, messageService);
   PortalServices::notifications(ntfyClient, sdMounted ? ntfyRuntimeConfig : nullptr);
+  PortalServices::temporaryInbox(messageService);
 
   homeScreen.setPhotoStartResult(photoStartResult);
   homeScreen.showInitial();
@@ -3500,46 +3652,14 @@ void setup() {
 }
 
 void updateMessagePopup() {
-  if (screenMode != ScreenMode::Home) {
-    messagePopup.dismiss();
-    return;
-  }
-  const bool popupWasActive = messagePopup.active();
+  // Preserve the pending letter behind priority screens and while sleeping;
+  // it must not wake the display, delay an alarm, or hold the battery awake.
+  if(screenMode!=ScreenMode::Home)return;
+  const bool wasActive=messagePopup.active();
   messagePopup.update();
-  if (popupWasActive && !messagePopup.active() &&
-      !brightness.screenBlanked() && !volumeOverlayVisible) {
-    homeScreen.refresh();
-  }
-  if (brightness.screenBlanked() || messagePopup.active()) {
-    return;
-  }
-  // A fresh unread message on the Home screen deserves a popup.
-  const MessageStatus status = messageService.status();
-  if (status.unreadCount == 0 || messageService.count() == 0) {
-    return;
-  }
-  // The newest unread message is the first unread entry in index order
-  // (indices are newest-first).
-  std::size_t newestUnread = 0;
-  bool found = false;
-  for (std::size_t index = 0; index < messageService.count(); ++index) {
-    if (!messageService.at(index).read) {
-      newestUnread = index;
-      found = true;
-      break;
-    }
-  }
-  if (!found) {
-    return;
-  }
-  const MessageService::Summary& newest = messageService.at(newestUnread);
-  if (!newest.read && std::strcmp(newest.id, lastPopupMessageId) != 0) {
-    std::strncpy(lastPopupMessageId, newest.id,
-                 sizeof(lastPopupMessageId) - 1);
-    lastPopupMessageId[sizeof(lastPopupMessageId) - 1] = '\0';
-    messagePopup.show(newestUnread);
-    homeScreen.refresh();
-  }
+  if(brightness.screenBlanked()||volumeOverlayVisible)return;
+  const bool newOffer=messagePopup.offer();
+  if(newOffer||(wasActive&&!messagePopup.active()))homeScreen.refresh();
 }
 
 void loop() {
@@ -3638,6 +3758,16 @@ void loop() {
   }
   lastEvaluationUs = evaluationUs;
   if (alarmService.update(schedulerClock())) showRinging();
+#ifdef MATEJA_UI_ACCEPTANCE
+  if ((uiRamScheduled || alarmService.origin()==alarmclock::AlarmOrigin::Test) &&
+      alarmService.state()==alarmclock::AlarmState::Ringing &&
+      millis()-uiAlarmStartedAt>=8000) {
+    if(stopAlarm(alarmaudit::StopSource::Serial)){
+      Serial.println("[UI_ACCEPT] timed stop");
+      showHome();
+    }
+  }
+#endif
   if (!setupPortal.active())
     clockTime.updateStation(alarmService.state() == alarmclock::AlarmState::Ringing ||
                             alarmAudio.isPlaying());
@@ -3748,25 +3878,62 @@ void loop() {
     }
   }
 
-  if (!ringing) updateMessagePopup();
+  const auto foregroundProgress=PortalServices::uploadBatchProgress();
+  const bool foregroundUpload=foregroundProgress.active,explicitForeground=foregroundUpload&&foregroundProgress.explicitClose;
+  const bool foregroundVisible=foregroundUpload||foregroundProgress.summary;
+  const uint32_t powerNow=millis();
+  const bool powerProtected=ringing||alarmAudio.isPlaying()||soundPreviewRequest.pending()||setupPortal.active()||foregroundVisible||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity());
+  const auto powerOwner=networkLease().owner();
+  const bool powerHeavy=powerProtected||(powerOwner!=NetworkOwner::None&&powerOwner!=NetworkOwner::Ntfy);
+  bool powerValid=rtcLink.batteryKnown();uint16_t powerMv=rtcLink.batteryMv();uint32_t powerSample=uint32_t(rtcLink.batteryObservationAtMs());
+#ifdef MATEJA_BATTERY_DIAGNOSTIC
+  if(batterySimulated){powerValid=batterySimMv!=0;powerMv=batterySimMv;powerSample=powerNow/5000U;}
+#endif
+  const auto previousPowerMode=batterySaver.mode();
+  batterySaver.observe(powerNow,powerValid,powerMv,powerSample,uint16_t(brightness.effectiveValue())|(powerHeavy?0x100U:0)|(ntfyClient.paused()?0x200U:0)|(clockTime.wifiConnected()?0x400U:0));
+  if(previousPowerMode!=batterySaver.mode()&&batterySaver.mode()==powersaver::Mode::Normal)anniversaryNextPollMs=powerNow;
+  if(powerProtected)batterySaver.activity(powerNow);
+  brightness.setPowerPercent(batterySaver.brightnessPercent(powerNow,powerProtected));
+  if(brightness.batteryBlanked()&&(batterySaver.mode()!=powersaver::Mode::Critical||powerProtected)){
+    brightness.wakeScreen();if(screenMode==ScreenMode::Home)homeScreen.refresh();
+  }
+  if(batterySaver.blankHome(powerNow,screenMode==ScreenMode::Home&&!powerProtected&&!touchIsStable))brightness.blankForBattery();
+  rtcLink.diagnosticSnapshot(clockTime.wifiConnected(),sdIsMounted,uint8_t(alarmService.state()),uint8_t(batterySaver.mode()),brightness.effectiveValue());
+
+  const bool previewPreempt=ringing||alarmAudio.isPlaying()||setupPortal.active()||realAnniversaryTakesPriority()||(otaService&&otaService->needsNetworkExclusivity());
+  if((anniversaryPreview.active()||anniversaryPreview.waiting())&&(previewPreempt||anniversaryPreview.expired(millis()))){
+    const bool visible=anniversaryPreview.active();anniversaryPreview.cancel();if(visible&&!ringing)showHome();
+  }
+  if (!ringing&&!foregroundVisible) updateMessagePopup();
   const TimeService::Snapshot& anniversaryNow = clockTime.snapshot();
-  if (!ringing && !setupPortal.active() && !browsingMemories() &&
+  if (!ringing && !foregroundVisible && !setupPortal.active() && !browsingMemories() &&
       anniversaryStateReady && anniversaryNow.valid) {
     const anniversary::Date localDate = anniversary::fromLocalSnapshot(
         true, anniversaryNow.year, anniversaryNow.month, anniversaryNow.day,
         anniversaryNow.hour, anniversaryNow.minute);
+    const int currentMonthKey=anniversary::monthKey(localDate);
+    bool monthReady=true;
     if (anniversary::anniversaryDue(anniversaryState.relationshipDate(), localDate,
                                     anniversaryState.monthKey())) {
-      anniversaryState.ensureMonth(anniversary::monthKey(localDate));
+      monthReady=static_cast<int32_t>(millis()-anniversaryNextAttemptMs)>=0 &&
+          anniversaryState.ensureMonth(currentMonthKey);
+      if(!monthReady && static_cast<int32_t>(millis()-anniversaryNextAttemptMs)>=0)
+        anniversaryNextAttemptMs=millis()+anniversary::kInvitationRetryMs;
     }
-    if (anniversaryState.pending() && immichSync != nullptr &&
+    if(monthReady&&currentMonthKey>=anniversaryState.monthKey()&&anniversaryState.pending()&&
+       static_cast<int32_t>(millis()-anniversaryNextAttemptMs)>=0){
+      const bool localReady=anniversaryState.completeLocal(anniversaryState.monthKey(),!clockTime.wifiConnected()||!immichSync||immichSync->terminalStorageFault());
+      if(localReady){anniversaryNextAttemptMs=millis()+anniversary::kInvitationRetryMs;
+        if(clockTime.wifiConnected()&&immichSync&&!immichSync->active()&&!immichSync->pending()&&!immichSync->terminalStorageFault())immichSync->requestSync(ImmichSyncService::RequestReason::kInvitationRefresh);
+      }else if(!clockTime.wifiConnected()||!immichSync)anniversaryNextAttemptMs=millis()+anniversary::kInvitationRetryMs;
+    }
+    if (monthReady && currentMonthKey>=anniversaryState.monthKey() &&
+        anniversaryState.pending() && immichSync != nullptr &&
         !immichSync->terminalStorageFault() &&
         static_cast<int32_t>(millis() - anniversaryNextAttemptMs) >= 0 &&
         !immichSync->active() && !immichSync->pending()) {
-      if (immichSync->requestSync(
-              ImmichSyncService::RequestReason::kAnniversary)) {
-        anniversaryNextAttemptMs = millis() + anniversary::kInvitationRetryMs;
-      }
+      immichSync->requestSync(ImmichSyncService::RequestReason::kAnniversary);
+      anniversaryNextAttemptMs = millis() + anniversary::kInvitationRetryMs;
     }
   }
   OtaService::Conditions otaConditions;
@@ -3778,10 +3945,13 @@ void loop() {
   otaConditions.rebootSafe =
       !otaConditions.alarmActive && !otaConditions.alarmAudioPlaying &&
       minutesUntilNextScheduledAlarm() > kOtaAlarmSafetyMinutes;
-  if (otaService)
+  if (otaService&&!foregroundVisible)
     otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
   const bool otaExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
+  static bool soundIndexOtaWasActive=false;
+  if(otaExclusive&&!soundIndexOtaWasActive)alarmAudio.pauseSoundIndex(true);
+  soundIndexOtaWasActive=otaExclusive;
   measuringOta = otaExclusive;
   ImmichSyncService::Conditions immichConditions;
   immichConditions.browsing = browsingMemories();
@@ -3789,7 +3959,7 @@ void loop() {
                                       !brightness.screenBlanked();
   immichConditions.wifiConnected = clockTime.wifiConnected();
   immichConditions.sdMounted = sdIsMounted;
-  immichConditions.otaClear = !otaExclusive && !setupPortal.active();
+  immichConditions.otaClear = !otaExclusive && !setupPortal.active() && !foregroundVisible;
   immichConditions.resetClear = true;
   immichConditions.alarmArmed =
       alarmService.state() == alarmclock::AlarmState::Armed;
@@ -3811,7 +3981,13 @@ void loop() {
       (immichCanStart || immichSync->needsProcessingMemoryExclusivity() ||
        immichSync->ownsNetwork() ||
        (immichSync->pending() && immichsync::safeToSync(immichConditions)));
-  if (immichDemand || otaExclusive || setupPortal.active()) {
+  const bool localSyncUiSafe=!ringing&&!setupPortal.active()&&!otaExclusive&&!immichDemand&&!browsingMemories()&&(brightness.screenBlanked()||screenMode==ScreenMode::Home||screenMode==ScreenMode::LocalUpload)&&(!touchIsStable||screenMode==ScreenMode::LocalUpload)&&
+      !alarmAudio.isPlaying()&&!soundPreviewRequest.pending()&&alarmService.state()==alarmclock::AlarmState::Armed&&(explicitForeground||minutesUntilNextScheduledAlarm()>15);
+  if(!localSyncUiSafe&&(foregroundUpload||ringing||alarmAudio.isPlaying()||setupPortal.active()))PortalServices::cancelUploadBatch();
+  const bool powerSyncAllowed=foregroundUpload||networkLease().owner()==NetworkOwner::LocalMemory||batterySaver.backgroundMayStart(powerNow);
+  const bool localSyncAllowed=localSyncUiSafe&&!foregroundProgress.summary&&setupPortal.stationRestored()&&clockTime.wifiConnected()&&clockTime.snapshot().valid&&powerSyncAllowed;
+  const bool localSyncDemand=foregroundUpload||PortalServices::backgroundDemand(localSyncAllowed);
+  if (immichDemand || otaExclusive || setupPortal.active() || localSyncDemand) {
     ntfyClient.setPaused(true);
   }
   // setPaused is a request, not synchronous destruction. Do not enter another
@@ -3825,12 +4001,19 @@ void loop() {
   if (setupPortal.active() && ntfyClient.parked() && !ringing &&
       networkLease().owner() == NetworkOwner::None)
     ntfyClient.update(false, true);
+  const bool powerSyncWasRunning=networkLease().owner()==NetworkOwner::LocalMemory;
+  PortalServices::backgroundTick(clockTime,localSyncAllowed,ntfyClient.parked()&&ntfyClient.quiescent());
+  if(!powerSyncWasRunning&&networkLease().owner()==NetworkOwner::LocalMemory)batterySaver.backgroundStarted(millis());
   const bool setupReady = !otaExclusive && workerQuiescent && ntfyClient.quiescent() &&
       ntfyClient.parked() &&
       (!immichSync || !immichSync->ownsNetwork()) &&
       networkLease().owner() == NetworkOwner::None;
   if (setupPortal.update(setupReady, ringing || alarmAudio.isPlaying(), clockTime,
-                         photos.count(), display, unicodeText) && !ringing) showHome();
+                         photos.count(), display, unicodeText) && !ringing) {
+    if(setupPortal.takeAnniversaryPreview())anniversaryPreview.request(millis());
+    const auto p=PortalServices::uploadBatchProgress();if(p.active||p.summary){screenMode=ScreenMode::LocalUpload;volumeOverlayVisible=volumeOverlayDirty=false;if(p.active)drawLocalUpload(p,true);else drawLocalUploadSummary(p);}else showHome();
+  }
+  if(!ringing&&screenMode==ScreenMode::LocalUpload){const auto p=PortalServices::uploadBatchProgress();static uint32_t lastDraw=0;static localupload::Progress last{};if(!p.active&&!p.summary)showHome();else if(p.summary){if(!brightness.screenBlanked()&&(!last.summary||last.reason!=p.reason||last.completed!=p.completed||last.total!=p.total)){last=p;drawLocalUploadSummary(p);}}else if(!brightness.screenBlanked()&&millis()-lastDraw>=250&&(last.summary||p.completed!=last.completed||p.item!=last.item||p.attempt!=last.attempt||p.total!=last.total||p.stage!=last.stage||localupload::percentage(p.uploaded,p.bytes)!=localupload::percentage(last.uploaded,last.bytes))){last=p;lastDraw=millis();drawLocalUpload(p,false);}}
   if (ringing) {
     // Let existing owners cancel, but don't start photo/UI/background work.
     if (otaService != nullptr) {
@@ -3840,6 +4023,7 @@ void loop() {
         otaService->updateLocalHealth();
       }
     }
+    batterySaver.ntfyAllowed(millis(),false); // ringing returns before the normal window update
     ntfyClient.update(clockTime.wifiConnected(), false);
     const auto& now = clockTime.snapshot();
     if (volumeOverlayVisible) {
@@ -3865,7 +4049,7 @@ void loop() {
       const uint32_t started = millis();
       completionIdsConsumed = anniversaryState.completeSync(
           anniversaryState.monthKey(), ids, result.newCount);
-      Serial.printf("[PHOTO_SYNC] anniversary saved=%u ms=%u\n",
+      DIAG_PRINTF("[PHOTO_SYNC] anniversary saved=%u ms=%u\n",
                     unsigned(completionIdsConsumed), unsigned(millis() - started));
       if (!brightness.screenBlanked() && (screenMode == ScreenMode::AnniversarySync ||
                                          screenMode == ScreenMode::AnniversaryInvitation)) {
@@ -3881,18 +4065,21 @@ void loop() {
     }
     if ((!result.success || !completionIdsConsumed) &&
         result.reason == ImmichSyncService::RequestReason::kAnniversary) {
+      if(anniversaryStateReady&&anniversaryState.pending())anniversaryState.completeLocal(anniversaryState.monthKey(),true);
       anniversaryNextAttemptMs = millis() + anniversary::kInvitationRetryMs;
     }
     if (result.reason == ImmichSyncService::RequestReason::kInvitationRefresh) {
-      anniversaryNextPollMs = millis() + (result.success && completionIdsConsumed
+      anniversaryNextPollMs = millis() + batterySaver.optionalInterval(result.success && completionIdsConsumed
           ? anniversary::kInvitationPollMs : anniversary::kInvitationRetryMs);
     }
     if (completionIdsConsumed) immichSync->releaseCompletionIds();
   }
+  const auto afterPortalProgress=PortalServices::uploadBatchProgress();
+  const bool foregroundAfterPortal=afterPortalProgress.active||afterPortalProgress.summary;
   if (otaService != nullptr) {
     const bool immichReleased = immichSync == nullptr ||
         (!immichSync->ownsNetwork() && !immichSync->needsProcessingMemoryExclusivity());
-    if (!setupPortal.active() && (!otaExclusive || (workerQuiescent && immichReleased)) &&
+    if (!setupPortal.active() && (!foregroundAfterPortal||otaExclusive) && (!otaExclusive || (workerQuiescent && immichReleased)) &&
         ntfyClient.quiescent()) {
       otaService->update(otaConditions);
     } else {
@@ -3907,11 +4094,11 @@ void loop() {
   // needs to open the WAV).
   const bool melodyGrace=soundSelectionGrace.active(millis(),
       screenMode==ScreenMode::LocalSound&&!brightness.screenBlanked()&&!soundSettingsScreen.catalogVisible());
-  const bool ntfyPaused =
+  const bool ntfySafetyPaused =
   #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
       !diagnosticNtfyAuthorized ||
   #endif
-      setupPortal.active() || otaExclusive || immichDemand || networkExclusive ||
+      setupPortal.active() || foregroundAfterPortal || otaExclusive || immichDemand || networkExclusive || localSyncDemand ||
       ntfyowner::alarmGuard(clockTime.snapshot().valid,
           alarmService.state()!=alarmclock::AlarmState::Armed,minutesUntilNextScheduledAlarm()) ||
       (immichSync != nullptr && (immichSync->ownsNetwork() ||
@@ -3922,11 +4109,16 @@ void loop() {
   #endif
                                   ))) ||
       alarmAudio.isPlaying() || soundPreviewRequest.pending() || melodyGrace;
-  ntfyClient.setPaused(ntfyPaused);
+  // Never create a long intentional receive gap when the legacy subscriber
+  // has neither checkpoint nor routing-generation anchor: since=latest
+  // would otherwise discard notices sent while parked.
+  const bool ntfyPowerAnchor=ntfyClient.hasCatchupAnchor();
+  const bool ntfyPowerAllowed=batterySaver.ntfyAllowed(millis(),!ntfySafetyPaused&&clockTime.wifiConnected()&&ntfyPowerAnchor)||!ntfyPowerAnchor;
+  ntfyClient.setPaused(ntfySafetyPaused||!ntfyPowerAllowed);
   ntfyClient.update(clockTime.wifiConnected(),!alarmAudio.isPlaying() &&
       !soundPreviewRequest.pending() && !melodyGrace &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
-      !setupPortal.active() && !otaExclusive && !networkExclusive &&
+      !setupPortal.active() && !foregroundAfterPortal && !otaExclusive && !networkExclusive && !localSyncDemand &&
       (immichSync==nullptr || (!immichSync->ownsNetwork() &&
                                !immichSync->needsProcessingMemoryExclusivity())));
   anniversary::PollConditions pollConditions;
@@ -3940,9 +4132,9 @@ void loop() {
                                          anniversaryNextPollMs)) {
     if (immichSync->requestSync(
             ImmichSyncService::RequestReason::kInvitationRefresh)) {
-      anniversaryNextPollMs = millis() + anniversary::kInvitationPollMs;
+      anniversaryNextPollMs = millis() + batterySaver.optionalInterval(anniversary::kInvitationPollMs);
     } else {
-      anniversaryNextPollMs = millis() + anniversary::kInvitationRetryMs;
+      anniversaryNextPollMs = millis() + batterySaver.optionalInterval(anniversary::kInvitationRetryMs);
     }
   }
   if (screenMode == ScreenMode::AnniversaryOpening && !brightness.screenBlanked() &&
@@ -3955,7 +4147,7 @@ void loop() {
       else galleryError();
     }
   }
-  if (!setupPortal.active() && monthlySyncActive() && !brightness.screenBlanked()) {
+  if (!setupPortal.active() && !foregroundAfterPortal && monthlySyncActive() && !brightness.screenBlanked()) {
     if (screenMode != ScreenMode::AnniversarySync ||
         anniversaryProgressIndex != immichSync->progressAssetIndex() ||
         anniversaryProgressStage != immichSync->workerState()) {
@@ -3964,11 +4156,27 @@ void loop() {
       anniversaryProgressStage = immichSync->workerState();
     }
   }
-  if (brightnessPending && !soundPreviewActive() && millis()-brightnessChangedAt>=3000) {
-    brightnessPending=false;
-    if (!storage::saveBrightness(brightness.value())) Serial.println("[STORE] display save failed");
+  if(anniversaryPreview.waiting()&&!foregroundAfterPortal&&!networkExclusive&&!immichDemand&&!localSyncDemand&&!setupPortal.active()&&setupPortal.stationRestored()&&workerQuiescent&&screenMode==ScreenMode::Home&&!brightness.screenBlanked()&&sdIsMounted&&alarmService.state()==alarmclock::AlarmState::Armed&&!alarmAudio.isPlaying()&&!soundPreviewRequest.pending()&&minutesUntilNextScheduledAlarm()>2&&!realAnniversaryTakesPriority()&&(!immichSync||(!immichSync->active()&&!immichSync->pending()&&immichSync->galleryDecoderAvailable()))&&networkLease().owner()!=NetworkOwner::LocalMemory){
+    if(anniversaryPreview.start(millis(),true,localmem::galleryCount(true)))drawAnniversaryPreviewInvitation();
   }
-  if (sdIsMounted && !networkExclusive && !immichDemand && workerQuiescent &&
+  // A transient store/SD failure must not discard the latest live setting.
+  // Retry at the original debounce interval, only outside competing work and
+  // near-alarm windows; never perform persistence while preview/audio uses SD.
+  alarmAudio.serviceSoundIndex(sdIsMounted&&localSoundSafe()&&!networkExclusive&&!otaExclusive&&!immichDemand&&!localSyncDemand&&!foregroundAfterPortal&&!alarmAudio.isPlaying());
+  const bool settingsPersistenceSafe=sdIsMounted && !networkExclusive && !localSyncDemand && !foregroundAfterPortal &&
+      !immichDemand && workerQuiescent && !touchIsStable &&
+      alarmService.state()==alarmclock::AlarmState::Armed &&
+      minutesUntilNextScheduledAlarm()>2 && !alarmAudio.isPlaying() &&
+      !soundPreviewActive();
+  if (brightnessPending && settingsPersistenceSafe && millis()-brightnessChangedAt>=3000) {
+    if(storage::healthy() && storage::saveBrightness(brightness.value()))
+      brightnessPending=false;
+    else {
+      brightnessChangedAt=millis();
+      DIAG_PRINTLN("[STORE] display save deferred");
+    }
+  }
+  if (sdIsMounted && !networkExclusive && !immichDemand && !localSyncDemand && !foregroundAfterPortal && workerQuiescent &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
       minutesUntilNextScheduledAlarm()>2 && clockTime.snapshot().valid &&
       !alarmAudio.isPlaying() && !touchIsStable) storage::backupTick();
@@ -3977,11 +4185,17 @@ void loop() {
 #if defined(MATEJA_NTFY_ARCH_BENCHMARK) || defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
       false &&
 #endif
-      volumePersistPending && !soundPreviewActive() &&
+      volumePersistPending && settingsPersistenceSafe &&
       millis() - volumeChangedAtMs >= kVolumeStablePersistMs) {
-    volumePersistPending = false;
-    if (storage::healthy() && alarmService.setVolume(lastVolume))
+    // An explicit successful alarm Save may already have persisted the dial.
+    if(alarmService.config().volume==lastVolume ||
+       (storage::healthy() && alarmService.setVolume(lastVolume))) {
+      volumePersistPending=false;
       Serial.printf("[VOLUME] persisted=%u\n", static_cast<unsigned>(lastVolume));
+    } else {
+      volumeChangedAtMs=millis();
+      Serial.println("[VOLUME] save deferred");
+    }
   }
 
   // Dismiss volume overlay after timeout.
@@ -3996,8 +4210,11 @@ void loop() {
     const size_t count=otaService?otaService->catalogCount():0;
     const int freshness=otaService?static_cast<int>(otaService->catalogFreshness()):-1;
     const bool networkChanged=strcmp(status,localSoundLastState)||count!=localSoundLastCatalogCount||freshness!=localSoundLastFreshness;
-    if(networkChanged || strcmp(localSoundNetworkHint(),localSoundLastHint) || soundPreviewActive()!=localSoundLastPreview || soundPreviewFailed()!=localSoundLastPreviewFailure) {
-      if(networkChanged&&(!otaService||!otaService->needsNetworkExclusivity())&&!alarmAudio.isPlaying()) {
+    static uint32_t lastSoundIndexGeneration=0;
+    const bool indexChanged=lastSoundIndexGeneration!=alarmAudio.soundIndexGeneration();
+    lastSoundIndexGeneration=alarmAudio.soundIndexGeneration();
+    if(indexChanged || networkChanged || strcmp(localSoundNetworkHint(),localSoundLastHint) || soundPreviewActive()!=localSoundLastPreview || soundPreviewFailed()!=localSoundLastPreviewFailure) {
+      if((indexChanged||networkChanged)&&(!otaService||!otaService->needsNetworkExclusivity())&&!alarmAudio.isPlaying()) {
         if(soundSettingsScreen.catalogVisible())refreshLocalSoundCatalogMarkers();
         else refreshLocalSoundInstalled();
       }

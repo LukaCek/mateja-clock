@@ -1,4 +1,5 @@
 #include "OtaService.h"
+#include "DiagnosticLog.h"
 
 #include "DeviceStore.h"
 #include "SoundLogic.h"
@@ -96,9 +97,9 @@ void OtaService::begin(bool sdMounted) {
       imageState == ESP_OTA_IMG_PENDING_VERIFY;
   if (pendingVerify_) {
     healthStartedMs_ = millis();
-    Serial.println("[OTA] first boot pending validation");
+    DIAG_PRINTLN("[OTA] first boot pending validation");
   }
-  Serial.printf("[OTA] version=%s configured=%s slots=%u\n",
+  DIAG_PRINTF("[OTA] version=%s configured=%s slots=%u\n",
                 MATEJA_CLOCK_VERSION, configured_ ? "yes" : "no",
                 static_cast<unsigned>(esp_ota_get_app_partition_count()));
 }
@@ -332,7 +333,7 @@ void OtaService::updateFirstBootHealth() {
   if (!pendingVerify_) return;
   ++healthyLoops_;
   if (setupHealthKnown_ && !setupHealthy_) {
-    Serial.println("[OTA] local health failed; rolling back");
+    DIAG_PRINTLN("[OTA] local health failed; rolling back");
     esp_ota_mark_app_invalid_rollback_and_reboot();
     return;
   }
@@ -346,7 +347,7 @@ void OtaService::updateFirstBootHealth() {
       millis() - healthStartedMs_ >= kHealthDelayMs) {
     if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
       pendingVerify_ = false;
-      Serial.println("[OTA] first boot validated");
+      DIAG_PRINTLN("[OTA] first boot validated");
     }
   }
 }
@@ -390,7 +391,7 @@ void OtaService::update(const Conditions& conditions) {
       state_ = otalogic::OtaState::kRebootDeferred;
       return;
     }
-    Serial.println("[OTA] rebooting into verified image");
+    DIAG_PRINTLN("[OTA] rebooting into verified image");
     delay(100);
     esp_restart();
   }
@@ -503,10 +504,10 @@ void OtaService::processManifest() {
   std::snprintf(availableVersion_, sizeof(availableVersion_), "%s", manifest_.version);
   if (decision == otalogic::UpdateDecision::kUpToDate) {
     state_ = otalogic::OtaState::kIdle;
-    Serial.println("[OTA] already up to date");
+    DIAG_PRINTLN("[OTA] already up to date");
     return;
   }
-  Serial.printf("[OTA] update available version=%s bytes=%u\n",
+  DIAG_PRINTF("[OTA] update available version=%s bytes=%u\n",
                 manifest_.version, static_cast<unsigned>(manifest_.size));
   state_ = otalogic::OtaState::kIdle;
   if (installRequested_) startConnection(true);
@@ -608,7 +609,7 @@ bool OtaService::beginFirmwareDownload() {
   }
   shaOpen_ = true;
   state_ = otalogic::OtaState::kDownloading;
-  Serial.printf("[OTA] downloading target=%s size=%u\n", target_->label,
+  DIAG_PRINTF("[OTA] downloading target=%s size=%u\n", target_->label,
                 static_cast<unsigned>(manifest_.size));
   return true;
 }

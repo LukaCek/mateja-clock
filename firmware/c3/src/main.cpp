@@ -22,8 +22,9 @@
 //   CYD P3 TX GPIO22 -> C3 RX GPIO20
 //   common GND
 //
-// USB CDC console logs are concise [C3] lines for diagnostics only. Debug text
-// never shares the protocol UART.
+// USB CDC console logs are concise [C3] lines. Explicit USB opt-in enables
+// CRC-framed, bounded CYD diagnostic line chunks on the existing UART; the
+// C3 forwards complete approved lines only, never raw unframed traffic.
 
 #include <Arduino.h>
 #include <RtcDS1302.h>
@@ -34,7 +35,9 @@
 #include "BatteryMeasurement.h"
 #include "InputDebounce.h"
 #include "RtcPolicy.h"
+#include "RtcConsole.h"
 #include "RtclinkProtocol.h"
+#include "RtcDiagnostic.h"
 #include "VolumeFilter.h"
 
 namespace {
@@ -72,6 +75,8 @@ Debouncer buttonDebouncer;
 VolumeFilter volumeFilter;
 
 rtclink::FrameParser linkParser;
+rtcconsole::Parser usbRtcParser;
+rtcdiag::Console diagnosticConsole;
 
 uint32_t lastPotSampleAtMs = 0;
 uint32_t lastBatteryAtMs = 0;
@@ -182,11 +187,10 @@ void refreshRtcState() {
 
 // Applies a CYD-supplied trusted UTC epoch to the DS1302 and verifies the
 // read-back, per the SET_RTC_TIME contract.
-void applySetRtcTime(uint32_t epoch) {
+uint8_t applySetRtcTime(uint32_t epoch) {
   if (!rtcpolicy::epochPlausible(epoch)) {
     Serial.println("[C3] rtc invalid epoch");
-    sendSetRtcResult(rtclink::kSetRtcInvalidEpoch);
-    return;
+    return rtclink::kSetRtcInvalidEpoch;
   }
 
   int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
@@ -208,14 +212,13 @@ void applySetRtcTime(uint32_t epoch) {
       static_cast<int>(back.Minute()), static_cast<int>(back.Second()));
   if (backEpoch != static_cast<std::int64_t>(epoch)) {
     Serial.println("[C3] rtc updated but read-back mismatch");
-    sendSetRtcResult(rtclink::kSetRtcVerifyMismatch);
-    return;
+    return rtclink::kSetRtcVerifyMismatch;
   }
 
   rtcValid = true;
   rtcEpoch = epoch;
   Serial.printf("[C3] rtc updated epoch=%lu\n", static_cast<unsigned long>(epoch));
-  sendSetRtcResult(rtclink::kSetRtcOk);
+  return rtclink::kSetRtcOk;
 }
 
 void serialPrintlnMalformed() {
@@ -224,6 +227,9 @@ void serialPrintlnMalformed() {
 
 void handleLinkFrame(const rtclink::Frame& frame) {
   switch (frame.type) {
+    case rtclink::Type::kDiagEvent:
+      diagnosticConsole.receive(frame,millis());
+      break;
     case rtclink::Type::kPing:
       Serial.println("[C3] rx ping");
       sendPong();
@@ -247,7 +253,7 @@ void handleLinkFrame(const rtclink::Frame& frame) {
       }
       Serial.printf("[C3] rx set_rtc_time epoch=%lu\n",
                     static_cast<unsigned long>(epoch));
-      applySetRtcTime(epoch);
+      sendSetRtcResult(applySetRtcTime(epoch));
       break;
     }
     default:
@@ -276,6 +282,84 @@ void pumpLink() {
         Serial.println("[C3] uart unknown type");
         break;
       case rtclink::ParseStatus::kIncomplete:
+        break;
+    }
+  }
+}
+
+// USB requests reuse the same RTC read/write implementation as the CYD.
+// Replies stay on USB; no unsolicited SET_RTC_RESULT on the CYD link.
+void printUsbRtc() {
+  refreshRtcState();
+  Serial.printf("[C3_RTC] valid=%u epoch=%lu\n", unsigned(rtcValid),
+                static_cast<unsigned long>(rtcEpoch));
+  // Read actual clock registers, including the CH and WP bits that the
+  // high-level RtcDateTime getter masks. Single-register read is independent
+  // of the clock burst; diagnostics never write a register here.
+  uint8_t bytes[8];
+  dsWire.beginTransmission(DS1302_REG_TIMEDATE_BURST | THREEWIRE_READFLAG);
+  for (auto& byte : bytes) byte = dsWire.read();
+  dsWire.endTransmission();
+  dsWire.beginTransmission(DS1302_REG_CH | THREEWIRE_READFLAG);
+  const uint8_t singleSeconds = dsWire.read();
+  dsWire.endTransmission();
+  Serial.printf("[C3_RTC_RAW] bytes=%02X%02X%02X%02X%02X%02X%02X%02X ch=%u wp=%u single_sec=%02X running=%u\n",
+                unsigned(bytes[0]), unsigned(bytes[1]), unsigned(bytes[2]),
+                unsigned(bytes[3]), unsigned(bytes[4]), unsigned(bytes[5]),
+                unsigned(bytes[6]), unsigned(bytes[7]), unsigned((bytes[0] >> 7) & 1),
+                unsigned((bytes[7] >> 7) & 1), unsigned(singleSeconds),
+                unsigned(rtc.GetIsRunning()));
+}
+
+// ESP32-C3 Arduino HWCDC has a pinned 100 ms default write timeout.
+// Relay uses a dedicated 1 ms bounded call and restores the old default;
+// only write complete lines if the entire line+reserve fits, never flush.
+bool tryDiagnosticUsb(const char* line,size_t n){
+  if(!Serial||!line||!n)return false;
+  Serial.setTxTimeoutMs(1);
+  const bool ok=Serial.availableForWrite()>=int(n+16)&&Serial.write(reinterpret_cast<const uint8_t*>(line),n)==n;
+  Serial.setTxTimeoutMs(100);
+  return ok;
+}
+void printDiagnosticState(){
+  char line[120];const int n=snprintf(line,sizeof(line),"[C3_LOG] enabled=%u supported=%u received=%lu dropped=%lu\n",unsigned(diagnosticConsole.active()),unsigned(diagnosticConsole.supported()),(unsigned long)diagnosticConsole.seen(),(unsigned long)diagnosticConsole.dropped());
+  if(n>0&&size_t(n)<sizeof(line))tryDiagnosticUsb(line,size_t(n));
+}
+void pumpDiagnostic(){
+  // Ordinary UART replies and physical inputs were already serviced.
+  const unsigned action=diagnosticConsole.tick(millis(),bool(Serial),Serial0.availableForWrite()>=2*rtclink::kMaxFrame);
+  if(action){uint8_t frame[rtclink::kMaxFrame];const uint8_t n=rtcdiag::subscription(action==1,frame,sizeof(frame));if(n)Serial0.write(frame,n);}
+  if(const char* line=diagnosticConsole.line()){
+    char out[rtcdiag::kMaxLine+6];memcpy(out,"[CYD] ",6);const auto n=diagnosticConsole.length();memcpy(out+6,line,n);
+    diagnosticConsole.consumed(tryDiagnosticUsb(out,n+6));
+  }
+}
+
+void pumpUsbRtc() {
+  // Bound work per loop so USB input cannot starve the ordinary UART or inputs.
+  for (unsigned i = 0; i < 32 && Serial.available() > 0; ++i) {
+    const auto command = usbRtcParser.push(static_cast<unsigned char>(Serial.read()));
+    switch (command.action) {
+      case rtcconsole::Action::CydLogOn:
+        diagnosticConsole.start(millis());printDiagnosticState();return;
+      case rtcconsole::Action::CydLogOff:
+        diagnosticConsole.stop();printDiagnosticState();return;
+      case rtcconsole::Action::CydLogStatus:
+        printDiagnosticState();return;
+      case rtcconsole::Action::Read:
+        printUsbRtc();
+        return;
+      case rtcconsole::Action::Set: {
+        const auto result = applySetRtcTime(command.epoch);
+        Serial.printf("[C3_RTC_SET] result=%u target=%lu\n", unsigned(result),
+                      static_cast<unsigned long>(command.epoch));
+        printUsbRtc();
+        return;
+      }
+      case rtcconsole::Action::Invalid:
+        Serial.println("[C3_RTC] invalid command; use !rtc, !rtc set UTC_EPOCH or !cydlog on|off|status");
+        return;
+      case rtcconsole::Action::None:
         break;
     }
   }
@@ -380,12 +464,16 @@ void setup() {
   Serial.println("[C3] GPIO0 battery ADC, UART request/response, software alarm control");
   Serial.printf("[C3] volume=%u\n", volumeFilter.volume());
 
+  Serial.println("[C3] USB RTC console v2: !rtc / !rtc set UTC_EPOCH");
+  Serial.println("[C3] CYD diagnostic mirror v1: !cydlog on|off|status (USB only)");
   Serial.println("[C3] ready");
 }
 
 void loop() {
   pumpLink();
+  pumpUsbRtc();
   updateBattery();
   updateButton();
   updatePot();
+  pumpDiagnostic();
 }

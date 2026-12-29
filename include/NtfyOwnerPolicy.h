@@ -34,6 +34,9 @@ inline bool admitHandshake(uint32_t free, uint32_t largest, uint32_t audioBytes)
   const uint32_t largestNeed = audioBytes > 16717 ? audioBytes : 16717;
   return free >= requiredFree(audioBytes) && largest >= largestNeed + 32;
 }
+// An intentional long offline interval needs a server replay anchor. A
+// legacy empty inbox would otherwise reconnect using since=latest.
+inline bool canPowerPark(uint32_t channel,const char* checkpoint){return channel!=0||(checkpoint&&*checkpoint);}
 inline bool alarmGuard(bool timeValid, bool alarmActive, int minutesUntilAlarm) {
   return !timeValid || alarmActive || minutesUntilAlarm <= kPreAlarmMinutes;
 }

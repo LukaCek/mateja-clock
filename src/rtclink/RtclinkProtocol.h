@@ -39,6 +39,8 @@ enum class Type : std::uint8_t {
   kPong = 0x17,            // payload: none
   kSetRtcResult = 0x18,    // payload: u8 SetRtcResult
   kBatteryStatus = 0x19,   // payload: validity u8 + cell millivolts u16 LE
+  kDiagSubscribe = 0x1A,  // C3 -> CYD: explicit telemetry lease enable/disable, u8
+  kDiagEvent = 0x1B,      // CYD -> C3: bounded approved diagnostic line chunk
 };
 
 // SET_RTC_RESULT payload values.

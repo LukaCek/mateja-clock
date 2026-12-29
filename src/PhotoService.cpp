@@ -9,6 +9,7 @@
 #include "hardware_pins.h"
 #include "HomeLogic.h"
 #include "SdArbiter.h"
+#include "LocalMemoryStore.h"
 
 namespace {
 
@@ -256,6 +257,14 @@ bool PhotoService::renderIndex(uint16_t index) {
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
 
+  if(localmem::hasHiddenRemote()){
+    // Never show a removed asset from a still-committed older cache. The
+    // generation stays structurally intact until normal successful sync.
+    File state=SD.open(committedStatePath(),FILE_READ);StaticJsonDocument<256> row;
+    if(!state||deserializeJson(row,state))return false;
+    for(uint16_t i=0;i<=index;++i){row.clear();if(deserializeJson(row,state)||!row["id"].is<const char*>())return false;}
+    if(localmem::deletionHidden(row["id"].as<const char*>()))return false;
+  }
   char path[48];
   snprintf(path, sizeof(path), previous_ ? "/clock/photos_prev/photo_%04u.jpg"
                                          : "/clock/photos/photo_%04u.jpg", index + 1);
@@ -311,6 +320,7 @@ bool PhotoService::renderIndex(uint16_t index) {
 }
 
 bool PhotoService::renderTemporaryJpeg(const char* path) {
+  restoreJpegRenderer();
   if (path == nullptr || path[0] == '\0') return false;
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
@@ -334,8 +344,20 @@ bool PhotoService::renderTemporaryJpeg(const char* path) {
   return result == JDR_OK;
 }
 
+bool PhotoService::validateLocalFrame(const char* path) {
+  // The local portal owns the gallery decoder while setup is active. Decode
+  // the complete small frame without painting or allocating a display buffer.
+  SdArbiter::Guard sd(kSdWaitMs);if(!sd)return false;
+  uint16_t w=0,h=0;if(TJpgDec.getFsJpgSize(&w,&h,path,SD)!=JDR_OK||w!=320||h!=240)return false;
+  TJpgDec.setJpgScale(1);TJpgDec.setSwapBytes(false);
+  TJpgDec.setCallback([](int16_t,int16_t,uint16_t,uint16_t,uint16_t*){return true;});
+  const bool ok=TJpgDec.drawFsJpg(0,0,path,SD)==JDR_OK;
+  if(activeInstance_)activeInstance_->restoreJpegRenderer();else TJpgDec.setCallback(jpegBlock);
+  return ok;
+}
 bool PhotoService::renderAssetId(const char* assetId) {
-  if (!assetId || !assetId[0]) return false;
+  if (!assetId || !assetId[0] || localmem::deletionHidden(assetId)) return false;
+  if(localmem::isLocalId(assetId)){char path[64];return localmem::pathForId(assetId,path,sizeof(path))&&renderTemporaryJpeg(path);}
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
   File state = SD.open(committedStatePath(), FILE_READ);

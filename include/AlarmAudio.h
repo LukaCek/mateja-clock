@@ -12,6 +12,8 @@ using AlarmWavBackend = Audio;
 
 #include "MelodyPlayer.h"
 #include "SoundLogic.h"
+#include "SoundIndex.h"
+#include <FS.h>
 #include "SoundPreview.h"
 
 class AlarmAudio {
@@ -36,6 +38,8 @@ class AlarmAudio {
   bool tryDeferredExternal(bool workerQuiescent);
   void setVolume(uint8_t volume);
   bool selectSound(const char* id, const char* version);
+  enum class DeleteSoundResult:uint8_t {Removed,RemovedSelected,Rejected,Missing,SelectionFailed,RemoveFailed,RemoveFailedDefault};
+  DeleteSoundResult deleteOwnSound(const char* id,const char* version);
   const char* selectedSound() const { return selectedSoundPath_; }
   soundlogic::Choice selectedSoundChoice() const { return selectedChoice_; }
   // Returns the number of valid choices copied (default first). The bounded
@@ -44,6 +48,11 @@ class AlarmAudio {
   size_t listSoundsPage(soundlogic::Choice* out, size_t capacity, size_t offset,
                         size_t& total, bool& truncated) const;
   bool soundInstalled(const soundlogic::Choice& choice) const;
+  void serviceSoundIndex(bool allowed);
+  void pauseSoundIndex(bool rescan=false);
+  void noteSavedSound(const char* id,const char* version);
+  bool soundIndexScanning()const{return mediaAvailable_&&!soundIndex_.complete;}
+  uint32_t soundIndexGeneration()const{return soundIndex_.generation;}
   static const char* soundDisplayName(const char* id) { return soundlogic::name(id); }
   // Preview never changes selectedSoundChoice(), AlarmService, or the
   // alarm fallback/recognition state. Same production WAV backend.
@@ -83,6 +92,9 @@ class AlarmAudio {
   void printStatus() const;
 
  private:
+  soundlogic::SoundIndex soundIndex_;
+  fs::File soundDirectory_;
+  uint32_t soundScanAt_=0;
   char selectedSoundPath_[96]{};
   soundlogic::Choice selectedChoice_{};
   void loadSoundSelection();

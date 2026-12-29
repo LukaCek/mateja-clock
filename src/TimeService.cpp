@@ -1,4 +1,5 @@
 #include "TimeService.h"
+#include "DiagnosticLog.h"
 
 #include <WiFi.h>
 #include <esp_wifi.h>
@@ -138,24 +139,24 @@ void TimeService::resumeStation() {
 
 void TimeService::setRadioOff(bool off) {
   if (radioOff_ == off) {
-    Serial.printf("[TIME] Wi-Fi radio already %s\n", off ? "off" : "on");
+    DIAG_PRINTF("[TIME] Wi-Fi radio already %s\n", off ? "off" : "on");
     return;
   }
   if (off) {
     suspendStation();
     WiFi.disconnect(true);
-    Serial.println("[TIME] Wi-Fi radio forced off (dev)");
+    DIAG_PRINTLN("[TIME] Wi-Fi radio forced off (dev)");
     return;
   }
   resumeStation();
-  Serial.println("[TIME] Wi-Fi radio restored (dev)");
+  DIAG_PRINTLN("[TIME] Wi-Fi radio restored (dev)");
 }
 
 bool TimeService::update() {
   if (wifiConnected() && !ntpConfigured_) {
     configTzTime(kTimezone, kNtpPrimary, kNtpSecondary);
     ntpConfigured_ = true;
-    Serial.printf("[TIME] Wi-Fi connected rssi=%d; NTP configured\n",
+    DIAG_PRINTF("[TIME] Wi-Fi connected rssi=%d; NTP configured\n",
                   WiFi.RSSI());
   }
 
@@ -194,7 +195,7 @@ bool TimeService::update() {
   snapshot_.weekday = localTime.tm_wday;
   snapshot_.month = localTime.tm_mon;
   displayedMinute_ = minute;
-  Serial.printf(
+  DIAG_PRINTF(
       "[TIME] local=%02d:%02d day=%d weekday=%d month=%d source=%s\n",
       snapshot_.hour, snapshot_.minute, snapshot_.day, snapshot_.weekday,
       snapshot_.month,
@@ -213,7 +214,7 @@ std::int32_t TimeService::utcOffsetSeconds() const {
     return 0;
   }
   const std::int64_t localFloor =
-      messagelogic::daysFromCivil(snapshot_.year, snapshot_.month,
+      messagelogic::daysFromCivil(snapshot_.year, snapshot_.month+1,
                                   snapshot_.day) *
           86400 +
       static_cast<std::int64_t>(snapshot_.hour) * 3600 +

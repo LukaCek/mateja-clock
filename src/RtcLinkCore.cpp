@@ -28,7 +28,7 @@ void RtcLinkCore::onTick(std::int64_t nowMs) {
   if (nowConnected && !wasConnected_) {
     wantStatusAtTick_ = true;  // Handshake (also fires on reconnect).
   }
-  if (!nowConnected) batteryStatus_ = {};
+  if (!nowConnected) {batteryStatus_ = {};diagnostic_.clear();}
   wasConnected_ = nowConnected;
 
   if (outLength_ != 0) {
@@ -197,6 +197,9 @@ void RtcLinkCore::handleParseStatus(rtclink::ParseStatus status,
   switch (status) {
     case rtclink::ParseStatus::kFrame:
       ++framesValid_;
+      // Diagnostic frames never count as a heartbeat or alter RTC/inputs.
+      if(parser_.frame().type==rtclink::Type::kDiagSubscribe){if(!diagnostic_.receive(parser_.frame(),uint32_t(nowMs)))++framesRejected_;return;}
+      if(parser_.frame().type==rtclink::Type::kDiagEvent){++framesRejected_;return;}
       lastSeenAtMs_ = nowMs;
       handleFrame(parser_.frame(), nowMs);
       break;

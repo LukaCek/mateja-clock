@@ -36,6 +36,7 @@ class RtcLinkService {
   std::uint8_t volumePercent() const;
   bool batteryKnown() const;
   std::uint16_t batteryMv() const;
+  std::int64_t batteryObservationAtMs()const{return core_.batteryObservationAtMs();}
   // Number of snooze presses observed since the last call.
   std::uint32_t consumeSnoozePressed();
 
@@ -46,6 +47,7 @@ class RtcLinkService {
   // Maintenance diagnostics.
   void requestStatus();
   void printStatus() const;
+  void diagnosticSnapshot(bool wifi,bool sd,uint8_t alarm,uint8_t power,uint8_t brightness){diagnosticWifi_=wifi;diagnosticSd_=sd;diagnosticAlarm_=alarm;diagnosticPower_=power;diagnosticBrightness_=brightness;}
   const char* syncStatus() const {
     return RtcLinkCore::syncStateName(core_.syncState());
   }
@@ -53,4 +55,6 @@ class RtcLinkService {
  private:
   HardwareSerial* link_ = nullptr;
   RtcLinkCore core_;
+  uint32_t diagnosticLastAt_=0,diagnosticLastStatusAt_=0;
+  bool diagnosticWifi_=false,diagnosticSd_=false;uint8_t diagnosticAlarm_=0,diagnosticPower_=0,diagnosticBrightness_=0;
 };

@@ -20,13 +20,14 @@ Date fromLocalSnapshot(bool valid, int year, int zeroBasedMonth, int day,
 }
 
 int monthKey(const Date& date) {
-  return date.valid && date.month >= 1 && date.month <= 12
+  return date.valid && storage::validDate(date.year,date.month,date.day)
              ? date.year * 100 + date.month
              : 0;
 }
 
 int completedCalendarMonths(const RelationshipDate& start, const Date& now) {
-  if (!validRelationshipDate(start) || !now.valid) return -1;
+  if (!validRelationshipDate(start) || !now.valid ||
+      !storage::validDate(now.year,now.month,now.day)) return -1;
   int months = (now.year - start.year) * 12 + (now.month - start.month);
   if (now.day < start.day) --months;
   return months < 0 ? -1 : months;
@@ -38,7 +39,9 @@ bool anniversaryDue(const RelationshipDate& start, const Date& now,
     return false;
   }
   const int key = monthKey(now);
-  return key != 0 && key != completedMonthKey;
+  // A trusted clock correction to a previous month must not discard the
+  // current invitation or recreate a previously handled month.
+  return key != 0 && key > completedMonthKey;
 }
 
 bool shouldPollInvitation(const PollConditions& conditions,

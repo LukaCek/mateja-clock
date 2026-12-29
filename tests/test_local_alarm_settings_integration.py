@@ -16,8 +16,9 @@ def test_local_alarm_edit_preserves_exact_web_values(tmp_path):
     assert "Datum je samo za ogled" in date_screen
     volume=screen[screen.index("void AlarmSettingsScreen::drawLiveVolumeValue"):screen.index("void AlarmSettingsScreen::drawDetails")]
     assert "fillScreen" not in volume and "drawDetails" not in volume
-    assert "display_.fillRect(35,101,22,3,kWarmWhite)" in screen
-    assert "anniversaryData->setStart(date)" in (ROOT/"src/PortalServices.cpp").read_text()
+    assert "display_.fillRect(35,101,22,3,clockui::ink)" in screen
+    assert "anniversaryData->setStart(date)" not in (ROOT/"src/PortalServices.cpp").read_text()
+    assert 'id="saveDate"' not in (ROOT/"src/SetupPortal.cpp").read_text()
     # Use the actual method declarations and logic, with no display hardware.
     header=(ROOT/"include/AlarmScreens.h").read_text().split("class RingingScreen")[0]
     header=header.replace("#pragma once", "").replace("#include <Adafruit_GFX.h>","struct Adafruit_GFX{};").replace("#include <U8g2_for_Adafruit_GFX.h>","struct U8G2_FOR_ADAFRUIT_GFX{};")

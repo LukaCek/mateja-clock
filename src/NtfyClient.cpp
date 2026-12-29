@@ -1,4 +1,5 @@
 #include "NtfyClient.h"
+#include "DiagnosticLog.h"
 #include "NtfyTimeouts.h"
 #include <WiFi.h>
 #include <esp_heap_caps.h>
@@ -75,7 +76,7 @@ extern "C" int __wrap_mbedtls_ssl_handshake(mbedtls_ssl_context* context) {
   }
   if (diagnosticHandshakeCalls++ == 0) {
     diagnosticHandshakeAt = millis();
-    Serial.println("[NTFY_TLS_PHASE] start");
+    DIAG_PRINTLN("[NTFY_TLS_PHASE] start");
   }
   diagnosticHandshakeResult = __real_mbedtls_ssl_handshake(context);
   return diagnosticHandshakeResult;
@@ -102,10 +103,10 @@ void NtfyClient::begin(const Config& config, MessageService& store) {
   if (xTaskCreatePinnedToCore(taskEntry,"ntfy_net",kTaskStackBytes,this,
                              tskIDLE_PRIORITY,&task_,0)!=pdPASS) {
     task_=nullptr; lastSyncFailed_.store(true);
-    Serial.println("[NTFY] actor allocation failed; no synchronous fallback");
+    DIAG_PRINTLN("[NTFY] actor allocation failed; no synchronous fallback");
     return;
   }
-  Serial.printf("[NTFY] single-owner actor ready core=0 stack_bytes=%u; memory admission required\n",
+  DIAG_PRINTF("[NTFY] single-owner actor ready core=0 stack_bytes=%u; memory admission required\n",
                 static_cast<unsigned>(kTaskStackBytes));
 }
 
@@ -233,7 +234,7 @@ bool NtfyClient::workerConnect(char host[128], bool ack) {
   const uint32_t largest=heap_caps_get_largest_free_block(kCaps);
   if (!ntfyowner::admitHandshake(free,largest,audioBytes_.load())) {
     if (!memoryBlocked_.exchange(true)) {
-      Serial.printf("[NTFY_ADMISSION] blocked free=%lu largest=%lu required=%lu caps=0x1800 audio_extra=%lu estimate_only=yes\n",
+      DIAG_PRINTF("[NTFY_ADMISSION] blocked free=%lu largest=%lu required=%lu caps=0x1800 audio_extra=%lu estimate_only=yes\n",
         (unsigned long)free,(unsigned long)largest,
         (unsigned long)ntfyowner::requiredFree(audioBytes_.load()),(unsigned long)audioBytes_.load());
     }
@@ -275,7 +276,7 @@ bool NtfyClient::workerConnect(char host[128], bool ack) {
   const bool ok=tls_->connect(host,port,ntfytimeouts::kTcpConnectMs);
 #if defined(MATEJA_TINY_PCM_WAV) && defined(MATEJA_NTFY_OWNER_DIAGNOSTIC)
   diagnosticTlsOwner = nullptr;
-  Serial.printf("[NTFY_TLS_PHASE] calls=%u last=%d elapsed_ms=%lu\n",
+  DIAG_PRINTF("[NTFY_TLS_PHASE] calls=%u last=%d elapsed_ms=%lu\n",
                 diagnosticHandshakeCalls, diagnosticHandshakeResult,
                 static_cast<unsigned long>(diagnosticHandshakeCalls ? millis() - diagnosticHandshakeAt : 0));
 #endif
@@ -284,7 +285,7 @@ bool NtfyClient::workerConnect(char host[128], bool ack) {
   const uint32_t previous=stackMinimum_.load();
   if (!previous || watermark<previous) stackMinimum_.store(watermark);
   char detail[128]; const int error=tls_->lastError(detail,sizeof(detail));
-  Serial.printf("[NTFY_OWNER_CONNECT] ok=%u ms=%lu error=%d free_min=%lu largest_min=%lu largest8_min=%lu stack_free=%lu caps=0x1800\n",
+  DIAG_PRINTF("[NTFY_OWNER_CONNECT] ok=%u ms=%lu error=%d free_min=%lu largest_min=%lu largest8_min=%lu stack_free=%lu caps=0x1800\n",
     unsigned(ok),(unsigned long)(millis()-started),error,(unsigned long)minFree_.load(),
     (unsigned long)minLargest_.load(),(unsigned long)minLargest8_.load(),(unsigned long)watermark);
 #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
@@ -360,7 +361,7 @@ void NtfyClient::workerByte(uint8_t byte) {
         while (recordLength_ && scratch_[recordLength_-1]=='\r') --recordLength_;
         scratch_[recordLength_]='\0';
         if (!recordLength_) {
-          Serial.printf("[NTFY_OWNER_HTTP] status=%u\n",statusCode_.load());
+          DIAG_PRINTF("[NTFY_OWNER_HTTP] status=%u\n",statusCode_.load());
           if (!statusOk_) {
             if (statusCode_.load()==400) event_.publish(ntfyowner::Event::InvalidCheckpoint);
 #if defined(MATEJA_WORKER_DIAGNOSTIC_MODE)

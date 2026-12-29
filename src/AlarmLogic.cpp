@@ -480,6 +480,52 @@ std::int64_t makeOccurrenceKey(int localYear, int localMonth, int localDay,
          static_cast<std::int64_t>(hour) * 100LL + minute;
 }
 
+int MaintenanceAlarmGuard::minutesUntil(const ClockSample& now,
+    const AlarmConfig& config, bool hardwareAllowed, std::int64_t handled) {
+  if (!config.softwareEnabled || !hardwareAllowed) return kNoScheduledAlarmMinutes;
+  if (!validSample(now) || now.epochSeconds < 0 || !validateAlarmConfig(config)) return 0;
+  const auto minute = now.epochSeconds / 60;
+  if (minute_ == minute && handled_ == handled && config_.hour == config.hour &&
+      config_.minute == config.minute && config_.daysMask == config.daysMask)
+    return result_;
+  minute_=minute;handled_=handled;config_=config;
+  result_=kNoScheduledAlarmMinutes;
+  const auto instant=static_cast<std::time_t>(minute*60);
+  std::tm local{};
+  if(static_cast<std::int64_t>(instant)!=minute*60 || !localtime_r(&instant,&local))
+    return result_=0;
+  // Normalize each candidate calendar date at noon (not during a DST change),
+  // then round-trip both possible DST offsets to reject nonexistent times.
+  // Include yesterday for the engine's missed-occurrence grace at midnight.
+  for(int day=-1;day<=7;++day){
+    std::tm date=local;date.tm_mday+=day;date.tm_hour=12;
+    date.tm_min=date.tm_sec=0;date.tm_isdst=-1;
+    const auto noon=std::mktime(&date);
+    if(noon==static_cast<std::time_t>(-1) || !localtime_r(&noon,&date))
+      return result_=0;
+    if(!(config.daysMask&weekdayBit(date.tm_wday)))continue;
+    const auto key=makeOccurrenceKey(date.tm_year+1900,date.tm_mon+1,date.tm_mday,
+                                      config.hour,config.minute);
+    if(key<=handled)continue;
+    for(int dst=0;dst<=1;++dst){
+      std::tm target=date;target.tm_hour=config.hour;target.tm_min=config.minute;
+      target.tm_sec=0;target.tm_isdst=dst;
+      const auto candidate=std::mktime(&target);
+      std::tm actual{};
+      if(candidate==static_cast<std::time_t>(-1)||!localtime_r(&candidate,&actual))
+        continue;
+      if(actual.tm_year!=date.tm_year || actual.tm_mon!=date.tm_mon ||
+         actual.tm_mday!=date.tm_mday || actual.tm_hour!=config.hour ||
+         actual.tm_min!=config.minute)continue;
+      const auto delta=static_cast<std::int64_t>(candidate)/60-minute;
+      if(delta < -kMissedAlarmGraceSeconds/60)continue;
+      if(delta<=0)return result_=0;
+      if(delta<result_)result_=static_cast<int>(delta);
+    }
+  }
+  return result_;
+}
+
 AlarmEngine::AlarmEngine()
     : config_(),
       hardwareAllowed_(true),
@@ -636,7 +682,8 @@ bool AlarmEngine::stop(const ClockSample&) {
 }
 
 void AlarmEngine::testRing(const ClockSample&) {
-  if (!hardwareAllowed_) {
+  // An audition must never replace a real ringing or snoozed occurrence.
+  if (!hardwareAllowed_ || state_ != AlarmState::Armed) {
     return;
   }
   state_ = AlarmState::Ringing;

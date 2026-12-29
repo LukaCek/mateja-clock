@@ -57,6 +57,9 @@ jobs:
       - name: Run native tests
         run: pio test -e native
 
+      - name: Install CYD libraries for host C++ fixtures
+        run: pio pkg install -e cyd_tiny_wav_development
+
       - name: Python, storage and architecture contracts
         run: python -m pytest -q tests
 

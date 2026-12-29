@@ -1,4 +1,5 @@
 #include "AlarmService.h"
+#include "DiagnosticLog.h"
 
 #include "DeviceStore.h"
 #include <esp_timer.h>
@@ -64,14 +65,14 @@ void AlarmService::begin(bool sdMounted) {
   evalStateKnown_ = false;
   lastEvalMinuteKey_ = -1;
   lastClock_ = alarmclock::ClockSample{};
-#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_UI_ACCEPTANCE)
   ramTestSchedule_ = false;
 #endif
 
   alarmclock::AlarmConfig loadedConfig;
   int64_t loadedOccurrenceKey = 0;
   if (!storage::loadAlarm(sdMounted, loadedConfig, loadedOccurrenceKey)) {
-    Serial.println("[ALARM] configuration unavailable; schedule inhibited");
+    DIAG_PRINTLN("[ALARM] configuration unavailable; schedule inhibited");
     loadedConfig = alarmclock::AlarmConfig{};
     loadedOccurrenceKey = 0;
   }
@@ -120,12 +121,12 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
                          snapshot.minute <= 59;
   if (engine_.config().softwareEnabled && !timeValid) {
     if (!invalidTimeLogged_) {
-      Serial.println("[ALARM] time invalid; alarm evaluation paused");
+      DIAG_PRINTLN("[ALARM] time invalid; alarm evaluation paused");
       invalidTimeLogged_ = true;
     }
   } else if (timeValid) {
     if (invalidTimeLogged_) {
-      Serial.println("[ALARM] time valid; alarm evaluation resumed");
+      DIAG_PRINTLN("[ALARM] time valid; alarm evaluation resumed");
     }
     invalidTimeLogged_ = false;
   } else {
@@ -142,7 +143,7 @@ bool AlarmService::update(const TimeService::Snapshot& snapshot) {
   const bool handledOccurrenceChanged =
       engine_.lastHandledOccurrenceKey() != previousHandledOccurrenceKey;
   if (handledOccurrenceChanged && !persistHandledOccurrenceKey()) {
-    Serial.println("[ALARM] handled occurrence persistence failed");
+    DIAG_PRINTLN("[ALARM] handled occurrence persistence failed");
   }
 
   const alarmclock::AlarmConfig& config = engine_.config();
@@ -216,7 +217,7 @@ bool AlarmService::applyConfig(const alarmclock::AlarmConfig& newConfig) {
   return true;
 }
 
-#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_UI_ACCEPTANCE)
 bool AlarmService::setRamTestSchedule(const alarmclock::AlarmConfig& config) {
   if (engine_.state() != alarmclock::AlarmState::Armed ||
       !engine_.setConfig(config)) return false;
@@ -272,7 +273,7 @@ bool AlarmService::stop(const TimeService::Snapshot& snapshot) {
   }
   if (engine_.lastHandledOccurrenceKey() != previousHandledOccurrenceKey &&
       !persistHandledOccurrenceKey()) {
-    Serial.println("[ALARM] handled occurrence persistence failed");
+    DIAG_PRINTLN("[ALARM] handled occurrence persistence failed");
   }
   return true;
 }
@@ -295,13 +296,13 @@ bool AlarmService::resetHandledDay() {
   // even though the reset was reported as failed.
   if (!save(engine_.config(), 0)) return false;
   engine_.restoreLastHandledOccurrenceKey(0);
-  Serial.println("[ALARM] handled occurrence reset");
+  DIAG_PRINTLN("[ALARM] handled occurrence reset");
   return true;
 }
 
 bool AlarmService::save(const alarmclock::AlarmConfig& newConfig,
                         int64_t lastHandledOccurrenceKey) const {
-#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC)
+#if defined(MATEJA_RTC_SCHEDULE_DIAGNOSTIC) || defined(MATEJA_UI_ACCEPTANCE)
   if (ramTestSchedule_) return true;
 #endif
   return storage::saveAlarm(newConfig, lastHandledOccurrenceKey);

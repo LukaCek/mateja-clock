@@ -1,4 +1,5 @@
 #include "AlarmScreens.h"
+#include "ClockUi.h"
 
 #include <cstdio>
 
@@ -114,35 +115,35 @@ AlarmScreenRect AlarmSettingsScreen::saveTarget() { return {80, 198, 160, 36}; }
 
 void AlarmSettingsScreen::draw() {
   if (details_) { drawDetails(); return; }
-  display_.fillScreen(kBackground);
-  display_.fillRect(0, 0, 320, 48, kPanel);
+  display_.fillScreen(clockui::background);
+  display_.fillRect(0, 0, 320, 48, clockui::panel);
 
-  display_.drawLine(30, 13, 18, 22, kWarmWhite);
-  display_.drawLine(18, 22, 30, 31, kWarmWhite);
-  display_.drawLine(18, 22, 38, 22, kWarmWhite);
-  setFont(text_, u8g2_font_helvB14_te, kWarmWhite);
+  display_.drawLine(30, 13, 18, 22, clockui::ink);
+  display_.drawLine(18, 22, 30, 31, clockui::ink);
+  display_.drawLine(18, 22, 38, 22, clockui::ink);
+  setFont(text_, u8g2_font_helvB14_te, clockui::ink);
   text_.drawUTF8(54, 30, u8"Budilka");
 
   // Keep the existing back and enable targets untouched.
   for (int16_t i = -1; i <= 1; ++i) {
-    display_.drawLine(195, 24 + i, 221, 24 + i, kWarmWhite);
-    display_.drawLine(208 + i, 11, 208 + i, 37, kWarmWhite);
-    display_.drawLine(199 + i, 15, 217 + i, 33, kWarmWhite);
-    display_.drawLine(199 + i, 33, 217 + i, 15, kWarmWhite);
+    display_.drawLine(195, 24 + i, 221, 24 + i, clockui::ink);
+    display_.drawLine(208 + i, 11, 208 + i, 37, clockui::ink);
+    display_.drawLine(199 + i, 15, 217 + i, 33, clockui::ink);
+    display_.drawLine(199 + i, 33, 217 + i, 15, clockui::ink);
   }
-  display_.fillCircle(208, 24, 10, kWarmWhite);
-  display_.fillCircle(208, 24, 5, kPanel);
+  display_.fillCircle(208, 24, 10, clockui::ink);
+  display_.fillCircle(208, 24, 5, clockui::panel);
 
   const AlarmScreenRect toggle = enabledTarget();
   display_.fillRoundRect(toggle.x, toggle.y, toggle.width, toggle.height, 16,
-                         edit_.softwareEnabled ? kCoral : kPanelRaised);
+                         edit_.softwareEnabled ? clockui::rose : clockui::raised);
   display_.fillCircle(edit_.softwareEnabled ? toggle.x + 48 : toggle.x + 16,
-                      toggle.y + 16, 12, kWarmWhite);
+                      toggle.y + 16, 12, clockui::ink);
   if (!hardwareAllowed_) {
     drawDisabledX(display_, toggle);
   }
 
-  setFont(text_, u8g2_font_6x12_te, kMuted);
+  setFont(text_, u8g2_font_6x12_te, clockui::muted);
   text_.drawUTF8(18, 65, u8"URA");
   text_.drawUTF8(164, 65, u8"MINUTA");
 
@@ -150,46 +151,46 @@ void AlarmSettingsScreen::draw() {
       hourMinusTarget(), hourPlusTarget(), minuteMinusTarget(),
       minutePlusTarget()};
   for (uint8_t i = 0; i < 4; ++i) {
-    drawButton(display_, controls[i], kPanel, kPanelRaised);
+    drawButton(display_, controls[i], clockui::panel, clockui::raised);
   }
-  setFont(text_, u8g2_font_helvB18_te, kWarmWhite);
+  setFont(text_, u8g2_font_helvB18_te, clockui::ink);
   centeredText(text_, "-", 40, 108);
   centeredText(text_, "+", 134, 108);
   centeredText(text_, "-", 186, 108);
   centeredText(text_, "+", 280, 108);
 
   char value[3];
-  setFont(text_, u8g2_font_logisoso38_tf, kWarmWhite);
+  setFont(text_, u8g2_font_logisoso38_tf, clockui::ink);
   std::snprintf(value, sizeof(value), "%02u", static_cast<unsigned>(edit_.hour));
   centeredText(text_, value, 87, 117);
   std::snprintf(value, sizeof(value), "%02u",
                 static_cast<unsigned>(edit_.minute));
   centeredText(text_, value, 233, 117);
-  setFont(text_, u8g2_font_helvB18_te, kMuted);
+  setFont(text_, u8g2_font_helvB18_te, clockui::muted);
   centeredText(text_, ":", 160, 111);
 
   const char* labels[] = {"P", "T", "S", u8"Č", "P", "S", "N"};
   for (uint8_t day = 0; day < 7; ++day) {
     const AlarmScreenRect target = dayTarget(day);
     const bool selected = (edit_.daysMask & (1U << day)) != 0;
-    drawButton(display_, target, selected ? kCoral : kPanel,
-               selected ? kCoral : kPanelRaised);
+    drawButton(display_, target, selected ? clockui::rose : clockui::panel,
+               selected ? clockui::rose : clockui::raised);
     setFont(text_, u8g2_font_helvB12_te,
-            selected ? kWarmWhite : kMuted);
+            selected ? clockui::background : clockui::muted);
     centeredText(text_, labels[day], target.x + target.width / 2, 165);
   }
 
-  setFont(text_, u8g2_font_6x12_te, saveError_ ? kError : kMuted);
+  setFont(text_, u8g2_font_6x12_te, saveError_ ? kError : clockui::muted);
   const char* summary = saveError_ ? u8"Shranjevanje ni uspelo"
                                    : daysSummary(edit_.daysMask);
   centeredText(text_, summary, 160, 191);
 
   const AlarmScreenRect save = saveTarget();
-  drawButton(display_, save, kCoral, kCoralDark);
-  setFont(text_, u8g2_font_helvB14_te, kWarmWhite);
+  drawButton(display_, save, clockui::rose, clockui::border);
+  setFont(text_, u8g2_font_helvB14_te, clockui::background);
   centeredText(text_, u8"Shrani", 160, 224);
-  drawButton(display_, {246, 198, 66, 36}, kPanelRaised, kMuted);
-  setFont(text_, u8g2_font_helvB12_te, kWarmWhite);
+  drawButton(display_, {246, 198, 66, 36}, clockui::raised, clockui::muted);
+  setFont(text_, u8g2_font_helvB12_te, clockui::ink);
   centeredText(text_, u8"Več", 279, 222);
 }
 
@@ -202,35 +203,38 @@ void AlarmSettingsScreen::setLiveVolume(uint8_t volume, bool redraw) {
 void AlarmSettingsScreen::drawLiveVolumeValue() {
   // Clear just the old digits and progress bar inside the panel. Never repaint
   // the screen, title, snooze or save controls on a physical volume update.
-  display_.fillRect(25,164,68,22,kPanel);
+  display_.fillRect(25,164,68,22,clockui::panel);
   char value[8]; std::snprintf(value,sizeof(value),"%u%%",unsigned(liveVolume_));
-  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);text_.drawUTF8(30,180,value);
-  display_.fillRoundRect(95,167,187,12,6,kPanelRaised);
+  setFont(text_,u8g2_font_helvB14_te,clockui::ink);text_.drawUTF8(30,180,value);
+  // A narrow previous fill has a different corner radius from the track.
+  // Clear the entire slot so no pixels survive subsequent live updates.
+  display_.fillRect(95,167,187,12,clockui::panel);
+  display_.fillRoundRect(95,167,187,12,6,clockui::raised);
   const int width=(187*liveVolume_+99)/100;
-  if(width>0) display_.fillRoundRect(95,167,width,12,width<12?width/2:6,kCoral);
+  if(width>0) display_.fillRoundRect(95,167,width,12,width<12?width/2:6,clockui::rose);
 }
 
 void AlarmSettingsScreen::drawDetails() {
-  display_.fillScreen(kBackground);
-  display_.fillRect(0,0,320,48,kPanel);
-  display_.drawLine(30,13,18,22,kWarmWhite);
-  display_.drawLine(18,22,30,31,kWarmWhite);
-  display_.drawLine(18,22,38,22,kWarmWhite);
-  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);
+  display_.fillScreen(clockui::background);
+  display_.fillRect(0,0,320,48,clockui::panel);
+  display_.drawLine(30,13,18,22,clockui::ink);
+  display_.drawLine(18,22,30,31,clockui::ink);
+  display_.drawLine(18,22,38,22,clockui::ink);
+  setFont(text_,u8g2_font_helvB14_te,clockui::ink);
   text_.drawUTF8(54,30,u8"Budilka · več");
-  setFont(text_,u8g2_font_helvR12_te,kMuted);
+  setFont(text_,u8g2_font_helvR12_te,clockui::muted);
   centeredText(text_,u8"Dremež (min)",160,66);
-  drawButton(display_,{18,78,56,48},kPanel,kPanelRaised);
-  drawButton(display_,{246,78,56,48},kPanel,kPanelRaised);
-  setFont(text_,u8g2_font_helvB18_te,kWarmWhite);
-  display_.fillRect(35,101,22,3,kWarmWhite); centeredText(text_,"+",274,110);
+  drawButton(display_,{18,78,56,48},clockui::panel,clockui::raised);
+  drawButton(display_,{246,78,56,48},clockui::panel,clockui::raised);
+  setFont(text_,u8g2_font_helvB18_te,clockui::ink);
+  display_.fillRect(35,101,22,3,clockui::ink); centeredText(text_,"+",274,110);
   char value[8]; std::snprintf(value,sizeof(value),"%u",unsigned(edit_.snoozeMinutes));
-  setFont(text_,u8g2_font_logisoso38_tf,kWarmWhite); centeredText(text_,value,160,119);
-  display_.fillRoundRect(18,140,284,48,8,kPanel);
-  setFont(text_,u8g2_font_helvR12_te,kMuted);text_.drawUTF8(30,158,u8"Glasnost · vrtljivi gumb");
+  setFont(text_,u8g2_font_logisoso38_tf,clockui::ink); centeredText(text_,value,160,119);
+  display_.fillRoundRect(18,140,284,48,8,clockui::panel);
+  setFont(text_,u8g2_font_helvR12_te,clockui::muted);text_.drawUTF8(30,158,u8"Glasnost · vrtljivi gumb");
   drawLiveVolumeValue();
-  const auto save=saveTarget();drawButton(display_,save,kCoral,kCoralDark);
-  setFont(text_,u8g2_font_helvB14_te,kWarmWhite);centeredText(text_,u8"Shrani",160,224);
+  const auto save=saveTarget();drawButton(display_,save,clockui::rose,clockui::border);
+  setFont(text_,u8g2_font_helvB14_te,clockui::background);centeredText(text_,u8"Shrani",160,224);
   if(saveError_) {setFont(text_,u8g2_font_6x12_te,kError);centeredText(text_,u8"Napaka",280,221);}
 }
 
@@ -337,14 +341,14 @@ void AlarmSettingsScreen::handleRepeat(bool touchActive, int16_t x,
     std::snprintf(value, sizeof(value), "%02u",
                   static_cast<unsigned>(edit_.hour));
     // The 38-pixel font rises above y=90; clear its whole slot.
-    display_.fillRect(62, 73, 50, 57, kBackground);
-    setFont(text_, u8g2_font_logisoso38_tf, kWarmWhite);
+    display_.fillRect(62, 73, 50, 57, clockui::background);
+    setFont(text_, u8g2_font_logisoso38_tf, clockui::ink);
     centeredText(text_, value, 87, 117);
   } else {
     std::snprintf(value, sizeof(value), "%02u",
                   static_cast<unsigned>(edit_.minute));
-    display_.fillRect(208, 73, 50, 57, kBackground);
-    setFont(text_, u8g2_font_logisoso38_tf, kWarmWhite);
+    display_.fillRect(208, 73, 50, 57, clockui::background);
+    setFont(text_, u8g2_font_logisoso38_tf, clockui::ink);
     centeredText(text_, value, 233, 117);
   }
 }

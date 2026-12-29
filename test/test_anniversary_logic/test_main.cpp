@@ -65,6 +65,16 @@ void testEleventhAndCatchupScheduleExactlyOnce() {
   TEST_ASSERT_TRUE(anniversary::anniversaryDue(start, date(2026, 12, 11), 202611));
 }
 
+void testAnniversaryMonthHighWaterAndCalendarValidity() {
+  RelationshipDate start{2024,2,11};
+  TEST_ASSERT_FALSE(anniversary::anniversaryDue(start,date(2027,1,11),202702));
+  TEST_ASSERT_FALSE(anniversary::anniversaryDue(start,date(2027,2,11),202702));
+  TEST_ASSERT_TRUE(anniversary::anniversaryDue(start,date(2027,3,11),202702));
+  TEST_ASSERT_EQUAL(0,anniversary::monthKey(date(2027,2,29)));
+  TEST_ASSERT_EQUAL(-1,anniversary::completedCalendarMonths(start,date(2027,2,29)));
+  TEST_ASSERT_EQUAL(202802,anniversary::monthKey(date(2028,2,29)));
+}
+
 void testInvitationPollingRequiresVisibleAwakeIncompleteIdle() {
   anniversary::PollConditions c;
   c.invitationVisible = true; c.screenAwake = true;
@@ -115,6 +125,7 @@ int main(int, char**) {
   RUN_TEST(testCompletedMonthsHandlesYearRollover);
   RUN_TEST(testInvalidTimeNeverSchedules);
   RUN_TEST(testEleventhAndCatchupScheduleExactlyOnce);
+  RUN_TEST(testAnniversaryMonthHighWaterAndCalendarValidity);
   RUN_TEST(testInvitationPollingRequiresVisibleAwakeIncompleteIdle);
   RUN_TEST(testGalleryPinsCommittedGeneration);
   RUN_TEST(testInvitationDeadlineAfterLongRefreshAndTimerWrap);

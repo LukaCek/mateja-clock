@@ -32,8 +32,8 @@ enum class State : std::uint8_t {
   kProtecting, // ringing, inside the debounce window, no OFF yet
   kConfirming, // first OFF seen, collecting fresh observations
   kConfirmed,  // confirmed physical switch OFF
-  kRejected,   // bounce rejected; alarm continues
-  kTimedOut,   // confirmation timed out; alarm continues
+  kRejected,   // bounce rejected; a subsequent fresh OFF starts a new edge
+  kTimedOut,   // confirmation timed out; require fresh ON before another OFF
 };
 
 class Guard {

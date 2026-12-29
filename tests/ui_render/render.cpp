@@ -9,6 +9,9 @@
 #include "HomeScreen.h"
 #include "DeviceStore.h"
 #include "ClockUi.h"
+#include "BatterySaver.h"
+#include "LocalUploadBatch.h"
+#include "AnniversaryPreview.h"
 #include <array>
 #include <numeric>
 #include <fstream>
@@ -16,6 +19,8 @@
 #include <stdexcept>
 #include <string>
 #include <cstdio>
+#include <ctime>
+#include <cstdlib>
 
 struct Framebuffer : Adafruit_GFX {
   Framebuffer():Adafruit_GFX(320,240){}
@@ -45,7 +50,7 @@ struct FixtureAlarm : AlarmStatusProvider {
 } alarmFixture;
 HomeScreen homeScreen(display,unicodeText,photos,clockTime,messages,alarmFixture);
 RingingScreen ringingScreen(display,unicodeText);
-enum class ScreenMode {Home,Ringing,AnniversaryInvitation,AnniversaryGallery,AnniversarySync};
+enum class ScreenMode {Home,Ringing,AnniversaryInvitation,AnniversaryGallery,AnniversarySync,AnniversaryPreviewInvitation,AnniversaryPreviewGallery};
 ScreenMode screenMode=ScreenMode::Home;
 struct FixtureBrightness {bool blank=false;bool screenBlanked()const{return blank;}} brightness;
 struct FixtureAnniversary {
@@ -58,7 +63,10 @@ struct FixtureAnniversary {
 } anniversaryState;
 unsigned anniversaryGalleryIndex=0;
 uint32_t anniversaryNextPollMs=0;
-void showHome(){screenMode=ScreenMode::Home;homeScreen.refresh();}
+powersaver::Policy batterySaver;
+anniversarypreview::Session anniversaryPreview;
+namespace localmem { unsigned preparedCount=2;bool galleryItem(unsigned n,bool prepared,char (&id)[40],const char*& status){if(!prepared||n>=preparedCount)return false;snprintf(id,sizeof(id),"synthetic-%u",n);status="fixture";return true;} }
+void showHome(){if(anniversaryPreview.active())anniversaryPreview.cancel();screenMode=ScreenMode::Home;homeScreen.refresh();}
 struct PhotoProcessingWorker {enum class State{kIdle,kProcessing};};
 struct FixtureSync{
   unsigned total=0,index=0;bool running=false;
@@ -110,6 +118,7 @@ void page(SoundSettingsScreen& sc,size_t offset,const soundlogic::Choice* items,
   for(size_t i=0;i<n;++i)sc.choices()[i]=items[offset+i];
   sc.setChoices(n,count,trunc);
 }
+#include "seeded.inc"
 int main(int argc,char** argv){
   if(argc!=2)return 2;
   folder=argv[1];metrics.open(folder+"/metrics.csv");
@@ -136,6 +145,16 @@ int main(int argc,char** argv){
   local.drawOta("1.1.8","failed","",true,true);capture(d,"11_ota_failed");
   local.drawOta("1.1.8","idle","1.1.9",true,false);capture(d,"12_ota_available");
   local.drawOta("1.1.8","downloading","1.1.9",false,false);capture(d,"13_ota_busy");
+  // Ordinary OTA flow: status changes must remain distinguishable from merely
+  // unavailable. Disabled visual buttons should not enqueue a second request.
+  local.drawOta("1.1.8","checking","1.1.9",false,false);auto checking=d.pixels;capture(d,"13a_ota_checking");
+  local.drawOta("1.1.8","downloading","1.1.9",false,false);auto downloading=d.pixels;capture(d,"13b_ota_downloading");
+  local.drawOta("1.1.8","cancelled","1.1.9",false,false);auto cancelled=d.pixels;capture(d,"13c_ota_cancelled");
+  local.drawOta("1.1.8","ready_to_reboot","1.1.9",false,false);auto ready=d.pixels;capture(d,"13d_ota_ready");
+  local.drawOta("1.1.8","reboot_deferred","1.1.9",false,false);auto deferred=d.pixels;capture(d,"13e_ota_deferred");
+  expect(checking!=downloading&&downloading!=cancelled&&cancelled!=ready&&ready!=deferred,"ota busy states distinguishable");
+  expect(local.otaTap(160,198)==LocalSettingsScreens::Action::None,"ota disabled check inert");
+  local.drawOta("1.1.8","idle","1.1.9",true,false);
   expect(local.otaTap(20,20)==LocalSettingsScreens::Action::Back,"ota back");
   expect(local.otaTap(160,198)==LocalSettingsScreens::Action::CheckUpdate,"ota check request");
   expect(local.otaTap(17,198)==LocalSettingsScreens::Action::None,"ota button left boundary");
@@ -249,7 +268,9 @@ int main(int argc,char** argv){
   sound.draw("idle",false,false,false);capture(d,"46_catalog_near_alarm_hint");
   sound.setNetworkHint("");
   ota.soundRequest=true;sound.draw("downloading",false,false,false);
-  capture(d,"47_catalog_request_active");ota.soundRequest=false;
+  capture(d,"47_catalog_request_active");
+  sound.draw("verifying",false,false,false);capture(d,"47b_catalog_verifying_sd_readback");
+  ota.soundRequest=false;
   ota.errorText="hash_mismatch";sound.draw("failed",false,false,false);
   capture(d,"48_catalog_detailed_failure");ota.errorText="";
   ota.soundResultText="installed";sound.setCatalogInstalled(1,true);sound.draw("idle",true,false,false);
@@ -281,6 +302,13 @@ int main(int argc,char** argv){
   homeScreen.setPhotoStartResult(PhotoService::StartResult::kReady);photos.healthy=false;expect(!homeScreen.refresh(),"home failed fixture decode");capture(d,"61_home_photo_failed");photos.healthy=true;
   // Populate only dummy messages, using the production message text/heart logic.
   MessagesListScreen list(d,t,messages,clockTime);MessageDetailScreen detail(d,t,messages,clockTime);MessagePopup popup(d,t,messages);
+  // The repeated autumn hour has two distinct UTC instants representing
+  // civil 02:30. Both should show 02:30 when viewed later that day.
+  setenv("TZ","CET-1CEST,M3.5.0,M10.5.0/3",1);tzset();
+  char timeLabel[32]{};
+  const auto civilEpoch=[](int mo,int da,int h,int m,int dst){std::tm t{};t.tm_year=127;t.tm_mon=mo-1;t.tm_mday=da;t.tm_hour=h;t.tm_min=m;t.tm_isdst=dst;return std::mktime(&t);};
+  auto winterNow=civilEpoch(10,31,4,0,0), firstFold=civilEpoch(10,31,2,30,1);
+  expect(messagelogic::formatMessageTimeLabelLocal(firstFold,winterNow,true,timeLabel,sizeof(timeLabel))&&strcmp(timeLabel,"02:30")==0,"message fold first timestamp");
   list.draw();capture(d,"62_messages_empty");
   expect(list.handleTap(160,70)==MessagesListScreen::Action::None,"empty message list inert");
   const char* sample[]={u8"Preizkusno sporočilo ♥; č, š, ž.",u8"Naslednji zapis; drugi dan.",u8"Dolg prikaz za preizkus preloma besedila.",u8"Četrti zapis"};
@@ -301,6 +329,23 @@ int main(int argc,char** argv){
   homeScreen.refresh();capture(d,"64_home_unread_9plus");
   messages.rows.resize(4);
   list.draw();capture(d,"65_messages_list");
+  // The actual displayed first row is fixture-0. An ordinary incoming
+  // message can reindex the store before the user touches the visible row.
+  auto originalRows=messages.rows;
+  auto incoming=messages.rows[2];snprintf(incoming.summary.id,sizeof(incoming.summary.id),"incoming-fixture");
+  messages.rows.insert(messages.rows.begin(),incoming);
+  expect(list.handleTap(160,47)==MessagesListScreen::Action::OpenDetail&&
+         !strcmp(messages.at(list.selectedIndex()).id,"fixture-0"),"message list visible row survives arrival");
+  messages.rows.erase(messages.rows.begin()+1);
+  expect(list.handleTap(160,47)==MessagesListScreen::Action::None,"removed visible message never opens replacement");
+  // Same ID under a different ordinary channel does not alias a row.
+  messages.rows=originalRows;list.draw();
+  incoming=messages.rows[0];incoming.summary.channel=42;
+  messages.rows.insert(messages.rows.begin(),incoming);
+  expect(list.handleTap(160,47)==MessagesListScreen::Action::OpenDetail&&
+         messages.at(list.selectedIndex()).channel==0,"message list channel identity");
+  messages.rows=originalRows;list.draw();
+
   expect(list.handleTap(160,47)==MessagesListScreen::Action::OpenDetail&&list.selectedIndex()==0,"message row opens detail");
   expect(list.handleTap(160,93)==MessagesListScreen::Action::None,"message row gap inert");
   expect(list.handleTap(274,220)==MessagesListScreen::Action::None,"message next page");
@@ -315,12 +360,28 @@ int main(int argc,char** argv){
   expect(detail.handleTap(60,220)==MessageDetailScreen::Action::Back,"message detail close");
   messages.rows[1].detailAvailable=false;detail.open(1);detail.draw();capture(d,"69_message_detail_preview_fallback");
   detail.open(3);messages.rows.pop_back();detail.draw();capture(d,"70_message_missing_after_open");
-  homeScreen.refresh();hostMillis=1000;popup.show(0);popup.draw(homeScreen.renderRevision());capture(d,"71_message_popup");
-  expect(popup.active()&&popup.contains(160,100)&&!popup.contains(160,77),"message popup touch bounds");
-  hostMillis=5499;popup.update();expect(popup.active(),"message popup before deadline");
-  hostMillis=5500;popup.update();expect(!popup.active(),"message popup timeout");
-  homeScreen.refresh();capture(d,"72_message_popup_dismiss_restored_home");
-  popup.show(0);messages.rows.clear();popup.update();expect(!popup.active(),"message popup removed message dismiss");
+  // Actual photographic Home background; leave its pixels intact around
+  // the envelope and test exact modal tap behaviour against message identity.
+  messages.rows[0].summary.read=false;messages.rows[1].summary.read=false;
+  homeScreen.refresh();const auto beforeLetter=d.pixels;hostMillis=1000;
+  expect(popup.offer()&&popup.active(),"boot unread offered once");popup.draw(homeScreen.renderRevision());capture(d,"71_message_popup");
+  expect(popup.contains(160,120)&&!popup.contains(160,35)&&!popup.contains(17,120)&&!popup.contains(51,54)&&popup.contains(51,120),"letter touch bounds");
+  expect(d.pixels!=beforeLetter&&d.pixels[10*320+10]==beforeLetter[10*320+10]&&d.pixels[120*320+20]==beforeLetter[120*320+20]&&d.pixels[220*320+300]==beforeLetter[220*320+300],"letter transparent surrounding photo");
+  const auto letterPixels=d.pixels;popup.draw(homeScreen.renderRevision());expect(d.pixels==letterPixels,"letter repeated draw unchanged");
+  hostMillis+=600000;popup.update();expect(popup.active(),"letter remains until tap");
+  homeScreen.refresh();popup.draw(homeScreen.renderRevision());expect(d.pixels==letterPixels,"letter restored after home refresh");
+  size_t picked=999;expect(popup.takeTap(14,14,picked)==MessagePopup::Tap::Dismiss&&!popup.active()&&!messages.rows[0].summary.read,"outside tap consumes without read");
+  homeScreen.refresh();capture(d,"72_message_popup_dismiss_restored_home");expect(d.pixels==beforeLetter,"outside tap restored exact Home pixels");
+  expect(!popup.offer(),"dismissed boot unread does not loop");
+  auto newest=messages.rows[1];snprintf(newest.summary.id,sizeof(newest.summary.id),"fresh-letter");newest.summary.channel=42;
+  messages.rows.insert(messages.rows.begin(),newest);messages.noteArrival(newest.summary);expect(popup.offer(),"new arrival after dismissal offered");
+  auto pending=newest;pending.summary.channel=43;messages.rows.insert(messages.rows.begin(),pending);messages.noteArrival(pending.summary);
+  expect(!popup.offer()&&popup.messageIndex()==1,"active letter retains exact channel despite arrival");
+  expect(popup.takeTap(160,120,picked)==MessagePopup::Tap::Open&&picked==1&&!messages.rows[1].summary.read,"inside tap resolves original exact message");
+  detail.open(picked);expect(messages.rows[1].summary.read&&!messages.rows[0].summary.read,"detail marks only selected original read");
+  expect(popup.offer()&&popup.messageIndex()==0,"queued next arrival offered once");
+  messages.rows[0].summary.read=true;popup.update();expect(!popup.active()&&!popup.offer(),"read elsewhere closes without old unread loop");
+  messages.rows[2].summary.read=false;popup.show(2);messages.rows.clear();popup.update();expect(!popup.active(),"removed message dismiss");
   // Actual main rendering logic for volume and anniversary.
   screenMode=ScreenMode::Home;homeScreen.refresh();const auto homeBeforeOverlay=d.pixels;homeScreen.flashMessagesControl();homeScreen.flashAlarmControl();expect(homeBeforeOverlay==d.pixels,"home controls flash restores pixels");volumeOverlayPercent=0;drawVolumeOverlay();capture(d,"73_home_volume_0");
   volumeOverlayPercent=100;drawVolumeOverlay();capture(d,"74_home_volume_100");
@@ -337,5 +398,16 @@ int main(int argc,char** argv){
   syncFixture.total=10;syncFixture.index=4;syncFixture.running=true;drawAnniversarySync();capture(d,"84_anniversary_sync_downloading");
   syncFixture.state=PhotoProcessingWorker::State::kProcessing;drawAnniversarySync();capture(d,"85_anniversary_sync_processing");
   partial=d.pixels;brightness.blank=true;drawAnniversarySync();expect(partial==d.pixels,"blank display suppresses anniversary sync draw");brightness.blank=false;
+  // Actual preview render/navigation, using only two synthetic prepared IDs.
+  anniversaryState.marked=false;const auto fixtureMonth=anniversaryNextPollMs;
+  expect(anniversaryPreview.request(hostMillis)&&!anniversaryPreview.start(hostMillis,false,2)&&anniversaryPreview.start(hostMillis,true,2),"preview waits for safe priority");
+  drawAnniversaryPreviewInvitation();capture(d,"86_anniversary_preview_invitation");
+  expect(handleAnniversaryPreviewTap(160,210)&&screenMode==ScreenMode::AnniversaryPreviewGallery&&!anniversaryState.marked,"preview opens read-only gallery");capture(d,"87_anniversary_preview_gallery");
+  expect(handleAnniversaryPreviewTap(204,216)&&anniversaryPreview.index()==1,"preview next");
+  expect(handleAnniversaryPreviewTap(120,216)&&screenMode==ScreenMode::AnniversaryPreviewInvitation,"preview back stays separate");
+  handleAnniversaryPreviewTap(160,210);photos.healthy=false;handleAnniversaryPreviewTap(204,216);expect(screenMode==ScreenMode::AnniversaryPreviewInvitation&&!anniversaryState.marked,"preview missing picture returns to retry");photos.healthy=true;
+  handleAnniversaryPreviewTap(160,210);expect(handleAnniversaryPreviewTap(275,216)&&screenMode==ScreenMode::Home&&!anniversaryPreview.active()&&!anniversaryState.marked&&anniversaryNextPollMs==fixtureMonth,"preview finish never marks viewed or real poll schedule");
+  expect(anniversaryPreview.request(hostMillis)&&anniversaryPreview.start(hostMillis,true,0),"empty preview supported");drawAnniversaryPreviewInvitation();capture(d,"88_anniversary_preview_empty");expect(handleAnniversaryPreviewTap(160,210)&&!anniversaryPreview.active()&&!anniversaryState.marked,"empty preview dismiss no mutation");
   std::cout<<"SUMMARY frames="<<frames<<" checks="<<checks<<"\n";
+  if(getenv("MATEJA_UI_SEEDED"))return seeded::run()?1:0;
 }

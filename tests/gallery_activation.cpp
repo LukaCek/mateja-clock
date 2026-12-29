@@ -1,3 +1,5 @@
+#define DIAG_PRINTF(...) Serial.printf(__VA_ARGS__)
+#define DIAG_PRINTLN(...) Serial.println(__VA_ARGS__)
 // Host fixture for test_gallery_activation.py. Directory values identify
 // generations, so a reader exposed to an unverified rename is detectable.
 #include <cassert>

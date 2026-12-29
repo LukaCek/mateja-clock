@@ -1,12 +1,18 @@
 const assert=require("node:assert/strict"),vm=require("node:vm"),fs=require("node:fs");
 const source=fs.readFileSync(process.argv[2],"utf8").split('R"JS(')[1].split(')JS"')[0];
 class Element {
- constructor(){this.value="";this.textContent="";this.children=[];this.options=[{},{}];this.style={};}
+ constructor(){this.value="";this.textContent="";this.children=[];this.options=[{},{}];this.style={};this.paused=true;}
  appendChild(c){this.children.push(c);}
+ addEventListener(){}
+ setAttribute(){}
+ append(...c){this.children.push(...c);}
  replaceChildren(...c){this.children=c;}
  add(c){this.children.push(c);}
  reset(){}
  scrollIntoView(){}
+ pause(){}
+ load(){}
+ removeAttribute(){}
  set innerHTML(_){throw Error("unexpected markup insertion");}
 }
 const elements=new Map(), get=id=>{if(!elements.has(id))elements.set(id,new Element);return elements.get(id)};
@@ -44,8 +50,8 @@ async function fetch(url,opts){
  }
  throw Error("unknown endpoint");
 }
-const ctx=vm.createContext({document,fetch,URLSearchParams,Option:class{constructor(t,v){this.textContent=t;this.value=v;}},
- confirm:()=>confirmYes,setTimeout:f=>{timers.set(++tid,f);return tid;},clearTimeout:id=>timers.delete(id)});
+const ctx=vm.createContext({window:{addEventListener(){}},document,fetch,URLSearchParams,AbortController,Option:class{constructor(t,v){this.textContent=t;this.value=v;}},
+ confirm:()=>confirmYes,setInterval:()=>0,setTimeout:f=>{timers.set(++tid,f);return tid;},clearTimeout:id=>timers.delete(id)});
 vm.runInContext(source,ctx);
 const flush=()=>new Promise(r=>setImmediate(r));
 async function tap(id){get(id).onclick();await flush();await flush();}
@@ -89,9 +95,9 @@ async function main(){
  confirmYes=true;await tap("saveRepo");assert.equal(lastPost().params.get("repo"),"owner/new");
  await tap("otaInstall");assert.equal(lastPost().params.get("op"),"otaInstall");assert.equal(get("otaCancel").hidden,false);
  await tap("otaCancel");assert.equal(lastPost().params.get("op"),"otaCancel");assert.equal(get("otaCancel").hidden,true);
- get("date").value="2026-04-12";await tap("saveDate");assert.equal(lastPost().params.get("date"),"2026-04-12");
+ assert.equal(get("saveDate").onclick,undefined);
  // Broken request is surfaced and retried as GET, never resubmitting a mutation.
- failNext=true;await tap("saveDate");assert.match(get("feedback").textContent,/Preveri povezavo/);
+ failNext=true;await tap("probe");assert.match(get("feedback").textContent,/Preveri povezavo/);
  assert(timers.size);await timer();assert.equal(calls.at(-1).method,"GET");
 }
 main().catch(e=>{console.error(e);process.exit(1)});

@@ -396,6 +396,37 @@ void testLjubljanaDstGapAndRepeatedHour() {
   TEST_ASSERT_FALSE(rebooted.update(at(second)));
 }
 
+void testMaintenanceGuardElapsedDstAndGrace() {
+  using namespace alarmclock;
+  MaintenanceAlarmGuard guard;
+  auto cfg=enabledConfig(3,5);
+  auto spring=civil(2027,3,28,1,55,0);
+  TEST_ASSERT_EQUAL_INT(10,guard.minutesUntil(at(spring),cfg,true,0));
+  cfg=enabledConfig(2,5);
+  auto fall=civil(2027,10,31,2,55,1);
+  TEST_ASSERT_EQUAL_INT(10,guard.minutesUntil(at(fall),cfg,true,0));
+  TEST_ASSERT_EQUAL_INT(1450,guard.minutesUntil(at(fall),cfg,true,key(2027,10,31,2,5)));
+  cfg=enabledConfig(2,30);
+  TEST_ASSERT_EQUAL_INT(1415,guard.minutesUntil(at(spring),cfg,true,0)); // missing minute skipped until Monday
+  cfg=enabledConfig(7,30);
+  auto normal=civil(2027,1,4,7,15);
+  TEST_ASSERT_EQUAL_INT(15,guard.minutesUntil(at(normal),cfg,true,0));
+  TEST_ASSERT_EQUAL_INT(15,guard.minutesUntil(at(normal+59),cfg,true,0)); // cache in same UTC minute
+  TEST_ASSERT_EQUAL_INT(14,guard.minutesUntil(at(normal+60),cfg,true,0));
+  auto due=civil(2027,1,4,7,30);
+  TEST_ASSERT_EQUAL_INT(0,guard.minutesUntil(at(due+600),cfg,true,0));
+  TEST_ASSERT_EQUAL_INT(0,guard.minutesUntil(at(due+659),cfg,true,0)); // conservative end-of-minute
+  TEST_ASSERT_EQUAL_INT(1429,guard.minutesUntil(at(due+660),cfg,true,0));
+  auto invalid=at(normal);invalid.valid=false;
+  TEST_ASSERT_EQUAL_INT(0,guard.minutesUntil(invalid,cfg,true,0));
+  TEST_ASSERT_EQUAL_INT(kNoScheduledAlarmMinutes,guard.minutesUntil(invalid,cfg,false,0));
+  cfg.softwareEnabled=false;
+  TEST_ASSERT_EQUAL_INT(kNoScheduledAlarmMinutes,guard.minutesUntil(invalid,cfg,true,0));
+  cfg=enabledConfig(23,55);auto midnight=civil(2027,1,1,0,5);
+  TEST_ASSERT_EQUAL_INT(0,guard.minutesUntil(at(midnight),cfg,true,0));
+  TEST_ASSERT_EQUAL_INT(1430,guard.minutesUntil(at(midnight),cfg,true,key(2026,12,31,23,55)));
+}
+
 void testDisabledAndConfigChangesDoNotResurrectMissedAlarm() {
   auto config = enabledConfig(6, 55);
   const auto due = civil(2026, 12, 11, 6, 55);
@@ -541,6 +572,7 @@ int main() {
   RUN_TEST(testForwardAndBackwardCorrectionsWithRestoredWatermark);
   RUN_TEST(testGraceUsesDueDateAndWeekdayAcrossMidnight);
   RUN_TEST(testLjubljanaDstGapAndRepeatedHour);
+  RUN_TEST(testMaintenanceGuardElapsedDstAndGrace);
   RUN_TEST(testDisabledAndConfigChangesDoNotResurrectMissedAlarm);
   RUN_TEST(testMonotonicSnoozeAcrossWallStepsAndLegacyMillisWrap);
   RUN_TEST(testInvalidTimeRecoveryAndSwitchCancellation);

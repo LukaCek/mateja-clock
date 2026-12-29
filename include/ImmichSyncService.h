@@ -21,6 +21,7 @@ class PhotoService;
 // lines are {"id":"...","version":"sha256","filename":"photo_NNNN.jpg"}.
 class ImmichSyncService {
  public:
+  static bool completeCachedMembership(const char* path,uint16_t expected,const char* id,bool& present);
   enum class RequestReason : uint8_t {
     kManual,
     kAnniversary,
@@ -183,6 +184,7 @@ class ImmichSyncService {
   bool adoptMode_ = false;
   uint32_t lastSyncMs_ = 0;
   char albumId_[48] = {0};
+  unsigned localReconcileSlot_=0;
   uint16_t remoteCount_ = 0;
   uint16_t localCount_ = 0;
   uint16_t page_ = 1;

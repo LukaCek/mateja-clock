@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 namespace messagelogic {
 namespace {
@@ -932,8 +933,8 @@ bool makeSinceParam(const char* lastId, char* output, std::size_t size) {
   return true;
 }
 
-bool formatMessageTimeLabel(std::int64_t messageTime, std::int64_t nowEpoch,
-                            std::int32_t localOffsetSeconds, bool timeValid,
+static bool formatMessageTimeLabelWithOffsets(std::int64_t messageTime, std::int64_t nowEpoch,
+                            std::int32_t messageOffsetSeconds, std::int32_t nowOffsetSeconds, bool timeValid,
                             char* output, std::size_t size) {
   if (output == nullptr || size == 0) {
     return false;
@@ -942,9 +943,9 @@ bool formatMessageTimeLabel(std::int64_t messageTime, std::int64_t nowEpoch,
   if (!timeValid) {
     return false;
   }
-  const std::int64_t messageLocal = messageTime + localOffsetSeconds;
-  const std::int64_t nowLocal = nowEpoch + localOffsetSeconds;
-  const std::int64_t difference = nowLocal - messageLocal;
+  const std::int64_t messageLocal = messageTime + messageOffsetSeconds;
+  const std::int64_t nowLocal = nowEpoch + nowOffsetSeconds;
+  const std::int64_t difference = nowEpoch - messageTime;
   if (difference >= 0 && difference <= 60) {
     return appendRaw(output, size, 0, "zdaj") >= 0;
   }
@@ -974,6 +975,34 @@ bool formatMessageTimeLabel(std::int64_t messageTime, std::int64_t nowEpoch,
   std::snprintf(buffer, sizeof(buffer), "%d. %s", day,
                 months[month - 1]);
   return appendRaw(output, size, 0, buffer) >= 0;
+}
+
+bool formatMessageTimeLabel(std::int64_t messageTime, std::int64_t nowEpoch,
+                            std::int32_t localOffsetSeconds, bool timeValid,
+                            char* output, std::size_t size) {
+  return formatMessageTimeLabelWithOffsets(messageTime,nowEpoch,
+      localOffsetSeconds,localOffsetSeconds,timeValid,output,size);
+}
+
+bool formatMessageTimeLabelLocal(std::int64_t messageTime, std::int64_t nowEpoch,
+                                  bool timeValid, char* output, std::size_t size) {
+  if (!output || !size) return false;
+  output[0]='\0';
+  if (!timeValid) return false;
+  auto offset=[](std::int64_t epoch,std::int32_t& result) {
+    auto instant=static_cast<std::time_t>(epoch);
+    if(static_cast<std::int64_t>(instant)!=epoch)return false;
+    std::tm local{};
+    if(!localtime_r(&instant,&local))return false;
+    const auto linear=daysFromCivil(local.tm_year+1900,local.tm_mon+1,local.tm_mday)*86400+
+        local.tm_hour*3600+local.tm_min*60+local.tm_sec;
+    result=static_cast<std::int32_t>(linear-epoch);
+    return true;
+  };
+  std::int32_t messageOffset=0,nowOffset=0;
+  if(!offset(messageTime,messageOffset)||!offset(nowEpoch,nowOffset))return false;
+  return formatMessageTimeLabelWithOffsets(messageTime,nowEpoch,messageOffset,
+      nowOffset,true,output,size);
 }
 
 PopupVerdict popupVerdict(bool homeActive, bool ringingActive,

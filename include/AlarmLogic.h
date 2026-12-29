@@ -64,6 +64,19 @@ int nextEligibleDaysOffset(int tmWday, std::uint8_t daysMask);
 std::int64_t makeOccurrenceKey(int localYear, int localMonth, int localDay,
                                int hour, int minute);
 
+// Maintenance admission uses elapsed time to the same actual civil occurrence
+// as AlarmEngine, not naïve wall-clock minute arithmetic. Cache is minute keyed
+// (grace intentionally conservatively covers the full last minute).
+constexpr int kNoScheduledAlarmMinutes = 7 * 24 * 60;
+class MaintenanceAlarmGuard {
+ public:
+  int minutesUntil(const ClockSample& now, const AlarmConfig& config,
+                   bool hardwareAllowed, std::int64_t handledOccurrenceKey);
+ private:
+  std::int64_t minute_=-1,handled_=-1;
+  int result_=0;
+  AlarmConfig config_{};
+};
 class AlarmEngine {
  public:
   AlarmEngine();

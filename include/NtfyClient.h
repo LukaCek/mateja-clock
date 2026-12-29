@@ -38,6 +38,12 @@ class NtfyClient {
     portEXIT_CRITICAL(&admissionMux_);
   }
   bool paused() const { return paused_.load(); }
+  bool hasCatchupAnchor(){
+    portENTER_CRITICAL(&checkpointMux_);
+    const bool ready=ntfyowner::canPowerPark(config_.channel,checkpoint_);
+    portEXIT_CRITICAL(&checkpointMux_);
+    return ready;
+  }
   bool quiescent() const { return quiescent_.load(); }
   void reconnectNow() { restart_.store(true); }
   void requestAck() { ackRequested_ = true; }

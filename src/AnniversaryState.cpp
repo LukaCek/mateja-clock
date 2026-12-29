@@ -9,12 +9,14 @@
 
 #include "SdArbiter.h"
 #include "PhotoService.h"
+#include "LocalMemoryStore.h"
 
 namespace {
 constexpr char kPath[] = "/clock/anniversary.json";
 constexpr char kTempPath[] = "/clock/anniversary.tmp";
 constexpr char kPreviousPath[] = "/clock/anniversary.prev";
 constexpr uint32_t kSdWaitMs = 25;
+constexpr uint16_t kRevealMax=immichsync::kMaxAssets+localmem::kSlots;
 
 // Avoid an SD available()/read() pair per byte on each verification pass.
 class Lines {
@@ -56,7 +58,7 @@ AnniversaryState::~AnniversaryState() { delete[] revealIds_; }
 
 bool AnniversaryState::reserveReveal(uint16_t count) {
   if (count <= revealCapacity_) return true;
-  if (count > immichsync::kMaxAssets) return false;
+  if (count > kRevealMax) return false;
   auto* next = new (std::nothrow)
       char[count][immichsync::kMaxAssetIdBytes]();
   if (!next) return false;
@@ -133,7 +135,7 @@ bool AnniversaryState::load(const char* path) {
   const uint16_t expectedReveal = header["reveal_count"].as<uint16_t>();
   if (!anniversary::validRelationshipDate(relationship) || key < 0 ||
       expectedBaseline > immichsync::kMaxAssets ||
-      expectedReveal > immichsync::kMaxAssets) {
+      expectedReveal > kRevealMax) {
     file.close();
     return false;
   }
@@ -164,7 +166,7 @@ bool AnniversaryState::load(const char* path) {
       if (baseline >= immichsync::kMaxAssets) { file.close(); return false; }
       ++baseline;
     } else if (std::strcmp(kind, "reveal") == 0) {
-      if (reveal >= immichsync::kMaxAssets) { file.close(); return false; }
+      if (reveal >= kRevealMax) { file.close(); return false; }
       if (!reserveReveal(static_cast<uint16_t>(reveal + 1))) {
         file.close(); return false;
       }
@@ -200,29 +202,23 @@ bool AnniversaryState::write(const char* path) const {
               relationshipDate_.day, monthKey_, statusName(status_),
               viewed_ ? "true" : "false", baselineCount_, revealCount_);
   File committed = SD.open(PhotoService::committedStatePath(), FILE_READ);
-  Lines lines(committed);
-  char line[256];
-  uint16_t writtenBaseline = 0;
-  if (!committed || !lines.next(line, sizeof(line))) {
-    if (committed) committed.close();
-    file.close();
-    return false;
-  }
-  while (lines.next(line, sizeof(line))) {
+  // Offline-only clocks may not have an Immich generation. Preserve the
+  // prior baseline text if one exists, otherwise write a zero baseline.
+  const bool prior=!committed;
+  if(prior&&baselineCount_)committed=SD.open(kPath,FILE_READ);
+  Lines lines(committed);char line[256];uint16_t writtenBaseline=0;
+  if(committed&&!lines.next(line,sizeof(line))){file.close();return false;}
+  if(baselineCount_&&!committed){file.close();return false;}
+  while(committed&&lines.next(line,sizeof(line))){
     StaticJsonDocument<256> item;
-    if (deserializeJson(item, line) || !item["id"].is<const char*>()) {
-      committed.close(); file.close(); return false;
-    }
-    const char* id = item["id"];
-    if (!id[0] || std::strlen(id) >= immichsync::kMaxAssetIdBytes ||
-        writtenBaseline >= baselineCount_) {
-      committed.close(); file.close(); return false;
-    }
-    file.printf("{\"kind\":\"baseline\",\"id\":\"%s\"}\n", id);
-    ++writtenBaseline;
+    if(deserializeJson(item,line)||!item["id"].is<const char*>()){committed.close();file.close();return false;}
+    if(prior&&strcmp(item["kind"]|"","baseline"))continue;
+    const char* id=item["id"];
+    if(!id[0]||strlen(id)>=immichsync::kMaxAssetIdBytes||writtenBaseline>=baselineCount_){committed.close();file.close();return false;}
+    file.printf("{\"kind\":\"baseline\",\"id\":\"%s\"}\n",id);++writtenBaseline;
   }
-  committed.close();
-  if (writtenBaseline != baselineCount_) { file.close(); return false; }
+  if(committed)committed.close();
+  if(writtenBaseline!=baselineCount_){file.close();return false;}
   for (uint16_t i = 0; i < revealCount_; ++i) {
     file.printf("{\"kind\":\"reveal\",\"id\":\"%s\"}\n", revealIds_[i]);
   }
@@ -251,11 +247,16 @@ bool AnniversaryState::save() {
 
 bool AnniversaryState::refreshBaselineFromCommittedState() {
   uint16_t count = 0;
-  bool present[immichsync::kMaxAssets] = {};
+  bool present[kRevealMax] = {};
   File file = SD.open(PhotoService::committedStatePath(), FILE_READ);
   Lines lines(file);
   char line[256];
-  if (!file) return false;
+  if (!file) {
+    // No remote manifest does not block local memories. Keep the saved
+    // baseline count and filter only unavailable remote reveal entries.
+    uint16_t kept=0;for(uint16_t i=0;i<revealCount_;i++){char path[64];if(localmem::pathForId(revealIds_[i],path,sizeof(path))){if(i!=kept)memmove(revealIds_[kept],revealIds_[i],sizeof(revealIds_[i]));++kept;}}
+    revealCount_=kept;return true;
+  }
   if (!lines.next(line, sizeof(line))) { file.close(); return false; }
   StaticJsonDocument<256> header;
   if (deserializeJson(header, line) || !header["records"].is<uint16_t>()) return false;
@@ -276,9 +277,11 @@ bool AnniversaryState::refreshBaselineFromCommittedState() {
   file.close();
   if (count < 2 || count != expected) return false;
   baselineCount_ = count;
+  char mappings[localmem::kSlots][37];const unsigned mappedCount=localmem::remoteMappings(mappings,localmem::kSlots);
   uint16_t kept = 0;
   for (uint16_t i = 0; i < revealCount_; ++i) {
-    if (!present[i]) continue;
+    bool duplicate=false;for(unsigned n=0;n<mappedCount;n++)if(!strcmp(revealIds_[i],mappings[n])){duplicate=true;break;}if(duplicate||localmem::deletionHidden(revealIds_[i]))continue;
+    char localPath[64];if (!present[i]&&!localmem::pathForId(revealIds_[i],localPath,sizeof(localPath))) continue;
     if (i != kept) std::memmove(revealIds_[kept], revealIds_[i], sizeof(revealIds_[i]));
     ++kept;
   }
@@ -294,13 +297,22 @@ bool AnniversaryState::prepareGallery() {
 bool AnniversaryState::ensureMonth(int key) {
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
-  if (key <= 0) return false;
+  if (key <= 0 || key < monthKey_) return false;
   if (monthKey_ == key) return true;
+  // Stage a new month independently: a failed SD write/rename/readback must
+  // not erase the still-visible invitation or its existing reveal list in RAM.
+  AnniversaryState next;
+  next.sdMounted_ = sdMounted_;
+  next.relationshipDate_ = relationshipDate_;
+  next.monthKey_ = key;
+  next.status_ = MonthStatus::kPending;
+  next.baselineCount_ = baselineCount_;
+  if (!next.save()) return false;
   monthKey_ = key;
   status_ = MonthStatus::kPending;
   viewed_ = false;
   revealCount_ = 0;
-  return save();
+  return true;
 }
 
 bool AnniversaryState::addReveal(const char* id) {
@@ -308,20 +320,31 @@ bool AnniversaryState::addReveal(const char* id) {
   for (uint16_t i = 0; i < revealCount_; ++i) {
     if (std::strcmp(revealIds_[i], id) == 0) return true;
   }
-  if (revealCount_ >= immichsync::kMaxAssets) return false;
+  if (revealCount_ >= kRevealMax) return false;
   if (!reserveReveal(static_cast<uint16_t>(revealCount_ + 1))) return false;
   std::strcpy(revealIds_[revealCount_++], id);
   return true;
 }
 
+bool AnniversaryState::completeLocal(int key,bool allowEmpty){
+  SdArbiter::Guard sd(kSdWaitMs);if(!sd||key!=monthKey_||viewed_)return false;
+  char ids[localmem::kSlots][40];const unsigned count=localmem::eligible(key,ids,localmem::kSlots);
+  if(!count&&!allowEmpty)return false;
+  if(!refreshBaselineFromCommittedState())return false;
+  for(unsigned i=0;i<count;i++)if(!addReveal(ids[i]))return false;
+  status_=MonthStatus::kReady;
+  if(save())return true;load(kPath);return false;
+}
 bool AnniversaryState::completeSync(int key, const char* const* newIds,
                                     uint16_t newCount) {
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
   if (key != monthKey_ || newCount > immichsync::kMaxAssets) return false;
   if (!refreshBaselineFromCommittedState()) return false;
+  char mappings[localmem::kSlots][37];const unsigned mappedCount=localmem::remoteMappings(mappings,localmem::kSlots);
   for (uint16_t i = 0; i < newCount; ++i) {
-    if (!addReveal(newIds[i])) return false;
+    bool duplicate=false;for(unsigned n=0;n<mappedCount;n++)if(!strcmp(newIds[i],mappings[n])){duplicate=true;break;}
+    if (!duplicate&&!localmem::deletionHidden(newIds[i])&&!addReveal(newIds[i])) return false;
   }
   status_ = MonthStatus::kReady;
   if (save()) return true;
@@ -333,6 +356,7 @@ bool AnniversaryState::markViewed() {
   SdArbiter::Guard sd(kSdWaitMs);
   if (!sd) return false;
   if (status_ != MonthStatus::kReady) return false;
+  for(uint16_t i=0;i<revealCount_;i++)if(localmem::isLocalId(revealIds_[i])&&!localmem::markViewed(revealIds_[i]))return false;
   viewed_ = true;
   if (save()) return true;
   viewed_ = false;

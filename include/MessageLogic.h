@@ -89,6 +89,11 @@ bool formatMessageTimeLabel(std::int64_t messageTime, std::int64_t nowEpoch,
                             std::int32_t localOffsetSeconds, bool timeValid,
                             char* output, std::size_t size);
 
+// Production display: local civil offset is resolved independently for each
+// instant, including daylight-saving transitions, using the configured TZ.
+bool formatMessageTimeLabelLocal(std::int64_t messageTime, std::int64_t nowEpoch,
+                                  bool timeValid, char* output, std::size_t size);
+
 // Popup policy: a message popup may only appear on an idle Home screen and
 // never while an alarm is ringing or settings/list/detail are open.
 enum class PopupVerdict : std::uint8_t { kShow, kKeep, kSkip };

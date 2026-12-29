@@ -324,6 +324,8 @@ ParseStatus FrameParser::push(std::uint8_t byte) {
         case Type::kPong:
         case Type::kSetRtcResult:
         case Type::kBatteryStatus:
+        case Type::kDiagSubscribe:
+        case Type::kDiagEvent:
           return ParseStatus::kFrame;
       }
       return ParseStatus::kUnknownType;

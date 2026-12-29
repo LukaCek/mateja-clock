@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "RtclinkProtocol.h"
+#include "RtcDiagnostic.h"
 
 // Pure, Arduino-free protocol + link-state logic for the C3 UART link. Owns
 // the incremental frame parser, the PING heartbeat, the connection timeout,
@@ -60,6 +61,7 @@ class RtcLinkCore {
   // Connection / protocol state.
   bool connected(std::int64_t nowMs) const;
   bool protocolCompatible() const { return compatible_; }
+  bool diagnosticActive(std::int64_t nowMs) const {return connected(nowMs)&&compatible_&&diagnostic_.active(uint32_t(nowMs));}
   std::int64_t lastSeenMs() const { return lastSeenAtMs_; }
 
   // Received physical state.
@@ -84,6 +86,7 @@ class RtcLinkCore {
   std::uint8_t volumePercent() const { return volume_; }
   bool batteryKnown(std::int64_t nowMs) const;
   std::uint16_t batteryMv() const { return batteryStatus_.cellMv; }
+  std::int64_t batteryObservationAtMs() const { return lastBatteryAtMs_; }
 
   // Returns how many SNOOZE_PRESSED events have arrived since the last call.
   std::uint32_t consumeSnoozePressed();
@@ -122,6 +125,7 @@ class RtcLinkCore {
   bool queueFrame(const std::uint8_t* data, std::uint8_t length);
 
   rtclink::FrameParser parser_;
+  rtcdiag::Lease diagnostic_;
 
   std::uint8_t out_[rtclink::kMaxFrame];
   std::uint8_t outLength_ = 0;

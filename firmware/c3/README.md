@@ -138,6 +138,12 @@ Download `pio run -t upload --upload-port /dev/ttyACM0`; console on USB CDC
 `[C3]` lines. Boot prints protocol version, link pins, RTC validity, battery ADC mode,
 volume, then `ready`.
 
+### RTC debug commands (USB CDC only)
+
+- `!rtc` reads the hardware RTC afresh and prints `[C3_RTC] valid=... epoch=...`; `[C3_RTC_RAW]` includes raw eight clock registers, CH, WP, a separate seconds register read and the library running flag. This diagnostic is read-only.
+- `!rtc set <UTC_EPOCH>` uses the identical validated RTC write/read-back function as the CYD `SET_RTC_TIME` request; prints `[C3_RTC_SET] result=... target=...` plus a fresh read. `0` is success; nonzero is not a verified write.
+- Commands require CR or LF. Keep the CYD disconnected from the RTC UART for isolated tests; use actual current UTC epoch, not local wall-clock seconds. No debug reply is emitted over the binary CYD UART. Existing alarm, battery, volume and snooze behavior is unchanged.
+
 ## Build / test
 
 ```bash
@@ -157,3 +163,7 @@ python -m esptool \
   0x8000 .pio/build/c3_rtc/partitions.bin \
   0x10000 .pio/build/c3_rtc/firmware.bin
 ```
+
+### CYD log relay (candidate)
+
+At the usual USB serial monitor, `!cydlog on`, `!cydlog status`, `!cydlog off` opt into read-only diagnostic mirroring for up to 15 minutes. Existing RTC commands are unchanged. Only complete audited technical CYD application lines are forwarded; no credentials, arbitrary commands or bootloader history. See `../../docs/diagnostic-relay.md` for limits and compatibility.

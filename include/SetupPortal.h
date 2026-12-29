@@ -16,8 +16,10 @@ class SetupPortal {
   void printCredentials() const;
   bool active() const { return session_.state != setupportal::Step::Idle; }
   bool stationRestored() const { return !active() && !resume_; }
-  void cancel() { cancel_ = true; }
+  void cancel() { cancel_ = true; userClose_ = false; }
+  void closeByUser() { if (active()) { cancel_ = true; userClose_ = true; } }
   void preempt();
+  bool takeAnniversaryPreview(){const bool ready=anniversaryPreviewReady_;anniversaryPreviewReady_=false;return ready;}
   // Returns true once on ordinary closure, for the caller to redraw Home.
   bool update(bool ready, bool alarm, TimeService& clock, uint16_t photos,
               Adafruit_GFX& display, U8G2_FOR_ADAFRUIT_GFX& text);
@@ -25,7 +27,8 @@ class SetupPortal {
   struct Server;
   Server* server_ = nullptr;
   setupportal::Session session_;
-  bool cancel_ = false, resume_ = false;
+  bool cancel_ = false, userClose_ = false, resume_ = false;
+  bool anniversaryPreviewReady_=false;
   uint32_t stoppedAt_ = 0;
   uint32_t lastSeconds_ = 0;
   int drawnBatteryPercent_ = -2;

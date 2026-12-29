@@ -181,10 +181,15 @@ void HomeScreen::refreshAlarm() {
 
 void HomeScreen::drawAlarm(bool pressed) {
   if (!storage::healthy()) {
-    display_.fillRect(0, 40, 320, 22, kFallbackBackground);
+    // Keep the offline Wi-Fi indicator (x=6..28, y=30..48) intact.
+    // The 47-character caption fits in the remaining 286 pixels.
+    display_.fillRect(34, 30, 286, 22, kFallbackBackground);
     text_.setFont(u8g2_font_6x12_tf);
+    // U8g2 resets font mode when switching fonts, so both full and
+    // partial redraws must explicitly select the transparent mode.
+    text_.setFontMode(1);
     text_.setForegroundColor(kCoral);
-    text_.drawUTF8(12, 55, "ALARM: napaka shranjevanja - preveri nastavitve");
+    text_.drawUTF8(36, 45, "ALARM: napaka shranjevanja - preveri nastavitve");
   }
   const home::AlarmStatus status = alarm_.status();
   const bool configured = status.softwareEnabled;

@@ -15,6 +15,7 @@
 #include <cerrno>
 #include <cstring>
 #include <new>
+#include <memory>
 
 namespace {
 
@@ -58,9 +59,7 @@ constexpr uint16_t kRasterStressRows = 2;
 constexpr uint16_t kRasterStressWrites = 150;
 constexpr size_t kRasterStressWriteBytes =
     kRasterStressWidth * kRasterStressRows * sizeof(uint16_t);
-// Development-only, single-worker-owned scratch. The worker executes one job
-// at a time; this avoids adding two 1,600-byte arrays to its 6 KiB stack.
-uint8_t rasterStressBuffer[kRasterStressWriteBytes];
+// Development-only scratch is allocated only for the explicit stress job.
 
 struct ProcessingContext {
   PhotoProcessingWorker* worker = nullptr;
@@ -889,7 +888,9 @@ PhotoProcessingWorker::Result PhotoProcessingWorker::process(const Job& job) {
   }
 
   if (job.stage == DevelopmentStage::kRasterWriteStress) {
-    for (size_t i = 0; i < sizeof(rasterStressBuffer); ++i) {
+    std::unique_ptr<uint8_t[]> rasterStressBuffer(new (std::nothrow) uint8_t[kRasterStressWriteBytes]);
+    if (!rasterStressBuffer) { result.errorStage = kErrorAllocate; goto cleanup; }
+    for (size_t i = 0; i < kRasterStressWriteBytes; ++i) {
       rasterStressBuffer[i] = static_cast<uint8_t>((i * 17U + 29U) & 0xffU);
     }
     result.rasterExpectedBytes = kRasterStressWriteBytes * kRasterStressWrites;
@@ -918,15 +919,15 @@ PhotoProcessingWorker::Result PhotoProcessingWorker::process(const Job& job) {
         ++result.rasterStressYieldCalls;
       }
       result.rasterStressLastWrite = static_cast<uint16_t>(write + 1);
-      if (writeFile(context, context.raster, rasterStressBuffer,
-                    sizeof(rasterStressBuffer)) != sizeof(rasterStressBuffer)) {
+      if (writeFile(context, context.raster, rasterStressBuffer.get(),
+                    kRasterStressWriteBytes) != kRasterStressWriteBytes) {
         result.errorStage = kErrorDecode;
         goto cleanup;
       }
       ++result.rasterStressSuccessfulWrites;
       result.rasterContentChecksum = checksumBytes(result.rasterContentChecksum,
-                                                    rasterStressBuffer,
-                                                    sizeof(rasterStressBuffer));
+                                                    rasterStressBuffer.get(),
+                                                    kRasterStressWriteBytes);
     }
     closeFile(context, context.raster);
     if (!beginSdSession(context)) {
@@ -944,10 +945,10 @@ PhotoProcessingWorker::Result PhotoProcessingWorker::process(const Job& job) {
         verify.close();
         goto cleanup;
       }
-      const size_t read = verify.read(rasterStressBuffer, sizeof(rasterStressBuffer));
+      const size_t read = verify.read(rasterStressBuffer.get(), kRasterStressWriteBytes);
       if (read == 0) break;
       result.rasterReopenedChecksum = checksumBytes(result.rasterReopenedChecksum,
-                                                     rasterStressBuffer, read);
+                                                     rasterStressBuffer.get(), read);
     }
     result.rasterStressElapsedMs = millis() - stressStartedMs;
     result.rasterStressMaxYieldGapMs = std::max(

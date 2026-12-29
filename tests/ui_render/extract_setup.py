@@ -9,7 +9,7 @@ def section(start,end):
 # time, not reimplemented. The class declaration is the production header.
 render = section('void SetupPortal::menu(', 'bool SetupPortal::request(')
 helpers = section('void label(', '// The SDK callback')
-prefix = '#include "SetupPortal.h"\n#include "ClockUi.h"\n#include <cstdio>\nnamespace {\nconstexpr uint16_t bg=0x1082, warm=0xFF7B, coral=0xEBAC;\n'
+prefix = '#include "SetupPortal.h"\n#include "ClockUi.h"\n#include <cstdio>\nnamespace {\nconstexpr uint16_t bg=clockui::background, warm=clockui::ink, coral=clockui::rose;\n'
 # AP screen: exact firmware draw calls; use dummy password and a valid
 # version-4 ECC-M QR fixture from qrencode when available (not ESP's encoder).
 wait = section('        d.fillScreen(bg);\n        label(t, "Pripravljam povezavo', '      }\n      break;')

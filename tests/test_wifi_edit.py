@@ -30,6 +30,13 @@ def test_candidate_lifetime(tmp_path):
           uint32_t localIP(){return link==WL_CONNECTED ? 42 : 0;}
           void begin(const char*,const char*){ ++starts; }
         } WiFi;
+        constexpr int ESP_OK=0,WIFI_IF_AP=0,WIFI_MODE_AP=WIFI_AP,WIFI_AUTH_WPA2_PSK=3;
+        struct wifi_config_t {struct {int authmode;char password[16];} ap;};
+        wifi_config_t apConfig{{WIFI_AUTH_WPA2_PSK,"test-only"}};
+        int esp_wifi_get_config(int,wifi_config_t* c){*c=apConfig;return ESP_OK;}
+        int esp_wifi_stop(){return ESP_OK;} int esp_wifi_start(){return ESP_OK;}
+        int esp_wifi_set_mode(int mode){WiFi.current=mode;return ESP_OK;}
+        int esp_wifi_set_config(int,const wifi_config_t* c){apConfig=*c;return ESP_OK;}
         struct TimeService {
           wificonfig::Profiles list;
           bool fail=false;
@@ -101,6 +108,12 @@ def test_candidate_lifetime(tmp_path):
                    ==setupportal::Step::Close);
           }
           assert(clock.writes==4 && clock.list.count==1);
+          WiFi.current=WIFI_AP;ui.resetAttempts();const std::string token=ui.token;
+          assert(ui.pauseMediaAp()&&ui.mediaApPaused()&&WiFi.current==WIFI_STA);
+          assert(!ui.exhausted(clock,now)&&WiFi.current==WIFI_STA);
+          WiFi.link=WL_CONNECTED; assert(!ui.exhausted(clock,now+1)&&ui.online());
+          ui.releaseMediaStation();assert(!ui.mediaApPaused()&&WiFi.current==WIFI_AP&&token==ui.token);
+          assert(apConfig.ap.authmode==WIFI_AUTH_WPA2_PSK&&!strcmp(apConfig.ap.password,"test-only"));
         }
     ''')
     binary = tmp_path / "edit"

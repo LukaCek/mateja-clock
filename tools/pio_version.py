@@ -23,7 +23,7 @@ if len(version) >= 24 or any(int(component) > 65535
     raise ValueError(f"Unsupported semantic version in {version_file}")
 env.Append(CPPDEFINES=[("MATEJA_CLOCK_VERSION", env.StringifyMacro(version))])
 
-if env.subst("$PIOENV") in ("cyd_tiny_wav_development", "cyd_ui_acceptance_test"):
+if env.subst("$PIOENV") in ("cyd_tiny_wav_development", "cyd_ui_acceptance_test", "cyd_battery_saver_diagnostic"):
     # The wired UI lab uses exactly the same nonblocking beta diagnostics
     # and production safeguards, plus its compile-time-only touch injector.
     revision = subprocess.check_output(
