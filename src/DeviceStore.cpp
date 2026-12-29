@@ -237,6 +237,29 @@ void begin() {
   if (d.scan() && d.newest >= 0) light = *d.payload();
 }
 bool healthy() { return reliable; }
+bool loadRingtone(char* out,size_t capacity) {
+  if (!out || capacity<65) return false;
+  out[0]=0;
+  if (!opened || resetting) return false;
+  size_t n=capacity;
+  auto err=nvs_get_str(handle,"ringtone",out,&n);
+  if (err==ESP_ERR_NVS_NOT_FOUND) return true;
+  if (err!=ESP_OK || n>65 || (n!=1 && (n!=65 ||
+      strspn(out,"0123456789abcdef")!=64))) { out[0]=0; return false; }
+  return true;
+}
+bool saveRingtone(const char* hash) {
+  if (!opened || resetting || !reliable || !hash ||
+      (*hash && (strlen(hash)!=64 || strspn(hash,"0123456789abcdef")!=64))) return false;
+  char prior[65]{};
+  if (loadRingtone(prior,sizeof(prior)) && !strcmp(prior,hash)) return true;
+  nvs_stats_t stats{};
+  // Do not consume the existing alarm/configuration garbage-collection reserve.
+  if (nvs_get_stats(nullptr,&stats)!=ESP_OK || stats.free_entries<136) return false;
+  char check[65]{};
+  return nvs_set_str(handle,"ringtone",hash)==ESP_OK && nvs_commit(handle)==ESP_OK &&
+      loadRingtone(check,sizeof(check)) && !strcmp(check,hash);
+}
 uint8_t brightness() { return light; }
 bool saveBrightness(uint8_t value) {
   if (!Pair(Display).put(&value, 1)) return false;
@@ -546,6 +569,8 @@ bool factoryReset() {
       if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return false;
     }
   }
+  const auto ringtoneErr=nvs_erase_key(handle,"ringtone");
+  if(ringtoneErr!=ESP_OK && ringtoneErr!=ESP_ERR_NVS_NOT_FOUND) return false;
   return nvs_commit(handle) == ESP_OK && number("wrev", 0) && number("migration", 2) &&
          number("reset", 2);
 }

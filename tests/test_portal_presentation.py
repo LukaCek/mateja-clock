@@ -41,7 +41,7 @@ def test_offline_portal_dom():
     page.feed(html)
     assert len(page.ids) == len(set(page.ids))
     assert set(re.findall(r"el\('([^']+)'\)", script)) <= set(page.ids)
-    assert page.details == 6
+    assert page.details == 7
     assert page.scripts == ["/app.js"]
     assert any(f.get("action") == "/close" and f.get("method") == "post"
                for f in page.forms)

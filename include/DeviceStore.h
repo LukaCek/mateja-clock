@@ -7,6 +7,8 @@
 namespace storage {
 void begin();
 bool healthy();
+bool loadRingtone(char* out, size_t capacity);
+bool saveRingtone(const char* hash);
 bool loadAlarm(bool mounted, alarmclock::AlarmConfig&, int64_t&);
 bool saveAlarm(const alarmclock::AlarmConfig&, int64_t);
 uint8_t brightness();
