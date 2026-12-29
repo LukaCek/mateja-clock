@@ -78,7 +78,7 @@ class Fixture{
  settingsPayload(){
   return {token:this.token,busy:this.busy,result:this.resultSettings,version:'1.1.9',
    revision:'fixture-abcdef1234567890',repo:this.savedRepo,ota:'idle',otaAllowed:true,otaStaged:this.otaStaged,
-   available:'1.1.10',otaError:'',online:true,sd:true,capacity:8000,free:4000,ram:50,
+   available:'1.1.10',otaError:'',online:true,sd:true,capacity:8000,free:4000,ram:50,resetReason:6,
    time:'Veljaven · RTC',rtc:'Veljaven',name:'Zelo dolg naslov testnega albuma · '+('Spomini leta 2026 '.repeat(5)),
    sync:'Miruje',url:this.url,album:this.album,date:this.date,server:this.server,
    topics:true,bearer:true,custom:false,previous:'OK',notifyError:false,
@@ -282,7 +282,7 @@ async function specific(width,height){
  await click('#saveRepo');check(lastPost()?.op==='ota','ota_repo_save',{width});
  await click('#otaInstall');check(await until("!document.getElementById('otaCancel').hidden"),'ota_stage',{width});
  await shot(`width-${width}-ota-staged`);await click('#otaCancel');check(await until("document.getElementById('otaCancel').hidden"),'ota_cancel',{width});
- await openSection(0);await geometry(width,'status');await shot(`width-${width}-status`);
+ await openSection(0);check(await evalPage("document.getElementById('metrics').textContent.includes('Razlog zadnjega zagona: 6')"),'numeric_reset_reason_visible',{width});await geometry(width,'status');await shot(`width-${width}-status`);
  await openSection(1);await click('#add');check(await visible('edit'),'wifi_add_visible',{width});
  await setValue('ssid','Fixture Wi-Fi '+width);await setValue('password','fakepassword');
  await geometry(width,'wifi_edit');await shot(`width-${width}-wifi-edit`);

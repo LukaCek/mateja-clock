@@ -52,6 +52,7 @@
 #include "NtfyBenchmark.h"
 #include "NtfyConfig.h"
 #include "OtaService.h"
+#include <esp_system.h>
 #include "PhotoService.h"
 #include "RtcLinkService.h"
 #include "SdArbiter.h"
@@ -3537,7 +3538,7 @@ void setup() {
   alarmAudio.begin();
   delay(500);
   Serial.println("\nMateja Clock - Phase 4 Messages");
-  DIAG_PRINTF("[BOOT] free_heap=%u\n", ESP.getFreeHeap());
+  DIAG_PRINTF("[BOOT] free_heap=%u reset_reason=%u\n", ESP.getFreeHeap(),unsigned(esp_reset_reason()));
 #ifdef MATEJA_BETA_REVISION
   DIAG_PRINTF("[BETA] version=%s backend=tiny storage=2 git=%s\n",
                 MATEJA_CLOCK_VERSION, MATEJA_BETA_REVISION);

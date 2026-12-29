@@ -319,7 +319,9 @@ async function settings(values){
       'alarm safety window active':'Posodobitev preprečuje varnostno okno budilke.',
       'alarm started':'Posodobitev preklicana zaradi budilke.',
       'SHA-256 mismatch':'Preverjanje datoteke ni uspelo.',
-      'HTTPS status failed':'Strežnik ni vrnil veljavnega odgovora.'
+      'HTTPS status failed':'Strežnik ni vrnil veljavnega odgovora.',
+      'connector memory unavailable':'Premalo prostega pomnilnika. Poskusi pozneje.',
+      'TLS memory unavailable':'Premalo prostega pomnilnika za varno povezavo. Poskusi pozneje.'
     };
     el('update').textContent=(ota[d.ota]||'Ni na voljo')+
       (d.available?' · Preverjena različica: '+d.available:'')+
@@ -339,7 +341,7 @@ async function settings(values){
       ['Revizija',d.revision||'Ni podatka'],['Wi-Fi zdaj',d.online?'Povezano':'Ni povezave'],
       ['Wi-Fi ob zadnji osvežitvi seznama',wifiSummary],['Čas',d.time],['RTC',d.rtc],
       ['Kartica SD ob zagonu',!d.sd?'Ni na voljo':d.capacity?d.free+' / '+d.capacity+' MiB prostih':'Na voljo'],
-      ['Prosti RAM',d.ram+' KiB'],['Immich',d.sync+' · med nastavitvami zaustavljen'],
+      ['Prosti RAM',d.ram+' KiB'],['Razlog zadnjega zagona',d.resetReason==null?'Ni podatka':String(d.resetReason)],['Immich',d.sync+' · med nastavitvami zaustavljen'],
       ['Zadnja sinhronizacija od zagona',d.ago==null?'Ni podatka':'Pred '+d.ago+' s'],
       ['NTFY pred nastavitvami',d.previous],['NTFY zdaj','Začasno ustavljen'],
       ['Zadnje napake',[d.syncError&&d.syncError!=='none'?'Immich: '+d.syncError:'',

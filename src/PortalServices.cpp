@@ -29,6 +29,7 @@
 #include <memory>
 #include <esp_wifi.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 
 namespace {
 extern const uint8_t roots[] asm("_binary_certs_x509_crt_bundle_bin_start");
@@ -1374,6 +1375,7 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["album"] = photos.albumId;
   doc["name"] = photos.album;
   doc["version"] = MATEJA_CLOCK_VERSION;
+  doc["resetReason"] = unsigned(esp_reset_reason());
 #ifdef MATEJA_BETA_REVISION
   doc["revision"] = MATEJA_BETA_REVISION;
 #endif

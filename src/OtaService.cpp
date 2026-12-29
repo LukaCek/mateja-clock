@@ -1,4 +1,6 @@
 #include "OtaService.h"
+#include "OtaAdmission.h"
+#include <esp_heap_caps.h>
 #include "DiagnosticLog.h"
 
 #include "DeviceStore.h"
@@ -20,7 +22,8 @@ constexpr std::size_t kChunkBytes = 1024;
 constexpr std::uint32_t kReadIdleTimeoutMs = 10000;
 constexpr std::uint32_t kConnectTimeoutMs = 10000;
 constexpr unsigned kHandshakeTimeoutSeconds = 10;
-constexpr uint32_t kConnectorStackBytes = 14336;
+constexpr auto kConnectorStackBytes = otaadmission::kStackBytes;
+constexpr uint32_t kInternalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr std::uint32_t kHealthDelayMs = 15000;
 constexpr std::uint32_t kHealthLoops = 100;
 constexpr unsigned kMaxRedirects = 5;
@@ -403,9 +406,15 @@ void OtaService::startConnection(bool firmware) {
   cancelReason_ = nullptr;
   cancelConnection_ = false;
   connectionDone_ = false;
+  const auto free=heap_caps_get_free_size(kInternalCaps);
+  const auto largest=heap_caps_get_largest_free_block(kInternalCaps);
+  DIAG_PRINTF("[OTA] connector admission internal8=%u largest8=%u stack_bytes=%u\n",unsigned(free),unsigned(largest),unsigned(kConnectorStackBytes));
+  if(!otaadmission::beforeTask(free,largest)){fail("connector memory unavailable");return;}
   connecting_ = true;
+  // Idle priority permits core-0 idle watchdog service even during a TLS
+  // handshake; this matches the physically exercised local-memory actor.
   if (xTaskCreatePinnedToCore(connectTask, "ota_connect", kConnectorStackBytes, this,
-                              1, nullptr, 0) != pdPASS) {
+                              tskIDLE_PRIORITY, nullptr, 0) != pdPASS) {
     connecting_ = false;
     fail("connector allocation failed");
   }
@@ -705,7 +714,14 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
     }
     Serial.printf("[OTA_HTTP] request host=%s hop=%u\n", host, redirect);
     closeHttp();
+    // Recheck after task allocation and at every HTTPS hop. Do not retain
+    // a network lease on a deferred/failed admission. No secrets in telemetry.
     if (!tls_.acquire()) return "network admission/allocation failed";
+    const auto free=heap_caps_get_free_size(kInternalCaps);
+    const auto largest=heap_caps_get_largest_free_block(kInternalCaps);
+    const auto stack=uxTaskGetStackHighWaterMark(nullptr);
+    DIAG_PRINTF("[OTA] TLS admission hop=%u internal8=%u largest8=%u stack=%u priority=%u\n",redirect,unsigned(free),unsigned(largest),unsigned(stack),unsigned(uxTaskPriorityGet(nullptr)));
+    if(!otaadmission::beforeTls(free,largest,stack)) return "TLS memory unavailable";
     tls_->setCACertBundle(x509_crt_bundle_start);
     tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds);
     tls_->setTimeout(kHandshakeTimeoutSeconds);
@@ -717,6 +733,8 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
     if (!http_.begin(*tls_.get(), url)) return "HTTPS begin failed";
     if (cancelConnection_) return "cancelled";
     const int status = http_.GET();
+    DIAG_PRINTF("[OTA] TLS result=%d internal8=%u largest8=%u stack=%u\n",status,unsigned(heap_caps_get_free_size(kInternalCaps)),unsigned(heap_caps_get_largest_free_block(kInternalCaps)),unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    if(cancelConnection_) return "cancelled";
     Serial.printf("[OTA_HTTP] result=%d\n", status);
     if (status < 0) {
       char tlsError[128];
@@ -775,7 +793,7 @@ void OtaService::fail(const char* reason) {
   if(catalogMode_){catalogJson_.reset();staleCatalog();}
   std::snprintf(lastError_, sizeof(lastError_), "%s", reason);
   state_ = otalogic::OtaState::kFailed;
-  Serial.printf("[OTA] failed reason=%s\n", reason);
+  DIAG_PRINTF("[OTA] failed reason=%s\n", reason);
 }
 
 void OtaService::closeHttp() {
