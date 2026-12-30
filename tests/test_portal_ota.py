@@ -126,3 +126,13 @@ int main(){using namespace otaadmission;
     assert 'reset_reason=%u' in main and 'esp_reset_reason()' in main
     relay=(ROOT/'src/RtcLinkService.cpp').read_text();assert relay.count('unsigned(esp_reset_reason())')==2
     assert 'doc["resetReason"] = unsigned(esp_reset_reason())' in (ROOT/'src/PortalServices.cpp').read_text()
+
+
+def test_github_tls_timeout_matches_physically_qualified_bound():
+    source=(ROOT/'src/OtaService.cpp').read_text()
+    assert 'kHandshakeTimeoutSeconds = 15' in source
+    assert 'kSocketTimeoutSeconds = 10' in source
+    assert 'kConnectTimeoutMs = 10000' in source
+    assert 'tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds)' in source
+    assert 'tls_->setTimeout(kSocketTimeoutSeconds)' in source
+    assert 'millis()-started' in source and 'TLS error=%d' in source

@@ -21,7 +21,10 @@ constexpr std::size_t kMaxManifestBytes = 2048;
 constexpr std::size_t kChunkBytes = 1024;
 constexpr std::uint32_t kReadIdleTimeoutMs = 10000;
 constexpr std::uint32_t kConnectTimeoutMs = 10000;
-constexpr unsigned kHandshakeTimeoutSeconds = 10;
+// NTFY on this board needed 11.145 s under idle-priority TLS; a
+// physically qualified 15 s bound avoids mistaking slow crypto for loss.
+constexpr unsigned kHandshakeTimeoutSeconds = 15;
+constexpr unsigned kSocketTimeoutSeconds = 10;
 constexpr auto kConnectorStackBytes = otaadmission::kStackBytes;
 constexpr uint32_t kInternalCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
 constexpr std::uint32_t kHealthDelayMs = 15000;
@@ -724,7 +727,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
     if(!otaadmission::beforeTls(free,largest,stack)) return "TLS memory unavailable";
     tls_->setCACertBundle(x509_crt_bundle_start);
     tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds);
-    tls_->setTimeout(kHandshakeTimeoutSeconds);
+    tls_->setTimeout(kSocketTimeoutSeconds);
     http_.setReuse(false);
     http_.setConnectTimeout(kConnectTimeoutMs);
     http_.setTimeout(kConnectTimeoutMs);
@@ -732,13 +735,15 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
     http_.collectHeaders(headerKeys, 1);
     if (!http_.begin(*tls_.get(), url)) return "HTTPS begin failed";
     if (cancelConnection_) return "cancelled";
+    const uint32_t started=millis();
     const int status = http_.GET();
-    DIAG_PRINTF("[OTA] TLS result=%d internal8=%u largest8=%u stack=%u\n",status,unsigned(heap_caps_get_free_size(kInternalCaps)),unsigned(heap_caps_get_largest_free_block(kInternalCaps)),unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+    DIAG_PRINTF("[OTA] TLS result=%d elapsed_ms=%lu internal8=%u largest8=%u stack=%u\n",status,(unsigned long)(millis()-started),unsigned(heap_caps_get_free_size(kInternalCaps)),unsigned(heap_caps_get_largest_free_block(kInternalCaps)),unsigned(uxTaskGetStackHighWaterMark(nullptr)));
     if(cancelConnection_) return "cancelled";
     Serial.printf("[OTA_HTTP] result=%d\n", status);
     if (status < 0) {
       char tlsError[128];
       const int tlsCode = tls_->lastError(tlsError, sizeof(tlsError));
+      DIAG_PRINTF("[OTA] TLS error=%d\n",tlsCode);
       Serial.printf("[OTA_HTTP] tls_error=%d detail=%s\n", tlsCode,
                     tlsError[0] != '\0' ? tlsError : "none");
     }
