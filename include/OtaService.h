@@ -15,6 +15,7 @@
 #include <mbedtls/sha256.h>
 
 #include "OtaLogic.h"
+#include "OtaTransferProgress.h"
 #include "SoundCatalog.h"
 #include <memory>
 #include "PortalOtaPolicy.h"
@@ -44,6 +45,8 @@ class OtaService {
   const char* soundResult() const { return soundResult_; }
   bool soundRequestActive() const { return soundMode_; }
   bool requestUpdate();
+  otatransfer::Progress transferProgress() const;
+  bool cancelTransfer();
   bool requestSound(const char* id);
   bool requestCatalog();
   size_t catalogCount() const { return catalog_ ? catalog_->count : 0; }
@@ -79,6 +82,7 @@ class OtaService {
                       bool requireLength);
   bool allowedUrl(const char* url) const;
   void finishDownload();
+  void commitDownload();
   void abortDownload(const char* reason, bool cancelled);
   void fail(const char* reason);
   void closeHttp();
@@ -131,6 +135,7 @@ class OtaService {
   const esp_partition_t* target_ = nullptr;
   esp_ota_handle_t otaHandle_ = 0;
   bool otaOpen_ = false;
+  uint8_t finalizing_ = 0;
   std::uint32_t received_ = 0;
   std::uint32_t lastDataMs_ = 0;
   mbedtls_sha256_context sha_;

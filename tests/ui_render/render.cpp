@@ -2,6 +2,7 @@
 #include <U8g2_for_Adafruit_GFX.h>
 #include "AlarmScreens.h"
 #include "LocalSettingsScreens.h"
+#include "OtaTransferScreen.h"
 #include "SetupPortal.h"
 #include "SoundSettingsScreen.h"
 #include "OtaService.h"
@@ -134,6 +135,18 @@ int main(int argc,char** argv){
   renderPhoneWait(d,t);capture(d,"06b_phone_setup_wait");
   if(renderPhoneActive(d,t))capture(d,"06c_phone_setup_active_fixture");
   else std::cout<<"SKIP phone AP QR fixture: qrencode unavailable\n";
+  {using namespace otatransfer;OtaTransferScreen screen(d,t);Progress p;
+   p.stage=Stage::Prepare;screen.draw(p,"","",true);capture(d,"ota_prepare");
+   p.stage=Stage::Check;screen.draw(p,"","",false);capture(d,"ota_check");
+   p.stage=Stage::Download;p.total=1800000;p.received=900000;screen.draw(p,"","",false);capture(d,"ota_download_half");
+   auto pixels=d.pixels;screen.draw(p,"","",true);expect(pixels==d.pixels,"OTA partial redraw equals full at 50 percent");
+   p.stage=Stage::Verify;p.received=p.total;screen.draw(p,"","",false);capture(d,"ota_verify");
+   p.stage=Stage::Install;screen.draw(p,"","",false);capture(d,"ota_install");
+   p.stage=Stage::Ready;screen.draw(p,"","",false);capture(d,"ota_ready");
+   p.stage=Stage::Failed;screen.draw(p,"","TLS memory unavailable",false);capture(d,"ota_failed");
+   p.stage=Stage::Cancelled;screen.draw(p,"","",false);capture(d,"ota_cancelled");
+   expect(OtaTransferScreen::buttonHit(160,220)&&!OtaTransferScreen::buttonHit(93,220)&&!OtaTransferScreen::buttonHit(226,220),"OTA cancel button bounds");
+  }
   LocalSettingsScreens local(d,t);
   anniversary::RelationshipDate date{};date.year=2024;date.month=4;date.day=11;
   local.beginDate(date,true);local.drawDate();capture(d,"07_anniversary_date");

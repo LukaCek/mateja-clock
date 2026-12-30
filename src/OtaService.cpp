@@ -146,6 +146,7 @@ bool OtaService::canQueuePortalRequest() const {
 
 bool OtaService::queuePortalRequest(portalota::Action action) {
   if (!canQueuePortalRequest() || !portalRequest_.queue(action, millis())) return false;
+  soundMode_=catalogMode_=false;
   availableVersion_[0] = lastError_[0] = 0;
   Serial.printf("[OTA] portal request waiting for station action=%s\n",
                 action == portalota::Action::Install ? "install" : "check");
@@ -209,6 +210,28 @@ bool OtaService::requestUpdate() {
   installRequested_ = true;
   requestPending_ = true;
   return true;
+}
+
+otatransfer::Progress OtaService::transferProgress() const {
+  using namespace otatransfer;
+  Progress p;
+  // Portal check/install is a firmware operation even after a prior sound.
+  if(portalRequest_.active()||(!soundMode_&&!catalogMode_&&requestPending_)){p.stage=Stage::Prepare;return p;}
+  if(soundMode_||catalogMode_)return p;
+  if(connecting_){p.stage=cancelConnection_?Stage::Cancelling:firmwareConnection_?Stage::Connect:Stage::Check;return p;}
+  if(state_==otalogic::OtaState::kChecking){p.stage=Stage::Check;return p;}
+  if(state_==otalogic::OtaState::kDownloading){p.stage=finalizing_==2?Stage::Install:finalizing_==1?Stage::Verify:Stage::Download;p.received=received_;p.total=manifest_.size;return p;}
+  if(rebootPending()){p.stage=Stage::Ready;p.received=received_;p.total=manifest_.size;return p;}
+  p.stage=state_==otalogic::OtaState::kFailed?Stage::Failed:state_==otalogic::OtaState::kCancelled?Stage::Cancelled:availableVersion_[0]?Stage::Checked:Stage::Idle;
+  return p;
+}
+
+bool OtaService::cancelTransfer(){
+  if(!otatransfer::cancellable(transferProgress().stage))return false;
+  if(connecting_){cancelReason_="user cancelled";cancelConnection_=true;return true;}
+  if(portalRequest_.active())portalRequest_.take();
+  requestPending_=false;
+  abortDownload("user cancelled",true);return true;
 }
 
 bool OtaService::requestSound(const char* id) {
@@ -613,6 +636,7 @@ bool OtaService::beginFirmwareDownload() {
     closeHttp(); fail("esp_ota_begin failed"); return false;
   }
   otaOpen_ = true;
+  finalizing_ = 0;
   received_ = 0;
   lastDataMs_ = millis();
   mbedtls_sha256_free(&sha_);
@@ -628,6 +652,9 @@ bool OtaService::beginFirmwareDownload() {
 }
 
 void OtaService::pumpFirmwareDownload(const Conditions& conditions) {
+  // A separate loop turn displays genuine verify/install phases and gives
+  // the existing alarm scheduler a chance to preempt before boot selection.
+  if(!soundMode_&&finalizing_){if(finalizing_==1)finishDownload();else commitDownload();return;}
   if (!conditions.wifiConnected) {
     abortDownload("Wi-Fi lost", false); return;
   }
@@ -660,7 +687,7 @@ void OtaService::pumpFirmwareDownload(const Conditions& conditions) {
     abortDownload("flash/hash write failed", false); return;
   }
   received_ += static_cast<std::uint32_t>(read);
-  if (received_ == manifest_.size) { if (soundMode_) finishSound(); else finishDownload(); }
+  if (received_ == manifest_.size) { if (soundMode_) finishSound(); else finalizing_=1; }
 }
 
 void OtaService::finishDownload() {
@@ -683,12 +710,16 @@ void OtaService::finishDownload() {
   if (esp_partition_get_sha256(target_, partitionDigest) != ESP_OK) {
     fail("partition image validation failed"); return;
   }
+  finalizing_=2;
+}
+
+void OtaService::commitDownload(){
   if (esp_ota_set_boot_partition(target_) != ESP_OK) {
     fail("boot partition selection failed"); return;
   }
   state_ = otalogic::OtaState::kReadyToReboot;
   Serial.printf("[OTA] verified bytes=%u sha256=%s target=%s\n",
-                static_cast<unsigned>(received_), digestHex, target_->label);
+                static_cast<unsigned>(received_), manifest_.sha256, target_->label);
 }
 
 bool OtaService::allowedUrl(const char* url) const {
@@ -783,6 +814,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
 }
 
 void OtaService::abortDownload(const char* reason, bool cancelled) {
+  finalizing_=0;
   if(catalogMode_){catalogJson_.reset();staleCatalog();}
   closeHttp();
   if (soundMode_) { SdArbiter::Guard guard; if (guard.acquired()) SD.remove("/clock/audio/.sound.part"); }
@@ -800,6 +832,7 @@ void OtaService::abortDownload(const char* reason, bool cancelled) {
 }
 
 void OtaService::fail(const char* reason) {
+  finalizing_=0;
   if(catalogMode_){catalogJson_.reset();staleCatalog();}
   std::snprintf(lastError_, sizeof(lastError_), "%s", reason);
   state_ = otalogic::OtaState::kFailed;

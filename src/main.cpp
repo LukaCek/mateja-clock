@@ -52,6 +52,7 @@
 #include "NtfyBenchmark.h"
 #include "NtfyConfig.h"
 #include "OtaService.h"
+#include "OtaTransferScreen.h"
 #include <esp_system.h>
 #include "PhotoService.h"
 #include "RtcLinkService.h"
@@ -164,8 +165,13 @@ enum class ScreenMode : uint8_t {
   LocalSound,
   PhoneSetup,
   LocalUpload,
+  OtaTransfer,
 };
 ScreenMode screenMode = ScreenMode::Home;
+OtaTransferScreen otaTransferScreen(display,unicodeText);
+otatransfer::Progress otaTransferLast{};
+uint32_t otaTransferDrawAt=0,otaTransferSummaryAt=0;
+bool otaTransferSummary=false;
 anniversarypreview::Session anniversaryPreview;
 
 bool browsingMemories() {
@@ -1059,6 +1065,23 @@ void drawLocalUploadSummary(const localupload::Progress& p){
   font(unicodeText,u8g2_font_helvR12_te,muted);center(unicodeText,160,158,reason);
   button(display,94,199,132,34,panel);font(unicodeText,u8g2_font_helvB12_te,ink,panel);center(unicodeText,160,221,u8"V redu");
 }
+void startOtaTransferScreen(const otatransfer::Progress& p){
+  screenMode=ScreenMode::OtaTransfer;volumeOverlayVisible=volumeOverlayDirty=false;
+  otaTransferSummary=false;otaTransferLast=p;otaTransferDrawAt=millis();
+  if(!brightness.screenBlanked())otaTransferScreen.draw(p,otaService->available(),otaService->error(),true);
+}
+void updateOtaTransferScreen(bool blocked){
+  if(!otaService||blocked||alarmService.state()!=alarmclock::AlarmState::Armed||alarmAudio.isPlaying())return;
+  const auto p=otaService->transferProgress();const uint32_t now=millis();
+  if(screenMode!=ScreenMode::OtaTransfer){if(otatransfer::running(p.stage))startOtaTransferScreen(p);return;}
+  if(p.stage==otatransfer::Stage::Idle||otaService->state()==otalogic::OtaState::kRebootDeferred){showHome();return;}
+  if(otatransfer::terminal(p.stage)&&!otaTransferSummary){otaTransferSummary=true;otaTransferSummaryAt=now;}
+  if(otaTransferSummary&&now-otaTransferSummaryAt>=otatransfer::kSummaryMs){showHome();return;}
+  if(!brightness.screenBlanked()&&(p.stage!=otaTransferLast.stage||(now-otaTransferDrawAt>=otatransfer::kDrawIntervalMs&&otatransfer::changed(p,otaTransferLast)))){
+    otaTransferLast=p;otaTransferDrawAt=now;otaTransferScreen.draw(p,otaService->available(),otaService->error(),false);
+  }
+}
+
 void showMessageDetail(std::size_t index) {
   screenMode = ScreenMode::MessageDetail;
   messageDetail.open(index);
@@ -1198,7 +1221,8 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
     DIAG_PRINTLN("[DISPLAY] wake touch");
-    if (screenMode==ScreenMode::LocalUpload) {const auto p=PortalServices::uploadBatchProgress();if(p.active)drawLocalUpload(p,true);else if(p.summary)drawLocalUploadSummary(p);else showHome();}
+    if(screenMode==ScreenMode::OtaTransfer&&otaService){otaTransferScreen.draw(otaService->transferProgress(),otaService->available(),otaService->error(),true);}
+    else if (screenMode==ScreenMode::LocalUpload) {const auto p=PortalServices::uploadBatchProgress();if(p.active)drawLocalUpload(p,true);else if(p.summary)drawLocalUploadSummary(p);else showHome();}
     else if(screenMode==ScreenMode::AnniversaryPreviewInvitation)drawAnniversaryPreviewInvitation();
     else if(screenMode==ScreenMode::AnniversaryPreviewGallery)showAnniversaryPreviewGallery();
     else if (monthlySyncActive()) {
@@ -1235,6 +1259,7 @@ void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
     }
     return;
   }
+  if(screenMode==ScreenMode::OtaTransfer){if(otaService&&OtaTransferScreen::buttonHit(x,y)){if(otaTransferSummary)showHome();else otaService->cancelTransfer();}return;}
   if (screenMode == ScreenMode::LocalUpload) {if(PortalServices::uploadBatchProgress().summary){PortalServices::cancelUploadBatch();showHome();return;}if(x>=94&&x<=226&&y>=199&&y<=233){PortalServices::cancelUploadBatch();showHome();}return;}
   if (screenMode == ScreenMode::PhoneSetup) {
     if (x >= 175 && y >= 184) setupPortal.closeByUser();
@@ -1638,6 +1663,7 @@ void handlePhysicalInputs() {
       setupPortal.cancel();
     } else {
       if(screenMode==ScreenMode::LocalUpload)PortalServices::cancelUploadBatch();
+      if(screenMode==ScreenMode::OtaTransfer&&otaService&&!otaTransferSummary){otaService->cancelTransfer();continue;}
       showHome();
       DIAG_PRINTLN("[INPUT] button dismiss");
     }
@@ -3906,9 +3932,11 @@ void loop() {
   if((anniversaryPreview.active()||anniversaryPreview.waiting())&&(previewPreempt||anniversaryPreview.expired(millis()))){
     const bool visible=anniversaryPreview.active();anniversaryPreview.cancel();if(visible&&!ringing)showHome();
   }
-  if (!ringing&&!foregroundVisible) updateMessagePopup();
+  updateOtaTransferScreen(ringing||setupPortal.active()||foregroundVisible);
+  const bool otaUi=screenMode==ScreenMode::OtaTransfer;
+  if (!ringing&&!foregroundVisible&&!otaUi) updateMessagePopup();
   const TimeService::Snapshot& anniversaryNow = clockTime.snapshot();
-  if (!ringing && !foregroundVisible && !setupPortal.active() && !browsingMemories() &&
+  if (!ringing && !foregroundVisible && !otaUi && !setupPortal.active() && !browsingMemories() &&
       anniversaryStateReady && anniversaryNow.valid) {
     const anniversary::Date localDate = anniversary::fromLocalSnapshot(
         true, anniversaryNow.year, anniversaryNow.month, anniversaryNow.day,
@@ -4013,7 +4041,7 @@ void loop() {
   if (setupPortal.update(setupReady, ringing || alarmAudio.isPlaying(), clockTime,
                          photos.count(), display, unicodeText) && !ringing) {
     if(setupPortal.takeAnniversaryPreview())anniversaryPreview.request(millis());
-    const auto p=PortalServices::uploadBatchProgress();if(p.active||p.summary){screenMode=ScreenMode::LocalUpload;volumeOverlayVisible=volumeOverlayDirty=false;if(p.active)drawLocalUpload(p,true);else drawLocalUploadSummary(p);}else showHome();
+    const auto p=PortalServices::uploadBatchProgress();if(p.active||p.summary){screenMode=ScreenMode::LocalUpload;volumeOverlayVisible=volumeOverlayDirty=false;if(p.active)drawLocalUpload(p,true);else drawLocalUploadSummary(p);}else if(otaService&&otatransfer::running(otaService->transferProgress().stage))startOtaTransferScreen(otaService->transferProgress());else showHome();
   }
   if(!ringing&&screenMode==ScreenMode::LocalUpload){const auto p=PortalServices::uploadBatchProgress();static uint32_t lastDraw=0;static localupload::Progress last{};if(!p.active&&!p.summary)showHome();else if(p.summary){if(!brightness.screenBlanked()&&(!last.summary||last.reason!=p.reason||last.completed!=p.completed||last.total!=p.total)){last=p;drawLocalUploadSummary(p);}}else if(!brightness.screenBlanked()&&millis()-lastDraw>=250&&(last.summary||p.completed!=last.completed||p.item!=last.item||p.attempt!=last.attempt||p.total!=last.total||p.stage!=last.stage||localupload::percentage(p.uploaded,p.bytes)!=localupload::percentage(last.uploaded,last.bytes))){last=p;lastDraw=millis();drawLocalUpload(p,false);}}
   if (ringing) {
@@ -4089,6 +4117,7 @@ void loop() {
       otaService->updateLocalHealth();
     }
   }
+  updateOtaTransferScreen(ringing||setupPortal.active()||foregroundAfterPortal);
   const bool networkExclusive = otaService != nullptr &&
       otaService->needsNetworkExclusivity();
   // A single, stable evaluation per loop. NTFY stays down while OTA/Immich own
@@ -4149,7 +4178,7 @@ void loop() {
       else galleryError();
     }
   }
-  if (!setupPortal.active() && !foregroundAfterPortal && monthlySyncActive() && !brightness.screenBlanked()) {
+  if (!setupPortal.active() && !foregroundAfterPortal && screenMode!=ScreenMode::OtaTransfer && monthlySyncActive() && !brightness.screenBlanked()) {
     if (screenMode != ScreenMode::AnniversarySync ||
         anniversaryProgressIndex != immichSync->progressAssetIndex() ||
         anniversaryProgressStage != immichSync->workerState()) {
@@ -4230,7 +4259,7 @@ void loop() {
     setupPortal.updateBattery(display, unicodeText, home::batteryPercentFromMv(rtcLink.batteryMv()));
     setupPortal.updateClockStatus(display,unicodeText,clockTime.snapshot().valid,rtcLink.rtcValid());
   }
-  if (screenMode == ScreenMode::Home && !monthlySyncActive() &&
+  if (screenMode == ScreenMode::Home && !networkExclusive && !monthlySyncActive() &&
       home::allowHomeDraw(brightness.screenBlanked())) {
     static bool previouslyHealthy = true;
     if (previouslyHealthy && !storage::healthy()) homeScreen.refreshAlarm();
