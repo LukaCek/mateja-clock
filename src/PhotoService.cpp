@@ -76,20 +76,20 @@ PhotoService::StartResult PhotoService::begin(bool (*recoverStorage)()) {
     SD.end();
     digitalWrite(pins::kSdChipSelect,HIGH);
   };
-  const auto recover=[&](){
+  const auto recover=[&](uint32_t settleMs){
     cleanup();
     // Dedicated VSPI is solely for this SD card. The failed driver mount
     // is already unregistered; restart only the bus (not card power).
     sdSpi_.end();
     pinMode(pins::kSdChipSelect,OUTPUT);
     digitalWrite(pins::kSdChipSelect,HIGH);
-    delay(sdstartup::kRecoverySettleMs);
+    delay(settleMs);
     sdSpi_.begin(pins::kSdClock,pins::kSdMiso,pins::kSdMosi,pins::kSdChipSelect);
     digitalWrite(pins::kSdChipSelect,HIGH);
     sdSpi_.beginTransaction(SPISettings(sdstartup::kRecoveryClockHz,MSBFIRST,SPI_MODE0));
     for(unsigned i=0;i<sdstartup::kRecoveryBytes;++i)sdSpi_.transfer(0xff);
     sdSpi_.endTransaction();
-    DIAG_PRINTLN("[SD_INFO] retry bus reinitialized and CS-high idle clocks sent");
+    DIAG_PRINTF("[SD_INFO] retry bus reinitialized settle_ms=%u CS-high idle clocks sent\n",unsigned(settleMs));
   };
   if(!sdstartup::mount(kSdFrequency,frequency,attempt,recover,cleanup)){
     DIAG_PRINTLN("[SD_INFO] SD mount failed");
