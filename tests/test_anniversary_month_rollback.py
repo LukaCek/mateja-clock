@@ -38,7 +38,7 @@ struct TimeService{
  const Snapshot& snapshot(){return v;}
 } clockTime;
 struct Portal{bool active(){return false;}} setupPortal;
-bool ringing=false,anniversaryStateReady=true,foregroundVisible=false;
+bool ringing=false,anniversaryStateReady=true,foregroundVisible=false,otaUi=false;
 bool browsingMemories(){return false;}
 struct ImmichSyncService {
  enum class RequestReason{kAnniversary,kInvitationRefresh};
@@ -60,6 +60,7 @@ int main(){
  assert(!anniversary::anniversaryDue(old,older,202702)); // no replay on backward correction
  assert(!s.ensureMonth(202701)&&s.monthKey_==202702);
  foregroundVisible=true;tick();assert(storageWrites==0&&sync.calls==0&&s.monthKey_==202702);foregroundVisible=false;
+ otaUi=true;tick();assert(storageWrites==0&&sync.calls==0&&s.monthKey_==202702);otaUi=false;
  storageFail=true;tick();
  assert(s.monthKey_==202702&&s.status_==AnniversaryState::MonthStatus::kReady&&s.viewed_&&s.revealCount_==3);
  assert(sync.calls==0&&storageWrites==1&&s.baselineCount_==8);

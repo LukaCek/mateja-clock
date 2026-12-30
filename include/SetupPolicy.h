@@ -69,7 +69,7 @@ struct Session {
   }
 };
 
-enum class Route { Reject, Status, Redirect, Close, Script, AudioCodec, Wifi, Edit, More, Settings, Configure, Media, Progress, Extend, Gallery, Thumb, DeletePhoto, SoundPreview, InboxMaintenance };
+enum class Route { Reject, Status, Redirect, Close, Script, AudioCodec, Wifi, Edit, More, Settings, Configure, Media, Progress, Extend, Gallery, Thumb, DeletePhoto, SoundPreview };
 constexpr size_t kBodyLimit = 512;
 constexpr size_t kSettingsLimit = 4096;
 constexpr size_t kMediaLimit = 12U*1024U*1024U;
@@ -93,7 +93,6 @@ inline Route route(char* request, const char* token = nullptr, size_t* mediaByte
   const bool configure = !std::strcmp(request, "POST /settings HTTP/1.1");
   const bool media = !std::strcmp(request, "POST /media HTTP/1.1");
   const bool gallery = !std::strcmp(request,"POST /gallery HTTP/1.1");
-  const bool inboxMaintenance = !std::strcmp(request,"POST /inbox-maintenance HTTP/1.1");
   const bool soundPreview = !std::strcmp(request,"POST /sound-preview HTTP/1.1");
   const bool thumb = !std::strcmp(request,"POST /thumb HTTP/1.1");
   const bool deletePhoto = !std::strcmp(request,"POST /delete-photo HTTP/1.1");
@@ -125,7 +124,7 @@ inline Route route(char* request, const char* token = nullptr, size_t* mediaByte
     } else if (!strcasecmp(line, "X-Session")) {
       if (authorized || !token || std::strcmp(value, token)) return Route::Reject;
       authorized = true;
-    } else if (!strcasecmp(line, "Content-Type") && (edit || configure || media || gallery || thumb || deletePhoto || soundPreview || inboxMaintenance)) {
+    } else if (!strcasecmp(line, "Content-Type") && (edit || configure || media || gallery || thumb || deletePhoto || soundPreview)) {
       if (form || strcasecmp(value, media ? "application/octet-stream" : "application/x-www-form-urlencoded")) return Route::Reject;
       form = true;
     } else if (!strcasecmp(line, "Content-Length")) {
@@ -146,9 +145,9 @@ inline Route route(char* request, const char* token = nullptr, size_t* mediaByte
     if (!mediaBytes || !local || !origin || !authorized || !form || !length || !bytes) return Route::Reject;
     *mediaBytes=bytes; return Route::Media;
   }
-  if (received > bytes || (!edit && !configure && !gallery && !thumb && !deletePhoto && !soundPreview && !inboxMaintenance && bytes)) return Route::Reject;
-  if ((edit || configure || gallery || thumb || deletePhoto || soundPreview || inboxMaintenance) && local && origin && authorized && bytes && form)
-    return received < bytes ? Route::More : inboxMaintenance ? Route::InboxMaintenance : deletePhoto ? Route::DeletePhoto : gallery ? Route::Gallery : thumb ? Route::Thumb : soundPreview ? Route::SoundPreview : configure ? Route::Configure : Route::Edit;
+  if (received > bytes || (!edit && !configure && !gallery && !thumb && !deletePhoto && !soundPreview && bytes)) return Route::Reject;
+  if ((edit || configure || gallery || thumb || deletePhoto || soundPreview) && local && origin && authorized && bytes && form)
+    return received < bytes ? Route::More : deletePhoto ? Route::DeletePhoto : gallery ? Route::Gallery : thumb ? Route::Thumb : soundPreview ? Route::SoundPreview : configure ? Route::Configure : Route::Edit;
   if (settings && local) return Route::Settings;
   if (progress && local) return Route::Progress;
   if (extend && local && origin && authorized) return Route::Extend;

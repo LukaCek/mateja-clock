@@ -42,3 +42,35 @@ int main(){using S=otalogic::OtaState;OtaService o;
     assert 'updateOtaTransferScreen(ringing||setupPortal.active()||foregroundAfterPortal)' in m
     assert 'if(screenMode==ScreenMode::OtaTransfer)' in m
     assert 'if (alarmService.update(schedulerClock())) showRinging();' in m
+
+def test_actual_main_transfer_modal_priority_and_timeout(tmp_path):
+    m=(ROOT/'src/main.cpp').read_text();methods=m[m.index('void startOtaTransferScreen('):m.index('void showMessageDetail(')]
+    src=tmp_path/'modal.cpp';src.write_text(r'''
+#include <cassert>
+#include "OtaTransferProgress.h"
+#include "OtaLogic.h"
+using namespace otatransfer;using S=otalogic::OtaState;
+enum class ScreenMode{Home,Ringing,OtaTransfer,LocalUpload};ScreenMode screenMode=ScreenMode::Home;
+Progress otaTransferLast{};uint32_t otaTransferDrawAt=0,otaTransferSummaryAt=0,nowMs=0;uint32_t millis(){return nowMs;}
+bool otaTransferSummary=false,volumeOverlayVisible=true,volumeOverlayDirty=true;
+struct Brightness{bool blank=false;bool screenBlanked(){return blank;}}brightness;
+struct Ota{Progress p{};S st=S::kIdle;Progress transferProgress(){return p;}S state(){return st;}const char* available(){return "1.1.46";}const char* error(){return "fixture";}}ota,*otaService=&ota;
+namespace alarmclock{enum class AlarmState{Armed,Ringing,Snoozed};}
+struct Alarm {alarmclock::AlarmState value=alarmclock::AlarmState::Armed;alarmclock::AlarmState state(){return value;}}alarmService;
+struct Audio{bool playing=false;bool isPlaying(){return playing;}}alarmAudio;
+struct Screen{unsigned draws=0,full=0;void draw(Progress,const char*,const char*,bool f){++draws;if(f)++full;}}otaTransferScreen;
+unsigned homed=0;void showHome(){screenMode=ScreenMode::Home;++homed;}
+'''+methods+r'''
+int main(){
+ ota.p.stage=Stage::Prepare;updateOtaTransferScreen(true);assert(screenMode==ScreenMode::Home&&!otaTransferScreen.draws);
+ alarmService.value=alarmclock::AlarmState::Ringing;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::Home);alarmService.value=alarmclock::AlarmState::Armed;
+ updateOtaTransferScreen(false);assert(screenMode==ScreenMode::OtaTransfer&&otaTransferScreen.full==1&&!volumeOverlayVisible&&!volumeOverlayDirty);
+ ota.p={Stage::Download,10,100};updateOtaTransferScreen(false);assert(otaTransferScreen.draws==2);
+ ota.p.received=20;nowMs=100;updateOtaTransferScreen(false);assert(otaTransferScreen.draws==2);nowMs=250;updateOtaTransferScreen(false);assert(otaTransferScreen.draws==3);
+ ota.p.stage=Stage::Failed;nowMs=UINT32_MAX-10;updateOtaTransferScreen(false);assert(otaTransferSummary);nowMs+=kSummaryMs-1;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::OtaTransfer);++nowMs;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::Home&&homed==1);
+ ota.p.stage=Stage::Prepare;updateOtaTransferScreen(false);ota.p.stage=Stage::Cancelled;updateOtaTransferScreen(false);assert(otaTransferSummary);ota.p.stage=Stage::Prepare;updateOtaTransferScreen(false);assert(!otaTransferSummary&&screenMode==ScreenMode::OtaTransfer);
+ ota.p.stage=Stage::Ready;ota.st=S::kRebootDeferred;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::Home);updateOtaTransferScreen(false);assert(screenMode==ScreenMode::Home&&homed==2);
+ ota.st=S::kIdle;ota.p.stage=Stage::Prepare;brightness.blank=true;unsigned old=otaTransferScreen.draws;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::OtaTransfer&&otaTransferScreen.draws==old);
+ screenMode=ScreenMode::Ringing;alarmService.value=alarmclock::AlarmState::Ringing;updateOtaTransferScreen(false);assert(screenMode==ScreenMode::Ringing&&otaTransferScreen.draws==old);
+}
+''');exe=tmp_path/'modal';subprocess.run(['g++','-std=c++17','-I',str(ROOT/'include'),str(src),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)

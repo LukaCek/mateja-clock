@@ -56,7 +56,6 @@ def test_setup_socket_lifetime(tmp_path):
           bool mediaNeedsStationOnly(uint32_t) const { return needPause; }
           const char* describeProgress(PortalWifi&,unsigned,bool,bool){return "{}";}
           const char* gallery(char*){return "{\"rows\":[]}";}
-          const char* inboxMaintenance(char* body){return !strcmp(body,"op=list&page=0")?"{\"ok\":true}":"{\"ok\":false}";}
           const char* deletePhoto(char* body){return !strcmp(body,"id=synthetic&confirm=yes")?"{\"ok\":true}":"{\"ok\":false}";}
           bool thumbnail(char* body,char* path,size_t size){if(strcmp(body,"id=synthetic"))return false;snprintf(path,size,"/mock/frame.jpg");return true;}
           bool previewAllowed=true;bool soundPreviewAvailable()const{return previewAllowed;}

@@ -12,7 +12,7 @@ def test_modal_main_routing(tmp_path):
     route=extract('void handleTap(', 'void handleTouch() {')
     assert route.index('if (brightness.screenBlanked())') < route.index('if (screenMode == ScreenMode::Ringing)') < route.index('if(handleMessagePopupTap(x,y))') < route.index('if (home::isHomeHeartTouch(x, y))') < route.index('home::isSnoozeIndicatorTouch')
     assert route.index('if(handleMessagePopupTap(x,y))') < route.index('showMessagesList();',route.index('if(handleMessagePopupTap(x,y))'))
-    assert 'if (!ringing&&!foregroundVisible) updateMessagePopup();' in src
+    assert 'if (!ringing&&!foregroundVisible&&!otaUi) updateMessagePopup();' in src
     assert 'messagePopup.active() && !brightness.screenBlanked() && !volumeOverlayVisible' in src
     assert 'messagePopup.dismiss()' not in src
     test=tmp_path/'modal.cpp'
@@ -20,7 +20,7 @@ def test_modal_main_routing(tmp_path):
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-enum class ScreenMode{Home,Ringing,LocalUpload,MessageDetail};ScreenMode screenMode=ScreenMode::Home;
+enum class ScreenMode{Home,Ringing,LocalUpload,OtaTransfer,MessageDetail};ScreenMode screenMode=ScreenMode::Home;
 bool volumeOverlayVisible=false,volumeOverlayDirty=false;
 struct Brightness{bool blank=false;bool screenBlanked(){return blank;}} brightness;
 struct Home{int redraw=0;void refresh(){++redraw;}} homeScreen;
@@ -32,6 +32,7 @@ int main(){
  brightness.blank=false;updateMessagePopup();assert(messagePopup.active()&&homeScreen.redraw==1);
  screenMode=ScreenMode::Ringing;assert(!handleMessagePopupTap(160,120));updateMessagePopup();assert(messagePopup.active()&&homeScreen.redraw==1&&!details);
  screenMode=ScreenMode::LocalUpload;assert(!handleMessagePopupTap(10,10));updateMessagePopup();assert(messagePopup.active()&&homeScreen.redraw==1);
+ screenMode=ScreenMode::OtaTransfer;assert(!handleMessagePopupTap(160,120));updateMessagePopup();assert(messagePopup.active()&&homeScreen.redraw==1&&!details);
  screenMode=ScreenMode::Home;volumeOverlayVisible=volumeOverlayDirty=true;assert(handleMessagePopupTap(14,14)&&!messagePopup.active()&&!volumeOverlayVisible&&!volumeOverlayDirty&&!details&&homeScreen.redraw==2);
  assert(!handleMessagePopupTap(14,14));updateMessagePopup();assert(!messagePopup.active()&&homeScreen.redraw==2);
  messagePopup.pending=true;updateMessagePopup();assert(messagePopup.active());assert(handleMessagePopupTap(160,120)&&details==1&&screenMode==ScreenMode::MessageDetail);

@@ -65,7 +65,7 @@ class Fixture{
   this.savedRepo='fixture/clock';this.date='2024-01-11';this.server='https://ntfy.example.invalid';
   this.url='https://photos.example.invalid';this.album='fixture-album-0';this.photoKey='';
   this.otaStaged='';this.resultSettings='';this.albums=null;this.busy=false;this.pendingWifi=null;
-  this.pendingService=null;this.mediaReady=false;this.mediaKind='';this.rawUploads=0;this.faults=[];this.requests=[];this.cancelled=false;this.remaining=600;this.extended=false;this.mediaAllowed=true;this.mediaResult='';this.mediaTicks=0;this.queue=[];this.queueStage=false;this.localReady=0;this.manualGallery=false;this.originals=0;this.rejectOriginalAt=0;this.localBackground=true;this.localSlot=-1;this.localNeedsFrame=false;this.remoteAllowed=true;this.soundRows=[['default','','Privzeto'],['morning_dew','1.0.0','Jutranja rosa']];this.soundPage=0;this.soundScanning=false;this.soundSlug='';this.selectedId='default';this.selectedVersion='';this.deletedSounds=[];this.soundDeleteDeny=false;this.anniversaryPreviewQueued=false;this.deletedPhotos=[];this.deleteDeny=false;this.deleteFull=false;this.inboxRows=[['same',17,1798549000,'Fixture sender','<img src=x onerror=alert(1)>'],['same',18,1798548000,'Other channel','Fixture text'],['last',17,1798547000,'Third sender','Third text']];this.inboxDeleted=[];this.inboxDeny=false;
+  this.pendingService=null;this.mediaReady=false;this.mediaKind='';this.rawUploads=0;this.faults=[];this.requests=[];this.cancelled=false;this.remaining=600;this.extended=false;this.mediaAllowed=true;this.mediaResult='';this.mediaTicks=0;this.queue=[];this.queueStage=false;this.localReady=0;this.manualGallery=false;this.originals=0;this.rejectOriginalAt=0;this.localBackground=true;this.localSlot=-1;this.localNeedsFrame=false;this.remoteAllowed=true;this.soundRows=[['default','','Privzeto'],['morning_dew','1.0.0','Jutranja rosa']];this.soundPage=0;this.soundScanning=false;this.soundSlug='';this.selectedId='default';this.selectedVersion='';this.deletedSounds=[];this.soundDeleteDeny=false;this.anniversaryPreviewQueued=false;this.deletedPhotos=[];this.deleteDeny=false;this.deleteFull=false;
  }
  fail(path,mode,method='POST',delay=250){this.faults.push({path,mode,method,delay});}
  wifiPayload(){return {token:this.token,result:this.result,items:this.items,connected:this.connected,before:this.before};}
@@ -127,7 +127,7 @@ const route=async ({params,sessionId})=>{
  if(!origin){outside++;await cdp('Fetch.failRequest',{requestId:params.requestId,errorReason:'BlockedByClient'},sessionId).catch(()=>{});return;}
  const method=r.method, p=new URLSearchParams(r.postData||'');
  const f=fixture;
- if(pathname==='/wifi'||pathname==='/settings'||pathname==='/media'||pathname==='/close'||pathname==='/progress'||pathname==='/extend'||pathname==='/gallery'||pathname==='/delete-photo'||pathname==='/thumb'||pathname==='/sound-preview'||pathname==='/inbox-maintenance')
+ if(pathname==='/wifi'||pathname==='/settings'||pathname==='/media'||pathname==='/close'||pathname==='/progress'||pathname==='/extend'||pathname==='/gallery'||pathname==='/delete-photo'||pathname==='/thumb'||pathname==='/sound-preview')
   f.requests.push({path:pathname,method,op:p.get('op'),params:Object.fromEntries(p),headers:r.headers});
  const faultIndex=f.faults.findIndex(v=>v.path===pathname&&v.method===method);
  const fault=faultIndex>=0?f.faults.splice(faultIndex,1)[0]:null;
@@ -164,15 +164,6 @@ const route=async ({params,sessionId})=>{
   else{rows=pg===0?[['L-03-dddddddddddddddddddddddd','local','Shranjeno na uri'],['11111111-1111-1111-1111-111111111111','immich','V albumu']]:[['22222222-2222-2222-2222-222222222222','immich','V albumu']];more=pg===0;}
   rows=rows.filter(r=>!f.deletedPhotos.includes(r[0]));body=JSON.stringify({page:pg,section,more,rows});}
  else if(pathname==='/sound-preview'){if(f.mediaAllowed&&r.headers['X-Session']===f.token&&f.soundRows.some(row=>row[0]===p.get('id')&&row[1]===p.get('version'))){mime='audio/wav';body=Buffer.alloc(44+22050);body.write('RIFF',0);body.writeUInt32LE(body.length-8,4);body.write('WAVEfmt ',8);body.writeUInt32LE(16,16);body.writeUInt16LE(1,20);body.writeUInt16LE(1,22);body.writeUInt32LE(22050,24);body.writeUInt32LE(44100,28);body.writeUInt16LE(2,32);body.writeUInt16LE(16,34);body.write('data',36);body.writeUInt32LE(body.length-44,40);}else{status=400;body='{}';}}
- else if(pathname==='/inbox-maintenance'){
-  const op=p.get('op'),page=Number(p.get('page')),id=p.get('id'),channel=Number(p.get('channel'));
-  if(method!=='POST'||r.headers['X-Session']!==f.token||f.inboxDeny)body=JSON.stringify({ok:false});
-  else if(op==='list')body=JSON.stringify({ok:true,page,count:f.inboxRows.length,more:(page+1)*2<f.inboxRows.length,rows:f.inboxRows.slice(page*2,page*2+2)});
-  else if(op==='delete'&&p.get('confirm')==='yes'){
-   const i=f.inboxRows.findIndex(r=>r[0]===id&&r[1]===channel);
-   if(i<0)body=JSON.stringify({ok:false});else{f.inboxRows.splice(i,1);f.inboxDeleted.push([id,channel]);if(fault?.mode==='lost'){await cdp('Fetch.failRequest',{requestId:params.requestId,errorReason:'Failed'},sessionId).catch(()=>{});return;}body=JSON.stringify({ok:true});}
-  }else body=JSON.stringify({ok:false});
- }
  else if(pathname==='/delete-photo'){const id=p.get('id');if(method!=='POST'||r.headers['X-Session']!==f.token||p.get('confirm')!=='yes'||f.deleteDeny||f.deleteFull){body=JSON.stringify({ok:false,full:f.deleteFull});}else{f.deletedPhotos.push(id);if(fault?.mode==='lost'){await cdp('Fetch.failRequest',{requestId:params.requestId,errorReason:'Failed'},sessionId).catch(()=>{});return;}body=JSON.stringify({ok:true,pending:id.startsWith('L-01')||!id.startsWith('L-')});}}
  else if(pathname==='/thumb'){mime='image/jpeg';body=Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDKooor6s80/9k=','base64');}
  else if(pathname==='/progress'){body=JSON.stringify(f.progressPayload());}
@@ -464,24 +455,13 @@ async function soundDeleteCase(){
  const before=fixture.requests.filter(r=>r.op==='soundDelete').length;fixture.fail('/settings','lost');await click('#ownSounds button');check(await until("document.getElementById('ownDeleteResult').textContent.includes('ni mogoče potrditi')"),'sound_delete_lost_ack_uncertain');check(await until("!serviceUncertain&&document.querySelectorAll('#ownSounds button').length===0",10000),'sound_delete_reconciles_read_only');check(fixture.requests.filter(r=>r.op==='soundDelete').length===before+1&&fixture.deletedSounds.includes(b)&&fixture.soundRows.some(r=>r[0]==='morning_dew'),'sound_delete_no_replay_builtins_intact');
  await shot('own-sound-delete-finished');await cdp('Target.closeTarget',{targetId:target});session=null;
 }
-async function inboxMaintenanceCase(){
+async function inboxMaintenanceRemovedCase(){
  const target=await load(390,844,141);
  await until("remaining>0&&!fetching&&!wifiFetching&&!galleryLoading&&!progressFetching");
- await click('#inboxMaintenancePanel summary');
- check(await until("!inboxLoading&&document.querySelectorAll('#inboxRows button').length===2"),'inbox_first_page');
- check(await evalPage("document.getElementById('inboxRows').textContent.includes('<img src=x onerror=alert(1)>')&&!document.querySelector('#inboxRows img')"),'inbox_text_escaped');
- check(await evalPage("getComputedStyle(document.querySelector('#inboxRows>div')).display==='block'&&['normal','0px'].includes(getComputedStyle(document.querySelector('#inboxRows small')).letterSpacing)"),'inbox_readable_stacked_cards');
- await click('#inboxNext');check(await until("!inboxLoading&&inboxPage===1&&document.getElementById('inboxRows').textContent.includes('Third text')"),'inbox_paged');
- await click('#inboxPrev');check(await until("!inboxLoading&&inboxPage===0"),'inbox_prev');
- dialogAccept=false;await click('#inboxRows button');check(fixture.inboxDeleted.length===0,'inbox_cancel_confirm');
- dialogAccept=true;fixture.inboxDeny=true;await click('#inboxRows button');check(await until("!inboxLoading&&document.getElementById('inboxResult').textContent.includes('Brisanje ni uspelo')"),'inbox_denied');
- fixture.inboxDeny=false;await click('#inboxRefresh');check(await until("!inboxLoading&&document.querySelectorAll('#inboxRows button').length===2"),'inbox_recover_read');
- await click('#inboxRows button');check(await until("!inboxLoading&&document.getElementById('inboxResult').textContent.includes('Sporočilo izbrisano')"),'inbox_delete_confirmed');
- check(JSON.stringify(fixture.inboxDeleted)==='[["same",17]]'&&fixture.inboxRows.some(r=>r[0]==='same'&&r[1]===18),'inbox_exact_channel');
- fixture.fail('/inbox-maintenance','lost');const count=fixture.requests.filter(r=>r.path==='/inbox-maintenance'&&r.op==='delete').length;
- await click('#inboxRows button');check(await until("!inboxLoading&&document.getElementById('inboxResult').textContent.includes('Brisanje ni potrjeno')"),'inbox_lost_ack');
- check(fixture.requests.filter(r=>r.path==='/inbox-maintenance'&&r.op==='delete').length===count+1&&fixture.inboxDeleted.length===2,'inbox_no_replay');
- await shot('inbox-maintenance-390');await cdp('Target.closeTarget',{targetId:target});session=null;
+ check(await evalPage("!document.getElementById('inboxMaintenancePanel')&&!document.getElementById('inboxRows')&&typeof deleteInboxMessage==='undefined'"),'temporary_inbox_not_accessible');
+ check(await evalPage("Boolean(document.getElementById('inbox'))&&Boolean(document.getElementById('ack'))"),'ntfy_configuration_preserved');
+ check(!fixture.requests.some(r=>r.path==='/inbox-maintenance'),'no_legacy_inbox_requests');
+ await cdp('Target.closeTarget',{targetId:target});session=null;
 }
 async function galleryDeleteCase(){
  const target=await load(390,844,108);fixture.manualGallery=true;await evalPage("readGallery(0,'prepared')");
@@ -579,7 +559,7 @@ async function randomized(seed,width,height){
 try{
  await cdp('Browser.getVersion');
  const widths=[320,360,390,430,1280];
- if(process.env.MATEJA_INBOX_ONLY){await inboxMaintenanceCase();}
+ if(process.env.MATEJA_INBOX_ONLY){await inboxMaintenanceRemovedCase();}
  else if(process.env.MATEJA_DELETE_ONLY){await galleryDeleteCase();}
  else if(process.env.MATEJA_AUDIO_ONLY){await savedAudioPreviewCase();await audioConversionCase();}
  else if(process.env.MATEJA_LOCAL_ONLY){await localOfflineCase();await localMixedCase();await galleryCase();}
@@ -593,7 +573,7 @@ try{
  await galleryCase();
  await galleryViewerCase();
  await galleryDeleteCase();
- await inboxMaintenanceCase();
+ await inboxMaintenanceRemovedCase();
  await soundDiscoveryCase();
  await soundDeleteCase();
  await anniversaryPreviewCase();

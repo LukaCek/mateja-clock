@@ -1073,8 +1073,10 @@ void startOtaTransferScreen(const otatransfer::Progress& p){
 void updateOtaTransferScreen(bool blocked){
   if(!otaService||blocked||alarmService.state()!=alarmclock::AlarmState::Armed||alarmAudio.isPlaying())return;
   const auto p=otaService->transferProgress();const uint32_t now=millis();
+  if(otaService->state()==otalogic::OtaState::kRebootDeferred){if(screenMode==ScreenMode::OtaTransfer)showHome();return;}
   if(screenMode!=ScreenMode::OtaTransfer){if(otatransfer::running(p.stage))startOtaTransferScreen(p);return;}
-  if(p.stage==otatransfer::Stage::Idle||otaService->state()==otalogic::OtaState::kRebootDeferred){showHome();return;}
+  if(p.stage==otatransfer::Stage::Idle){showHome();return;}
+  if(otaTransferSummary&&otatransfer::running(p.stage)){startOtaTransferScreen(p);return;}
   if(otatransfer::terminal(p.stage)&&!otaTransferSummary){otaTransferSummary=true;otaTransferSummaryAt=now;}
   if(otaTransferSummary&&now-otaTransferSummaryAt>=otatransfer::kSummaryMs){showHome();return;}
   if(!brightness.screenBlanked()&&(p.stage!=otaTransferLast.stage||(now-otaTransferDrawAt>=otatransfer::kDrawIntervalMs&&otatransfer::changed(p,otaTransferLast)))){
@@ -1217,7 +1219,7 @@ bool handleMessagePopupTap(uint16_t x,uint16_t y){
 
 void handleTap(uint16_t x, uint16_t y, uint32_t duration) {
   batterySaver.activity(millis());
-  brightness.setPowerPercent(batterySaver.brightnessPercent(millis(),screenMode==ScreenMode::Ringing||setupPortal.active()||screenMode==ScreenMode::LocalUpload||alarmAudio.isPlaying()||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity())));
+  brightness.setPowerPercent(batterySaver.brightnessPercent(millis(),screenMode==ScreenMode::Ringing||setupPortal.active()||(screenMode==ScreenMode::LocalUpload||screenMode==ScreenMode::OtaTransfer)||alarmAudio.isPlaying()||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity())));
   if (brightness.screenBlanked()) {
     brightness.wakeScreen();
     DIAG_PRINTLN("[DISPLAY] wake touch");
@@ -3666,7 +3668,6 @@ void setup() {
   }
   if (sdMounted) ntfyClient.begin(ntfyConfig, messageService);
   PortalServices::notifications(ntfyClient, sdMounted ? ntfyRuntimeConfig : nullptr);
-  PortalServices::temporaryInbox(messageService);
 
   homeScreen.setPhotoStartResult(photoStartResult);
   homeScreen.showInitial();
@@ -3910,7 +3911,7 @@ void loop() {
   const bool foregroundUpload=foregroundProgress.active,explicitForeground=foregroundUpload&&foregroundProgress.explicitClose;
   const bool foregroundVisible=foregroundUpload||foregroundProgress.summary;
   const uint32_t powerNow=millis();
-  const bool powerProtected=ringing||alarmAudio.isPlaying()||soundPreviewRequest.pending()||setupPortal.active()||foregroundVisible||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity());
+  const bool powerProtected=ringing||alarmAudio.isPlaying()||soundPreviewRequest.pending()||setupPortal.active()||foregroundVisible||screenMode==ScreenMode::OtaTransfer||monthlySyncActive()||browsingMemories()||(otaService&&otaService->needsNetworkExclusivity());
   const auto powerOwner=networkLease().owner();
   const bool powerHeavy=powerProtected||(powerOwner!=NetworkOwner::None&&powerOwner!=NetworkOwner::Ntfy);
   bool powerValid=rtcLink.batteryKnown();uint16_t powerMv=rtcLink.batteryMv();uint32_t powerSample=uint32_t(rtcLink.batteryObservationAtMs());
@@ -3978,7 +3979,7 @@ void loop() {
   if (otaService&&!foregroundVisible)
     otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
   const bool otaExclusive = otaService != nullptr &&
-      otaService->needsNetworkExclusivity();
+      (otaService->needsNetworkExclusivity() || (otaUi&&otatransfer::running(otaService->transferProgress().stage)));
   static bool soundIndexOtaWasActive=false;
   if(otaExclusive&&!soundIndexOtaWasActive)alarmAudio.pauseSoundIndex(true);
   soundIndexOtaWasActive=otaExclusive;
@@ -4194,7 +4195,7 @@ void loop() {
   // Retry at the original debounce interval, only outside competing work and
   // near-alarm windows; never perform persistence while preview/audio uses SD.
   alarmAudio.serviceSoundIndex(sdIsMounted&&localSoundSafe()&&!networkExclusive&&!otaExclusive&&!immichDemand&&!localSyncDemand&&!foregroundAfterPortal&&!alarmAudio.isPlaying());
-  const bool settingsPersistenceSafe=sdIsMounted && !networkExclusive && !localSyncDemand && !foregroundAfterPortal &&
+  const bool settingsPersistenceSafe=sdIsMounted && !otaExclusive && !networkExclusive && !localSyncDemand && !foregroundAfterPortal &&
       !immichDemand && workerQuiescent && !touchIsStable &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
       minutesUntilNextScheduledAlarm()>2 && !alarmAudio.isPlaying() &&
@@ -4207,7 +4208,7 @@ void loop() {
       DIAG_PRINTLN("[STORE] display save deferred");
     }
   }
-  if (sdIsMounted && !networkExclusive && !immichDemand && !localSyncDemand && !foregroundAfterPortal && workerQuiescent &&
+  if (sdIsMounted && !otaExclusive && !networkExclusive && !immichDemand && !localSyncDemand && !foregroundAfterPortal && workerQuiescent &&
       alarmService.state()==alarmclock::AlarmState::Armed &&
       minutesUntilNextScheduledAlarm()>2 && clockTime.snapshot().valid &&
       !alarmAudio.isPlaying() && !touchIsStable) storage::backupTick();

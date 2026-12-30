@@ -11,7 +11,6 @@ class BrightnessService;
 class TimeService;
 class ImmichSyncService;
 class NtfyClient;
-class MessageService;
 class AnniversaryState;
 class OtaService;
 class RtcLinkService;
@@ -21,8 +20,6 @@ class PortalServices {
  public:
   static void attach(ImmichSyncService* sync);
   static void notifications(NtfyClient&, ntfyconfig::Config*);
-  static void temporaryInbox(MessageService&);
-  const char* inboxMaintenance(char* body);
   static void anniversaryDate(AnniversaryState*, TimeService&);
   static void updates(OtaService*);
   static void device(RtcLinkService&, bool mounted);

@@ -59,8 +59,6 @@ aside{background:#f8f5f0;display:flow-root}.session{display:flex;align-items:cen
 .memory{border:1px solid #dcd4cb;border-radius:12px;padding:18px;background:#fffdfa;margin-bottom:20px}
 .memory small{font-size:11px}.galleryTabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0}.galleryTabs button{font-size:12px;padding:8px 4px;line-height:1.3}.galleryTabs button[aria-pressed=true]{background:#874e5b;color:#fff}#galleryRows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}#galleryRows figure{margin:0;min-width:0}#galleryRows img{display:block;width:100%;height:auto;aspect-ratio:4/3;object-fit:contain;background:#d9cfc5;border-radius:8px;cursor:zoom-in}#galleryRows img:focus-visible{outline:2px solid #874e5b;outline-offset:3px}#photoViewer{color:#493737;background:#fffdfa;border:0;border-radius:16px;width:min(92vw,640px);max-width:92vw;padding:12px;box-sizing:border-box}#photoViewer::backdrop{background:#251d1ce6}#viewerPhoto{display:block;background:#e8dfd6;width:100%;max-height:62vh;object-fit:contain;border-radius:10px;touch-action:pan-y}#viewerPhoto[hidden]{display:none}.viewerActions{display:flex;gap:8px;align-items:center}.viewerActions button{flex:1;margin:8px 0}.viewerTop{display:flex;justify-content:space-between;align-items:center}.viewerTop button{width:auto;margin:0 0 8px}.viewerTopActions{display:flex;gap:6px}.viewerTopActions button{min-width:44px}.viewerTopActions #viewerDelete{background:#f0d9d7;color:#853d43}#viewerStatus{font-size:13px;text-align:center;margin:8px 0;min-height:1em}#galleryRows figcaption{font-size:12px;color:#625550;margin:4px 0}audio{width:100%;margin:7px 0}.days{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;border:0}
 #ownSounds{display:block;border:0;padding:0}.ownSound{align-items:center;gap:12px;padding:8px 0}.ownSoundText{min-width:0;flex:1}.ownSound strong{display:block;font-size:15px;color:#2d2424;overflow-wrap:anywhere;min-width:0}.ownSound span{display:block;font-size:12px}.ownSound button{width:auto;flex-shrink:0;min-width:44px;background:#f0d9d7;color:#853d43;padding:9px 12px}.ownSoundPages{display:flex;gap:8px;border:0;padding:0}.ownSoundPages button{flex:1;font-size:14px}.days label{font-size:13px;min-height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;margin:0}.days input{margin:0}@media(max-width:350px){.days{grid-template-columns:repeat(4,1fr)}}
-/* TEMPORARY INBOX MAINTENANCE */
-#inboxRows{display:block;border:0;padding:0}#inboxRows>div{display:block;padding:12px 0;overflow-wrap:anywhere}#inboxRows strong{display:block;font-size:15px}#inboxRows small{display:block;letter-spacing:0;font-size:12px;font-weight:400;color:#735f5c;margin:3px 0 8px}#inboxRows p{white-space:pre-wrap;margin:0 0 8px}#inboxRows button{width:auto;background:#f0d9d7;color:#853d43;padding:9px 13px;font-size:14px}
 </style><main><small>MATEJA CLOCK</small><h1>Nastavitve</h1>
 <div class="session"><span id="sessionTime">Povezujem se …</span><button id="extend" class="secondary" disabled>+10 min</button></div>
 <p id="extendHint" class="hint" hidden>Podaljšaj, ko ostane manj kot 30 minut.</p>
@@ -146,10 +144,6 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <button id="otaCancel" class="secondary" hidden>Prekliči zahtevo OTA</button></details></section>
 <aside><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>
 <script src="/app.js" defer></script>
-<!-- TEMPORARY INBOX MAINTENANCE -->
-<section><details id="inboxMaintenancePanel"><summary>Začasno: pregled sporočil</summary>
-<p>Odstrani samo izbrano sporočilo z ure. Strežnik ostane nedotaknjen.</p>
-<div id="inboxRows"></div><button id="inboxRefresh" class="secondary">Osveži seznam</button><button id="inboxPrev" class="secondary" disabled>Prejšnja</button><button id="inboxNext" class="secondary" disabled>Naslednja</button><p id="inboxResult" class="hint" aria-live="polite"></p></details></section>
 <form id="closeForm" action="/close" method="post"><button id="closeSession">Zapri sejo</button></form></main></html>)HTML";
 constexpr char redirect[] = "HTTP/1.1 302 Found\r\nLocation: http://192.168.4.1/\r\n"
                             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -466,10 +460,9 @@ struct SetupPortal::Server {
       if (live && route == Route::Edit && !services.busy()) wifi.submit(clock, boundary + 4);
       if (live && route == Route::Configure && !wifi.testing()) services.submit(wifi, boundary + 4);
       if (live && route == Route::Extend && session && !services.busy() && !wifi.testing()) session->extend(now);
-      const char* galleryResult=nullptr;const char* deleteResult=nullptr;const char* inboxResult=nullptr;bool thumbOk=false;
+      const char* galleryResult=nullptr;const char* deleteResult=nullptr;bool thumbOk=false;
       if(live&&route==Route::Gallery&&!wifi.testing())galleryResult=services.gallery(boundary+4);
       if(live&&route==Route::DeletePhoto&&!wifi.testing())deleteResult=services.deletePhoto(boundary+4);
-      if(live&&route==Route::InboxMaintenance&&!wifi.testing())inboxResult=services.inboxMaintenance(boundary+4);
       if(live&&route==Route::Thumb&&!wifi.testing()){char path[64];thumbOk=services.thumbnail(boundary+4,path,sizeof(path))&&openThumbnail(path);}
       if(live&&route==Route::SoundPreview&&!wifi.testing()){char path[96];thumbOk=services.soundPreviewPath(boundary+4,path,sizeof(path))&&openThumbnail(path,true);}
       mbedtls_platform_zeroize(request, sizeof(request));
@@ -491,8 +484,6 @@ struct SetupPortal::Server {
         chunks[1] = services.describeProgress(wifi,session?session->seconds(now):0,session&&session->canExtend(now)&&!services.busy()&&!wifi.testing(),session&&session->finishingMedia(now,services.mediaActive()));
       } else if (route == Route::Gallery) {
         chunks[0]=jsonHeaders;chunks[1]=galleryResult?galleryResult:"{}";
-      } else if (route == Route::InboxMaintenance) {
-        chunks[0]=jsonHeaders;chunks[1]=inboxResult?inboxResult:"{\"ok\":false}";
       } else if (route == Route::DeletePhoto) {
         chunks[0]=jsonHeaders;chunks[1]=deleteResult?deleteResult:"{\"ok\":false}";
       } else if (route == Route::Thumb || route == Route::SoundPreview) {

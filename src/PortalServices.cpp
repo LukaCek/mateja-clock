@@ -35,7 +35,6 @@ namespace {
 extern const uint8_t roots[] asm("_binary_certs_x509_crt_bundle_bin_start");
 ImmichSyncService* syncService;
 NtfyClient* notificationsClient;
-MessageService* temporaryInboxStore;
 ntfyconfig::Config* notificationsConfig;
 AnniversaryState* anniversaryData;
 TimeService* timeService;
@@ -960,7 +959,6 @@ void PortalServices::notifications(NtfyClient& client, ntfyconfig::Config* confi
   notificationsClient = &client;
   notificationsConfig = config;
 }
-void PortalServices::temporaryInbox(MessageService& messages){temporaryInboxStore=&messages;}
 void PortalServices::clockSettings(AlarmService& a,AlarmAudio& o,BrightnessService& b,int (*guard)()){alarmSettingsService=&a;audio=&o;brightness=&b;minutesUntilAlarm=guard;}
 bool PortalServices::mediaStart(size_t bytes){
   if(!mediaSafe()||!pending||!pending->media||pending->received||pending->receiving||pending->cancel||bytes!=pending->bytes)return false;
@@ -1325,32 +1323,6 @@ const char* PortalServices::deletePhoto(char* body){
       for(unsigned n=0;n<immichsync::kMaxAssets&&state.available();++n){entry.clear();if(deserializeJson(entry,state))break;if(!strcmp(entry["id"]|"",id)){char path[64];if(remoteFrame(entry["filename"]|"",path,sizeof(path))&&SD.exists(path))ok=queued=localmem::requestRemoteDeletion(id,dest,photos.albumId);break;}}}
   }
   mbedtls_platform_zeroize(&photos,sizeof(photos));if(!ok&&!localmem::deletionSpaceAvailable(localmem::isLocalId(id)))return "{\"ok\":false,\"full\":true}";return ok?(queued?"{\"ok\":true,\"pending\":true}":"{\"ok\":true,\"pending\":false}"):"{\"ok\":false}";
-}
-// TEMPORARY INBOX MAINTENANCE. Uses RAM summaries only; no read/ack call.
-const char* PortalServices::inboxMaintenance(char* body){
-  static constexpr char denied[]="{\"ok\":false}";
-  setupportal::Form form;
-  if(!temporaryInboxStore||!temporaryInboxStore->maintenanceReady()||!soundDeleteAvailable()||!notificationsClient||
-     !notificationsClient->parked()||!notificationsClient->quiescent()||notificationsClient->ackBusy()||
-     !form.parse(body,setupportal::kBodyLimit))return denied;
-  const char* op=form.get("op");if(!op)return denied;
-  if(!strcmp(op,"delete")){
-    const char* id=form.get("id"),*confirm=form.get("confirm");unsigned channel;
-    if(form.count!=4||!id||!*id||strlen(id)>=messagelogic::kMaxIdBytes||!confirm||strcmp(confirm,"yes")||
-       !number(form.get("channel"),0,UINT32_MAX,channel))return denied;
-    return temporaryInboxStore->deleteExact(id,channel)?"{\"ok\":true}":denied;
-  }
-  unsigned page;if(strcmp(op,"list")||form.count!=2||!number(form.get("page"),0,49,page))return denied;
-  constexpr unsigned per=2;
-  StaticJsonDocument<768> doc;doc["ok"]=true;doc["page"]=page;doc["count"]=temporaryInboxStore->count();
-  auto rows=doc.createNestedArray("rows");const unsigned start=page*per,count=temporaryInboxStore->count();
-  for(unsigned i=start;i<count&&i<start+per;++i){
-    const auto& m=temporaryInboxStore->at(i);auto row=rows.createNestedArray();
-    row.add(m.id);row.add(m.channel);row.add(m.time);row.add(m.sender);row.add(m.preview);
-  }
-  doc["more"]=start+per<count;
-  if(doc.overflowed()||measureJson(doc)>=sizeof(gallery_))return denied;
-  serializeJson(doc,gallery_,sizeof(gallery_));return gallery_;
 }
 bool PortalServices::anniversaryPreviewAvailable() const {
   return anniversaryData&&sdMounted&&!anniversaryData->pending()&&!anniversaryData->invitationReady()&&soundDeleteAvailable();

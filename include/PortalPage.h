@@ -43,7 +43,6 @@ function updateControls(){
   el('ownSoundPrev').disabled=el('ownSoundNext').disabled=locked;
   const previewPlaying=!el('savedPreview').paused||!el('melodyPreview').paused;
   for(const b of ownSoundButtons)b.disabled=locked||!ownSoundAllowed||previewPlaying;
-  inboxControls(locked);
   el('brightnessSave').disabled=locked||!brightnessAllowed;
   // This is a read-only reconciliation control, including when a previous
   // request failed with unknown outcome. Never replay a POST.
@@ -51,46 +50,6 @@ function updateControls(){
   el('abort').hidden=!serverServiceBusy;
   el('abort').disabled=wifiFetching||fetching||extensionInFlight||busy||wifiUncertain||serviceUncertain;
 }
-// TEMPORARY INBOX MAINTENANCE (local-only, explicit single deletion).
-let inboxPage=0,inboxMore=false,inboxLoading=false,inboxButtons=[];
-function inboxControls(locked){
-  if(sessionEnd&&!remaining){el('inboxRows').replaceChildren();inboxButtons=[];}
-  el('inboxRefresh').disabled=locked||!initialized;
-  el('inboxPrev').disabled=locked||!inboxPage;
-  el('inboxNext').disabled=locked||!inboxMore;
-  for(const b of inboxButtons)b.disabled=locked||!initialized;
-}
-async function readInbox(page,instruction=''){
-  if(!token||!remaining||inboxLoading||fetching||galleryLoading||mediaTracking||serviceBusy||wifiFetching||savedPreviewLoading||progressFetching){el('inboxResult').textContent='Počakaj na povezavo in osveži seznam.';return;}
-  inboxLoading=fetching=true;updateControls();el('inboxResult').textContent='Berem sporočila z ure …';
-  try{
-    const d=await fetchJSON('/inbox-maintenance',{method:'POST',headers:{'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({op:'list',page})});
-    if(!d.ok||d.page!==page||!Array.isArray(d.rows)||d.rows.length>2||!Number.isInteger(d.count))throw Error();
-    if(!el('inboxMaintenancePanel').open||!remaining)return;inboxPage=page;inboxMore=!!d.more;inboxButtons=[];el('inboxRows').replaceChildren();
-    for(const row of d.rows){
-      if(!Array.isArray(row)||row.length!==5||typeof row[0]!=='string'||!Number.isInteger(row[1]))throw Error();
-      const [id,channel,time,sender,preview]=row,card=document.createElement('div'),title=document.createElement('strong'),text=document.createElement('p'),date=document.createElement('small'),remove=document.createElement('button');
-      title.textContent=sender||'Sporočilo';text.textContent=preview;date.textContent=Number.isFinite(time)&&time>0?new Date(time*1000).toLocaleString('sl-SI'):'';
-      remove.className='secondary';remove.textContent='Izbriši to sporočilo';remove.onclick=()=>deleteInboxMessage(id,channel);
-      card.append(title,date,text,remove);el('inboxRows').appendChild(card);inboxButtons.push(remove);
-    }
-    el('inboxResult').textContent=(instruction?instruction+' ':'')+(d.count?d.count+' sporočil · Stran '+(page+1):'Na uri ni sporočil.');
-  }catch{el('inboxRows').replaceChildren();inboxButtons=[];inboxMore=false;el('inboxResult').textContent=(instruction?instruction+' ':'')+'Seznam trenutno ni na voljo.';}
-  finally{inboxLoading=fetching=false;updateControls();}
-}
-async function deleteInboxMessage(id,channel){
-  if(!token||!remaining||inboxLoading||fetching||galleryLoading||mediaTracking||serviceBusy||wifiFetching||!confirm('Trajno izbrišem samo to sporočilo z ure?'))return;
-  inboxLoading=fetching=true;updateControls();let instruction;
-  try{const d=await fetchJSON('/inbox-maintenance',{method:'POST',headers:{'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({op:'delete',id,channel,confirm:'yes'})});
-    instruction=d.ok?'Sporočilo izbrisano.':'Brisanje ni uspelo.';
-  }catch{instruction='Brisanje ni potrjeno. Zahteve ne ponavljam.';}
-  finally{inboxLoading=fetching=false;updateControls();}
-  await readInbox(inboxPage,instruction);if(!el('inboxRows').children.length&&inboxPage&&instruction==='Sporočilo izbrisano.')await readInbox(inboxPage-1,instruction);
-}
-el('inboxMaintenancePanel').ontoggle=()=>{if(el('inboxMaintenancePanel').open){setTimeout(()=>{if(el('inboxMaintenancePanel').open)readInbox(0);},200);}else{el('inboxRows').replaceChildren();inboxButtons=[];}};
-el('inboxRefresh').onclick=()=>readInbox(inboxPage);
-el('inboxPrev').onclick=()=>readInbox(inboxPage-1);
-el('inboxNext').onclick=()=>readInbox(inboxPage+1);
 let viewerIndex=0,viewerMoving=false,viewerTouch=null;
 let galleryPage=0,galleryMore=false,galleryLoading=false,galleryUrls=[],gallerySection="prepared",galleryRequested=false;
 function clearGallery(){el('viewerPhoto').removeAttribute('src');for(const url of galleryUrls)URL.revokeObjectURL(url);galleryUrls=[];el('galleryRows').replaceChildren();}
