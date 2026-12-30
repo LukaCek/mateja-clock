@@ -1,5 +1,6 @@
 #include "OtaService.h"
 #include "OtaAdmission.h"
+#include "OtaHttpLifecycle.h"
 #include <esp_heap_caps.h>
 #include "DiagnosticLog.h"
 
@@ -750,16 +751,20 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
     if (status == HTTP_CODE_MOVED_PERMANENTLY || status == HTTP_CODE_FOUND ||
         status == HTTP_CODE_SEE_OTHER || status == HTTP_CODE_TEMPORARY_REDIRECT ||
         status == HTTP_CODE_PERMANENT_REDIRECT) {
-      const String location = http_.header("Location");
-      http_.end();
-      if (location.length() == 0 || location.length() >= sizeof(url)) {
-        return "redirect invalid";
+      {
+        // Location may contain signed, private query data. Copy into the
+        // existing bounded stack buffer, never log it, release String before
+        // destroying HTTP and the underlying TLS session.
+        const String location = http_.header("Location");
+        if (location.length() == 0 || location.length() >= sizeof(url)) {
+          return "redirect invalid";
+        }
+        const int n = location[0] == '/'
+            ? std::snprintf(url, sizeof(url), "https://github.com%s", location.c_str())
+            : std::snprintf(url, sizeof(url), "%s", location.c_str());
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof(url)) return "redirect invalid";
       }
-      if (location[0] == '/') {
-        std::snprintf(url, sizeof(url), "https://github.com%s", location.c_str());
-      } else {
-        std::snprintf(url, sizeof(url), "%s", location.c_str());
-      }
+      closeHttp();
       if (!allowedUrl(url) || !extractHost(url, host, sizeof(host))) {
         return "redirect host rejected";
       }
@@ -803,8 +808,14 @@ void OtaService::fail(const char* reason) {
 
 void OtaService::closeHttp() {
   stream_ = nullptr;
-  http_.end();
-  tls_.reset();
+  // Pinned HTTPClient::end()/clear() retains URL, redirect Location and
+  // collected header String allocations. Free them between each TLS hop,
+  // rather than carrying fragments of the prior response into the next.
+  const bool hadClient=bool(tls_);
+  const unsigned before=heap_caps_get_free_size(kInternalCaps);
+  const unsigned largestBefore=heap_caps_get_largest_free_block(kInternalCaps);
+  otahttp::renew(http_,tls_);
+  if(hadClient) DIAG_PRINTF("[OTA] hop cleanup internal8=%u->%u largest8=%u->%u\n",before,unsigned(heap_caps_get_free_size(kInternalCaps)),largestBefore,unsigned(heap_caps_get_largest_free_block(kInternalCaps)));
 }
 
 const char* OtaService::stateName(otalogic::OtaState state) {

@@ -136,3 +136,38 @@ def test_github_tls_timeout_matches_physically_qualified_bound():
     assert 'tls_->setHandshakeTimeout(kHandshakeTimeoutSeconds)' in source
     assert 'tls_->setTimeout(kSocketTimeoutSeconds)' in source
     assert 'millis()-started' in source and 'TLS error=%d' in source
+
+
+def test_redirect_full_cleanup_reconstructs_before_release(tmp_path):
+    src=tmp_path/'lifecycle.cpp'
+    src.write_text(r'''
+#include <cassert>
+#include "OtaHttpLifecycle.h"
+#include "DetachingHttpClient.h"
+unsigned constructed=0,destroyed=0,stopped=0,detached=0;
+bool tlsLive=true,borrowed=false;
+struct MockClient{void stop(){assert(tlsLive);++stopped;}};MockClient client;
+struct Base {
+ Base(){++constructed;}
+ MockClient* _client=nullptr;
+ bool retained=false;
+ void end(){if(_client){assert(tlsLive);if(borrowed)_client->stop();}}
+ ~Base(){assert(!_client);retained=false;++destroyed;}
+};
+struct Lease{void reset(){assert(destroyed==constructed);tlsLive=false;++detached;}};
+int main(){using Http=DetachingHttpClient<Base>;Http http;Lease lease;
+ for(unsigned hop=0;hop<3;++hop){tlsLive=true;borrowed=hop%2;http._client=&client;http.retained=true;
+  otahttp::renew(http,lease);assert(!http.retained&&http._client==nullptr&&!tlsLive);assert(detached==hop+1);}
+ assert(constructed==4&&destroyed==3&&stopped==1);
+}
+''')
+    binary=tmp_path/'lifecycle'
+    subprocess.run(['g++','-std=c++11','-I',str(ROOT/'include'),str(src),'-o',str(binary)],check=True);subprocess.run([str(binary)],check=True)
+    source=(ROOT/'src/OtaService.cpp').read_text()
+    cleanup=source[source.index('void OtaService::closeHttp()'):source.index('const char* OtaService::stateName(')]
+    assert cleanup.index('stream_ = nullptr')<cleanup.index('otahttp::renew(http_,tls_)')
+    assert 'hop cleanup internal8=' in cleanup
+    redirect=source[source.index('if (status == HTTP_CODE_MOVED_PERMANENTLY'):source.index('if (status != HTTP_CODE_OK)')]
+    assert redirect.index('const String location')<redirect.index('closeHttp()')<redirect.index('continue;')
+    assert 'static_cast<size_t>(n) >= sizeof(url)' in redirect
+    assert 'kTlsLargest = 34U*1024U' in (ROOT/'include/OtaAdmission.h').read_text()
