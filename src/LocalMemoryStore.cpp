@@ -110,21 +110,56 @@ bool beginRemoteRun(unsigned slot){SdArbiter::Guard guard(30);if(!guard||!mounte
 bool finishRemoteRun(){SdArbiter::Guard guard(30);if(!guard||!mounted||!clearRun())return false;latchPaused=false;return true;}
 bool acknowledgeRemotePause(){return finishRemoteRun();}
 bool remoteStateDurable(unsigned slot,const SyncMeta& meta){SdArbiter::Guard guard(30);SyncMeta saved{};Record r{};return guard&&mounted&&slot<kSlots&&loadSync(slot,saved)>=0&&!memcmp(&saved,&meta,sizeof(meta))&&load(slot,r)>=0&&r.state==State::Ready&&(meta.state<2||r.remoteState==meta.state)&&((meta.state!=2&&meta.state!=3)||!strcmp(r.remoteAsset,meta.asset));}
-unsigned pendingRemoteCount(){unsigned n=0;for(unsigned i=0;i<kSlots;++i)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))++n;return n;}
-bool pendingRemote(){for(unsigned i=0;i<kSlots;++i)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))return true;return false;}
-bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoidUncertain,bool bypassBackoff){SdArbiter::Guard guard(30);if(!guard||!mounted||!hex(destination,64)||epoch<1700000000U)return false;
-  for(unsigned i=0;i<kSlots;i++){if(index_[i].state!=unsigned(State::Ready)||index_[i].remote>=3)continue;Record r{};if(load(i,r)<0)continue;char exact[40];idFor(i,r,exact);if(deletionHidden(exact))continue;SyncMeta m{};const int n=loadSync(i,m);
-    if(n==-2||(n>=0&&strcmp(m.destination,destination))){r.remoteState=4;save(i,r);continue;}
+unsigned pendingRemoteCount(){unsigned n=0;for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))++n;return n;}
+bool pendingRemote(){for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))return true;return false;}
+RemoteSummary remoteSummary(){RemoteSummary out;for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote!=3&&!hiddenLocalIndex(i)){++out.unconfirmed;if(index_[i].remote==4)++out.blocked;}return out;}
+bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoidUncertain,bool bypassBackoff,uint64_t skipped){
+  SdArbiter::Guard guard(30);if(!guard||!mounted||!hex(destination,64)||epoch<1700000000U)return false;
+  // With a corrupt deletion record its target is unknown. Never resurrect it.
+  for(const auto& d:deletions)if(d.state==255)return false;
+  for(unsigned i=0;i<kSlots;i++){
+    if(skipped&(uint64_t(1)<<i))continue;
+    if(index_[i].state!=unsigned(State::Ready)||index_[i].remote==3||(!bypassBackoff&&index_[i].remote==4))continue;
+    Record r{};if(load(i,r)<0||r.state!=State::Ready)continue;char exact[40];idFor(i,r,exact);if(deletionHidden(exact))continue;
+    SyncMeta m{};const int n=loadSync(i,m);
+    // A blocked record with no corresponding blocked metadata may be the
+    // previous destination/corrupt-file guard. Never turn it back into queued.
+    if(r.remoteState==4&&(n<0||m.state!=4))continue;
+    if(n==-2||(n>=0&&strcmp(m.destination,destination))||(n==-1&&r.remoteState!=0)){
+      r.remoteState=4;save(i,r);continue;
+    }
     if(n<0)strcpy(m.destination,destination);
-    if(m.state==3){r.remoteState=3;strcpy(r.remoteAsset,m.asset);save(i,r);continue;}if(m.state==4){r.remoteState=4;save(i,r);continue;}if((!bypassBackoff&&m.nextEpoch>epoch)||(avoidUncertain&&m.state==1))continue;
+    if(m.state==3){r.remoteState=3;strcpy(r.remoteAsset,m.asset);save(i,r);continue;}
+    if(m.state==4){
+      if(r.remoteState!=4){r.remoteState=4;if(!save(i,r))continue;}
+      if(!bypassBackoff||(!legacyBlocked(m)&&!exhaustedBlocked(m)))continue;
+      // Old blocked records are only read-only reconcilable; both categories
+      // must already have an exact authenticated album binding on disk.
+      Member binding{};if(loadMember(i,binding)<0||strcmp(binding.destination,destination)||
+          (binding.asset[0]&&m.asset[0]&&strcmp(binding.asset,m.asset)))continue;
+    }
+    if((!bypassBackoff&&m.nextEpoch>epoch)||(avoidUncertain&&m.state==1))continue;
     char path[64];originalPath(i,r.kind,path);if(!actualSize(path,r.originalBytes)){r.remoteState=4;save(i,r);continue;}
     item.slot=i;item.memory=r;item.meta=m;strcpy(item.path,path);return true;
   }return false;
 }
-bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,bool attempt){SdArbiter::Guard guard(30);Record r{};if(!guard||slot>=kSlots||load(slot,r)<0||r.state!=State::Ready||state>4)return false;
-  auto next=meta;next.state=state;if(attempt){if(next.attempts>=kRemoteAttempts)return false;++next.attempts;}if(asset){if(!uuid(asset))return false;strcpy(next.asset,asset);}if(state==3){next.nextEpoch=0;next.failures=0;}
-  // The sync intent is durable before any network mutation. Local original
-  // and frame are never erased, even when this metadata write fails.
+bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){
+  SdArbiter::Guard guard(30);Record r{};if(!guard||slot>=kSlots||load(slot,r)<0||r.state!=State::Ready||state>4)return false;
+  if(meta.state==4&&state!=4){
+    if(!explicitRound||(!exhaustedBlocked(meta)&&!(legacyBlocked(meta)&&legacyConfirmed&&state==3&&asset&&!attempt)))return false;
+  }
+  auto next=meta;next.state=state;next.reserved=state==4?uint8_t(block):0;
+  if(attempt){
+    if(next.attempts>=kRemoteAttempts){
+      // The worker calls this only after a fresh checksum Accept and exact
+      // album verification, before sending any bytes of the new POST.
+      SyncMeta prior{};if(!explicitRound||!explicitBudgetRenewable(meta)||state!=1||loadSync(slot,prior)<0||memcmp(&prior,&meta,sizeof(meta))||r.remoteState!=meta.state)return false;
+      next.attempts=0;
+    }
+    ++next.attempts;
+  }
+  if(asset){if(!uuid(asset)||(meta.asset[0]&&strcmp(meta.asset,asset)))return false;strcpy(next.asset,asset);}
+  if(state==3){next.nextEpoch=0;next.failures=0;}
   if(!saveSync(slot,next))return false;meta=next;r.remoteState=state;if((state==2||state==3)&&asset)strcpy(r.remoteAsset,asset);return save(slot,r);
 }
 bool deferRemote(unsigned slot,SyncMeta& meta,uint32_t epoch){SdArbiter::Guard guard(30);if(!guard||slot>=kSlots||meta.state>=3)return false;auto next=meta;if(next.failures<16)++next.failures;next.nextEpoch=epoch+backoff(next.failures);if(!saveSync(slot,next))return false;meta=next;return true;}

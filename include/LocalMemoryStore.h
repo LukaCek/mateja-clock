@@ -21,10 +21,16 @@ inline bool due(const Record& r,int month){return r.state==State::Ready&&!r.view
 inline bool admit(const Summary& s,uint32_t n,uint64_t free){return s.valid&&s.used<kSlots&&n>=46&&n<=kMaxOriginal&&s.bytes+n+kMaxFrame<=kMaxTotal&&free>=s.bytes+n+kMaxFrame+kReserve;}
 // Remote-copy metadata is separate from the immutable local-memory record
 // format. State: 0 queued, 1 uncertain, 2 asset confirmed, 3 done, 4 blocked.
+// The previously zero reserved byte is a backwards-compatible block reason.
+// Older firmware still regards all state-4 records as blocked, safely.
+enum class RemoteBlock:uint8_t { LegacyOrNone=0, RetryExhausted=1, Hard=2 };
 constexpr unsigned kRemoteAttempts=5;
 struct SyncMeta {uint32_t magic,version,generation,nextEpoch;uint8_t state,attempts,failures,reserved;char destination[65],asset[37];uint32_t crc;};
 struct SyncItem {unsigned slot;Record memory;SyncMeta meta;char path[64];};
-inline bool validSync(const SyncMeta& m){return m.magic==0x4c4d5331U&&m.version==1&&m.generation&&m.crc==crc32(&m,offsetof(SyncMeta,crc))&&m.state<=4&&m.attempts<=kRemoteAttempts&&m.failures<=16&&hex(m.destination,64)&&((m.state!=2&&m.state!=3)||uuid(m.asset));}
+inline bool validSync(const SyncMeta& m){return m.magic==0x4c4d5331U&&m.version==1&&m.generation&&m.crc==crc32(&m,offsetof(SyncMeta,crc))&&m.state<=4&&m.reserved<=uint8_t(RemoteBlock::Hard)&&(m.state==4||m.reserved==0)&&m.attempts<=kRemoteAttempts&&m.failures<=16&&hex(m.destination,64)&&((m.state!=2&&m.state!=3)||uuid(m.asset));}
+inline bool legacyBlocked(const SyncMeta& m){return m.state==4&&m.reserved==uint8_t(RemoteBlock::LegacyOrNone);}
+inline bool exhaustedBlocked(const SyncMeta& m){return m.state==4&&m.reserved==uint8_t(RemoteBlock::RetryExhausted)&&m.attempts==kRemoteAttempts;}
+inline bool explicitBudgetRenewable(const SyncMeta& m){return m.attempts==kRemoteAttempts&&(m.state<3||exhaustedBlocked(m));}
 inline void sealSync(SyncMeta& m,uint32_t generation){m.magic=0x4c4d5331U;m.version=1;m.generation=generation;m.crc=crc32(&m,offsetof(SyncMeta,crc));}
 inline uint32_t backoff(unsigned failures){return failures<=1?300:failures==2?1800:failures==3?7200:failures==4?21600:86400;}
 // Fail-closed durable run latch. A stale/partial latch after any reset
@@ -34,8 +40,11 @@ bool remoteStateDurable(unsigned slot,const SyncMeta& meta);
 constexpr uint32_t kRemoteTlsFree=60U*1024U,kRemoteTlsLargest=34U*1024U;
 constexpr uint32_t kRemoteStackFree=2048U;
 inline bool remoteAdmission(uint32_t free,uint32_t largest,uint32_t stack){return free>=kRemoteTlsFree&&largest>=kRemoteTlsLargest&&stack>=kRemoteStackFree;}
-bool pendingRemote();unsigned pendingRemoteCount();bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoidUncertain=false,bool bypassBackoff=false);
-bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,bool attempt);
+bool pendingRemote();unsigned pendingRemoteCount();
+struct RemoteSummary {unsigned unconfirmed=0,blocked=0;};
+RemoteSummary remoteSummary();
+bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoidUncertain=false,bool bypassBackoff=false,uint64_t skipped=0);
+bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,bool attempt,RemoteBlock block=RemoteBlock::Hard,bool explicitRound=false,bool legacyConfirmed=false);
 bool deferRemote(unsigned slot,SyncMeta& meta,uint32_t epoch);
 bool begin(bool mounted);bool recover();Summary summary();
 bool stageOriginal(uint32_t bytes,const char* extension,const char* digest,const char* sha1,int dueMonth,unsigned& slot,bool& needsFrame);
