@@ -8,7 +8,7 @@ constexpr uint32_t retryDelay(unsigned failures){return failures<=1?2000:failure
 enum class Stage:uint8_t{Waiting,Verify,Album,Upload,Associate,RetryWait};
 enum class Reason:uint8_t{None,Success,Network,Timeout,Memory,Rejected,Pending};
 // Volatile diagnosis only. It never authorizes or changes durable sync state.
-enum class Detail:uint8_t{None,Paused,Journal,LatchClear,NoEligible,Path,Lease,RunStart,AssetAck,Association};
+enum class Detail:uint8_t{None,Paused,Journal,LatchClear,NoEligible,Path,Lease,RunStart,AssetAck,Association,JournalLock,JournalUnavailable,JournalSyncRead,JournalSyncMismatch,JournalRecordRead,JournalRecordState,JournalRecordAsset};
 inline const char* detailLabel(Detail d){switch(d){
  case Detail::Paused:return u8"Prenos je varnostno ustavljen";
  case Detail::Journal:return u8"Zapis na kartici ni potrjen";
@@ -19,6 +19,13 @@ inline const char* detailLabel(Detail d){switch(d){
  case Detail::RunStart:return u8"Začetek prenosa ni potrjen";
  case Detail::AssetAck:return u8"Immich ni potrdil izvirnika";
  case Detail::Association:return u8"Dodajanje v album ni potrjeno";
+ case Detail::JournalLock:return u8"Kartica je zasedena";
+ case Detail::JournalUnavailable:return u8"Kartica ni dostopna";
+ case Detail::JournalSyncRead:return u8"Zapis prenosa ni berljiv";
+ case Detail::JournalSyncMismatch:return u8"Zapis prenosa se ne ujema";
+ case Detail::JournalRecordRead:return u8"Zapis fotografije ni berljiv";
+ case Detail::JournalRecordState:return u8"Stanje fotografije se ne ujema";
+ case Detail::JournalRecordAsset:return u8"Identiteta slike ni potrjena";
  default:return "";}}
 inline Detail workerDetail(bool persisted,bool terminal,bool success,Stage phase,size_t sent,size_t total){
  if(!persisted)return Detail::Journal;if(!terminal)return Detail::LatchClear;if(success)return Detail::None;

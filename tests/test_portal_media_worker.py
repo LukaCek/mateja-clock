@@ -25,7 +25,8 @@ def test_original_photo_upload_worker(tmp_path):
 #include "LocalMemoryStore.h"
 #include "NtfyTimeouts.h"
 #include "LocalUploadBatch.h"
-namespace localmem{bool hiddenAsset=false;int failState=-1;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){(void)explicitRound;(void)legacyConfirmed;if(int(state)==failState)return false;m.state=state;m.reserved=state==4?uint8_t(block):0;if(attempt){if(m.attempts==5)m.attempts=0;++m.attempts;}if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
+static int tlsLive=0,originalOpen=0;
+namespace localmem{bool hiddenAsset=false;int failState=-1;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){(void)explicitRound;(void)legacyConfirmed;if(int(state)==failState)return false;if((state==2||state==3)&&(tlsLive||originalOpen))return false;m.state=state;m.reserved=state==4?uint8_t(block):0;if(attempt){if(m.attempts==5)m.attempts=0;++m.attempts;}if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
 constexpr int MBEDTLS_ERR_SSL_WANT_READ=-1,MBEDTLS_ERR_SSL_WANT_WRITE=-2,MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY=-3,MBEDTLS_ERR_SSL_ALLOC_FAILED=-32512;
 static const char album[]="11111111-1111-1111-1111-111111111111";
 static const char asset[]="22222222-2222-2222-2222-222222222222";
@@ -43,13 +44,13 @@ unsigned char roots[]{0};const char kMATEJA_NTFY_CA_CERT[]="mock";
 constexpr char stagePath[]="/mock";
 std::string pixels("abc\0ghijklmnop",14);
 struct File {
- bool open=false;size_t off=0;void close(){open=false;}
+ bool open=false;size_t off=0;void close(){if(open)--originalOpen;open=false;}
  explicit operator bool()const{return open;}
  size_t size(){return pixels.size();}
  size_t read(uint8_t* v,size_t n){if(sdFail)return 0;n=std::min(n,pixels.size()-off);memcpy(v,pixels.data()+off,n);off+=n;return n;}
 };
 constexpr int FILE_READ=0;
-bool removed=false;struct SDT{File open(const char*,int){return {true,0};}bool remove(const char*){removed=true;return true;}}SD;
+bool removed=false;struct SDT{File open(const char*,int){++originalOpen;return {true,0};}bool remove(const char*){removed=true;return true;}}SD;
 photoqueue::Manifest queueManifest{},queueScratch{};bool saveQueue(photoqueue::Manifest& next){queueManifest=next;return true;}
 struct SdArbiter{struct Guard{Guard(unsigned){} explicit operator bool(){return true;}};};
 struct WiFiClient {
@@ -59,6 +60,7 @@ struct WiFiClient {
  bool connected(){return off<readbuf.size();}
 };
 struct OwnedSecureClient:WiFiClient{
+ OwnedSecureClient(){++tlsLive;}~OwnedSecureClient(){--tlsLive;}
  void setCACertBundle(unsigned char*){}void setCACert(const char*){}
  void setHandshakeTimeout(int n){handshakeBudget.push_back(unsigned(n));}void setTimeout(int n){assert(n==3);}
  bool portalConnect(const char* host,unsigned port,int timeout,int& rc,uint32_t& flags){rc=50;flags=0;assert(!strcmp(host,"example.invalid")&&port==443&&timeout==5000);
@@ -83,7 +85,7 @@ namespace immichsync{constexpr size_t kMaxAssets=128;}
 std::string response(int status,std::string body){return "HTTP/1.1 "+std::to_string(status)+" Result\r\nContent-Type: application/json\r\n\r\n"+body;}
 Job fixture(){Job j;strcpy(j.photos.baseUrl,"https://example.invalid");strcpy(j.photos.apiKey,key);strcpy(j.photos.album,immichconfig::kAlbum);return j;}
 std::string record(int count=3){return std::string("{\"id\":\"")+album+"\",\"albumName\":\"Mateja CLK\",\"assetCount\":"+std::to_string(count)+"}";}
-void reset(std::vector<std::string> r){replies=r;requests.clear();handshakeBudget.clear();handshakeRequired=0;connectFailureRc=0;index_=0;largestWrite=0;t=0;attempts=failConnect=failConnectAt=deadline=0;partial=writeFault=waits=readWaits=0;permanentWant=cancelNow=sdFail=footerFault=bodyWait=bodyStall=cancelOnWait=false;localmem::failState=-1;bodyWaits=0;wantPtr=nullptr;wantLen=0;}
+void reset(std::vector<std::string> r){assert(tlsLive==0&&originalOpen==0);replies=r;requests.clear();handshakeBudget.clear();handshakeRequired=0;connectFailureRc=0;index_=0;largestWrite=0;t=0;attempts=failConnect=failConnectAt=deadline=0;partial=writeFault=waits=readWaits=0;permanentWant=cancelNow=sdFail=footerFault=bodyWait=bodyStall=cancelOnWait=false;localmem::failState=-1;bodyWaits=0;wantPtr=nullptr;wantLen=0;}
 '''
     checks=r'''
 int main(){

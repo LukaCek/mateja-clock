@@ -12,7 +12,7 @@ def test_background_scheduler_priority_and_latch():
     assert 'terminal=persisted&&localmem::finishRemoteRun()' in s
     worker=s[s.index('void worker(void*'):s.index('immichconfig::Config storedPhotos()')]
     assert worker.index('deferred post-allocation memory') < worker.index('verifyQueueFile(job)')
-    assert 'localmem::remoteStateDurable' in worker
+    assert 'localmem::verifyRemoteStateWithRetry' in worker
     assert 'localmem::remoteAdmission' in s[s.index('bool mediaConnectAttempt'):s.index('void mediaFault')]
     assert 'doc["localBackground"]=!localmem::backgroundPaused()' in s
     assert 'd.localBackground===false' in (ROOT/'include/PortalPage.h').read_text()

@@ -32,7 +32,7 @@ int load(unsigned slot,Record& out){if(!copyMask[slot])return -1;Record a{},b{};
 bool save(unsigned slot,Record& next){Record old{};int previous=load(slot,old);if(previous==-2||old.generation==UINT32_MAX)return false;seal(next,old.generation+1);if(!valid(next))return false;const unsigned target=previous==0?1:0;char path[64];recordPath(slot,target,path);SD.remove(path);copyMask[slot]&=~(1U<<target);File f=SD.open(path,FILE_WRITE);if(!f){dirty[slot]=true;return false;}copyMask[slot]|=1U<<target;const bool ok=f.write(reinterpret_cast<const uint8_t*>(&next),sizeof(next))==sizeof(next);f.flush();f.close();Record check{};if(!ok||!readCopy(slot,target,check)||memcmp(&next,&check,sizeof(next))){dirty[slot]=true;return false;}dirty[slot]=false;cacheRecord(slot,target,next);return true;}
 void syncPath(unsigned slot,unsigned copy,char (&p)[64]){snprintf(p,sizeof(p),"/clock/localmem/m%02u.s%c",slot,copy?'b':'a');}
 bool readSyncCopy(unsigned slot,unsigned copy,SyncMeta& m){char path[64];syncPath(slot,copy,path);File f=SD.open(path,FILE_READ);return f&&f.size()==sizeof(m)&&f.read(reinterpret_cast<uint8_t*>(&m),sizeof(m))==sizeof(m)&&validSync(m);}
-int loadSync(unsigned slot,SyncMeta& m){SyncMeta a{},b{};bool av=readSyncCopy(slot,0,a),bv=readSyncCopy(slot,1,b);if(av||bv){const int n=av&&bv?(a.generation>b.generation?0:1):av?0:1;m=n?b:a;return n;}char x[64],y[64];syncPath(slot,0,x);syncPath(slot,1,y);return SD.exists(x)||SD.exists(y)?-2:-1;}
+int loadSync(unsigned slot,SyncMeta& m){SyncMeta a{},b{};bool av=readSyncCopy(slot,0,a),bv=readSyncCopy(slot,1,b);if(av||bv){const int n=av&&bv?(a.generation>b.generation?0:1):av?0:1;memcpy(&m,n?&b:&a,sizeof(m));return n;}char x[64],y[64];syncPath(slot,0,x);syncPath(slot,1,y);return SD.exists(x)||SD.exists(y)?-2:-1;}
 bool saveSync(unsigned slot,SyncMeta& m){SyncMeta old{};const int n=loadSync(slot,old);if(n==-2||old.generation==UINT32_MAX)return false;sealSync(m,old.generation+1);if(!validSync(m))return false;char path[64];const unsigned target=n==0?1:0;syncPath(slot,target,path);SD.remove(path);File f=SD.open(path,FILE_WRITE);if(!f)return false;const bool ok=f.write(reinterpret_cast<const uint8_t*>(&m),sizeof(m))==sizeof(m);f.flush();f.close();SyncMeta check{};return ok&&readSyncCopy(slot,target,check)&&!memcmp(&m,&check,sizeof(m));}
 // Separate dual-copy album binding; never change the deployed SyncMeta schema.
 struct Member {uint32_t magic,version,generation,missingSince;char destination[65],album[37],asset[37];uint32_t crc;};
@@ -109,7 +109,20 @@ bool beginRemoteRun(unsigned slot){SdArbiter::Guard guard(30);if(!guard||!mounte
 }
 bool finishRemoteRun(){SdArbiter::Guard guard(30);if(!guard||!mounted||!clearRun())return false;latchPaused=false;return true;}
 bool acknowledgeRemotePause(){return finishRemoteRun();}
-bool remoteStateDurable(unsigned slot,const SyncMeta& meta){SdArbiter::Guard guard(30);SyncMeta saved{};Record r{};return guard&&mounted&&slot<kSlots&&loadSync(slot,saved)>=0&&!memcmp(&saved,&meta,sizeof(meta))&&load(slot,r)>=0&&r.state==State::Ready&&(meta.state<2||r.remoteState==meta.state)&&((meta.state!=2&&meta.state!=3)||!strcmp(r.remoteAsset,meta.asset));}
+RemoteVerify verifyRemoteState(unsigned slot,const SyncMeta& meta){
+  SdArbiter::Guard guard(30);if(!guard)return RemoteVerify::Lock;
+  if(!mounted||slot>=kSlots)return RemoteVerify::Unavailable;
+  SyncMeta saved{};if(loadSync(slot,saved)<0)return RemoteVerify::SyncRead;
+  if(!sameSync(saved,meta))return RemoteVerify::SyncMismatch;
+  Record r{};if(load(slot,r)<0)return RemoteVerify::RecordRead;
+  if(r.state!=State::Ready||(meta.state>=2&&r.remoteState!=meta.state))return RemoteVerify::RecordState;
+  if((meta.state==2||meta.state==3)&&strcmp(r.remoteAsset,meta.asset))return RemoteVerify::RecordAsset;
+  return RemoteVerify::Ok;
+}
+RemoteVerify verifyRemoteStateWithRetry(unsigned slot,const SyncMeta& meta){
+  RemoteVerify result=RemoteVerify::Unavailable;for(unsigned read=0;read<3;++read){result=verifyRemoteState(slot,meta);if(result==RemoteVerify::Ok)break;if(read<2)delay(20);}return result;
+}
+bool remoteStateDurable(unsigned slot,const SyncMeta& meta){return verifyRemoteState(slot,meta)==RemoteVerify::Ok;}
 unsigned pendingRemoteCount(){unsigned n=0;for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))++n;return n;}
 bool pendingRemote(){for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote<3&&!hiddenLocalIndex(i))return true;return false;}
 RemoteSummary remoteSummary(){RemoteSummary out;for(unsigned i=0;i<kSlots;i++)if(index_[i].state==unsigned(State::Ready)&&index_[i].remote!=3&&!hiddenLocalIndex(i)){++out.unconfirmed;if(index_[i].remote==4)++out.blocked;}return out;}
@@ -155,16 +168,16 @@ bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,b
     if(next.attempts>=kRemoteAttempts){
       // The worker calls this only after a fresh checksum Accept and exact
       // album verification, before sending any bytes of the new POST.
-      SyncMeta prior{};if(!explicitRound||!explicitBudgetRenewable(meta)||state!=1||loadSync(slot,prior)<0||memcmp(&prior,&meta,sizeof(meta))||r.remoteState!=meta.state)return false;
+      SyncMeta prior{};if(!explicitRound||!explicitBudgetRenewable(meta)||state!=1||loadSync(slot,prior)<0||!sameSync(prior,meta)||r.remoteState!=meta.state)return false;
       next.attempts=0;
     }
     ++next.attempts;
   }
   if(asset){if(!uuid(asset)||(meta.asset[0]&&strcmp(meta.asset,asset)))return false;strcpy(next.asset,asset);}
   if(state==3){next.nextEpoch=0;next.failures=0;}
-  if(!saveSync(slot,next))return false;meta=next;r.remoteState=state;if((state==2||state==3)&&asset)strcpy(r.remoteAsset,asset);return save(slot,r);
+  if(!saveSync(slot,next))return false;memcpy(&meta,&next,sizeof(meta));r.remoteState=state;if((state==2||state==3)&&asset)strcpy(r.remoteAsset,asset);return save(slot,r);
 }
-bool deferRemote(unsigned slot,SyncMeta& meta,uint32_t epoch){SdArbiter::Guard guard(30);if(!guard||slot>=kSlots||meta.state>=3)return false;auto next=meta;if(next.failures<16)++next.failures;next.nextEpoch=epoch+backoff(next.failures);if(!saveSync(slot,next))return false;meta=next;return true;}
+bool deferRemote(unsigned slot,SyncMeta& meta,uint32_t epoch){SdArbiter::Guard guard(30);if(!guard||slot>=kSlots||meta.state>=3)return false;auto next=meta;if(next.failures<16)++next.failures;next.nextEpoch=epoch+backoff(next.failures);if(!saveSync(slot,next))return false;memcpy(&meta,&next,sizeof(meta));return true;}
 bool membershipCandidate(unsigned slot,const char* destination,char (&asset)[37]){SdArbiter::Guard guard(30);if(!guard||!mounted||slot>=kSlots||index_[slot].state!=unsigned(State::Ready)||index_[slot].remote!=3||!hex(destination,64))return false;Record r{};SyncMeta m{};if(load(slot,r)<0||loadSync(slot,m)<0||r.remoteState!=3||m.state!=3||strcmp(m.destination,destination)||strcmp(r.remoteAsset,m.asset)||!uuid(m.asset))return false;strcpy(asset,m.asset);return true;}
 bool recordRemoteAlbum(unsigned slot,const char* destination,const char* album){SdArbiter::Guard guard(30);Record r{};if(!guard||!mounted||slot>=kSlots||!hex(destination,64)||!uuid(album)||load(slot,r)<0||r.state!=State::Ready)return false;Member m{};int n=loadMember(slot,m);if(n==-2)return false;if(n>=0)return !strcmp(m.destination,destination)&&!strcmp(m.album,album);strcpy(m.destination,destination);strcpy(m.album,album);return saveMember(slot,m);}
 bool bindAlbumMembership(unsigned slot,const char* destination,const char* album,const char* asset){SdArbiter::Guard guard(30);if(!guard||!mounted||slot>=kSlots||!hex(destination,64)||!uuid(album)||!uuid(asset))return false;char matched[37];if(!membershipCandidate(slot,destination,matched)||strcmp(matched,asset))return false;Member m{};int n=loadMember(slot,m);if(n==-2)return false;if(n>=0){if(strcmp(m.destination,destination)||strcmp(m.album,album)||(m.asset[0]&&strcmp(m.asset,asset)))return false;if(m.asset[0])return true;}strcpy(m.destination,destination);strcpy(m.album,album);strcpy(m.asset,asset);return saveMember(slot,m);}

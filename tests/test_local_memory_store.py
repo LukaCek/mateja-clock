@@ -27,7 +27,8 @@ int mbedtls_sha256_starts_ret(SHA256_CTX* s,int){return SHA256_Init(s)==1?0:-1;}
 int mbedtls_sha256_update_ret(SHA256_CTX* s,const uint8_t* d,size_t n){return SHA256_Update(s,d,n)==1?0:-1;}
 int mbedtls_sha256_finish_ret(SHA256_CTX* s,uint8_t* h){return SHA256_Final(h,s)==1?0:-1;}
 void delay(unsigned){}
-struct SdArbiter{struct Guard{Guard(unsigned){}explicit operator bool(){return true;}};};
+unsigned guardFailures=0;
+struct SdArbiter{struct Guard{bool acquired;Guard(unsigned):acquired(!guardFailures){if(guardFailures)--guardFailures;}explicit operator bool(){return acquired;}};};
 std::map<std::string,std::string> files;std::set<std::string> directories;bool failRename=false,tear=false;std::string removeFail,tearPath;unsigned opens=0;
 struct File{std::string path;size_t off=0;bool valid=false;bool directory=false;size_t iter=0;explicit operator bool(){return valid;}
  bool isDirectory(){return directory;}const char* name(){return path.c_str();}
@@ -72,7 +73,18 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  assert(beginRemoteRun(0));
  // Failure before any HTTP mutation: attempts stay zero, retry time survives reboot.
  assert(deferRemote(item.slot,item.meta,epoch)&&item.meta.state==0&&item.meta.attempts==0&&item.meta.nextEpoch==epoch+300);
- assert(remoteStateDurable(item.slot,item.meta)&&finishRemoteRun());assert(begin(true)&&!backgroundPaused());
+ assert(remoteStateDurable(item.slot,item.meta));
+ // The old whole-struct comparison rejected irrelevant padding in the
+ // in-memory expectation despite the exact CRC-validated stored fields.
+ SyncMeta padded=item.meta;constexpr size_t endAsset=offsetof(SyncMeta,asset)+sizeof(padded.asset);
+ static_assert(endAsset<offsetof(SyncMeta,crc),"fixture needs padding");reinterpret_cast<uint8_t*>(&padded)[endAsset]^=0x5a;
+ assert(memcmp(&padded,&item.meta,sizeof(padded))!=0&&sameSync(padded,item.meta)&&remoteStateDurable(item.slot,padded));
+ // Bounded retry only reads: temporary lock failure recovers, persistent
+ // lock failure is explicitly diagnosed and leaves run latch intact.
+ auto unchanged=files;guardFailures=2;assert(verifyRemoteStateWithRetry(item.slot,item.meta)==RemoteVerify::Ok&&files==unchanged);
+ guardFailures=3;assert(verifyRemoteStateWithRetry(item.slot,item.meta)==RemoteVerify::Lock&&files==unchanged&&backgroundPaused());
+ SyncMeta wrongMeta=item.meta;wrongMeta.nextEpoch++;assert(verifyRemoteStateWithRetry(item.slot,wrongMeta)==RemoteVerify::SyncMismatch&&files==unchanged);
+ assert(finishRemoteRun());assert(begin(true)&&!backgroundPaused());
  SyncItem ready{};assert(nextRemote(epoch,dest,ready)&&ready.slot==1);assert(nextRemote(epoch+300,dest,item)&&item.slot==0&&item.meta.attempts==0);
  assert(beginRemoteRun(0));
  assert(updateRemote(item.slot,item.meta,1,nullptr,true)&&item.meta.attempts==1);
@@ -86,7 +98,7 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  // local record write torn. Real durable-state check fails and latch survives.
  auto fixtureFiles=files;assert(beginRemoteRun(0));Record oldRecord{};const int oldCopy=load(0,oldRecord);assert(oldCopy>=0);char tornRecord[64];recordPath(0,oldCopy==0?1:0,tornRecord);tearPath=tornRecord;
  const char accepted[]="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
- assert(!updateRemote(0,retry.meta,2,accepted,false)&&retry.meta.state==2&&!remoteStateDurable(0,retry.meta));tearPath.clear();
+ assert(!updateRemote(0,retry.meta,2,accepted,false)&&retry.meta.state==2&&verifyRemoteStateWithRetry(0,retry.meta)==RemoteVerify::RecordState);tearPath.clear();
  assert(begin(true)&&backgroundPaused());assert(acknowledgeRemotePause());SyncItem reconcile{};assert(nextRemote(epoch,dest,reconcile,false,true)&&reconcile.slot==0&&reconcile.meta.state==2&&!strcmp(reconcile.meta.asset,accepted)&&reconcile.meta.attempts==1);assert(files["/clock/localmem/m00.jpg"]==jpg);
  // Restore only the synthetic in-memory test fixture for the earlier cases.
  files=fixtureFiles;assert(begin(true)&&!backgroundPaused());
@@ -94,6 +106,11 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  SyncItem second{};assert(nextRemote(epoch,dest,second)&&second.slot==1);
  const char id[]="11111111-1111-1111-1111-111111111111";
  assert(updateRemote(second.slot,second.meta,2,id,false));assert(updateRemote(second.slot,second.meta,3,id,false));assert(remoteStateDurable(second.slot,second.meta));
+ // Each terminal failure identifies the exact condition without modifying files.
+ auto intact=files;for(unsigned c=0;c<2;++c){char name[64];syncPath(1,c,name);files.erase(name);}assert(verifyRemoteStateWithRetry(1,second.meta)==RemoteVerify::SyncRead);files=intact;
+ for(unsigned c=0;c<2;++c){char name[64];recordPath(1,c,name);files.erase(name);}assert(verifyRemoteStateWithRetry(1,second.meta)==RemoteVerify::RecordRead);files=intact;
+ Record mismatch{};assert(load(1,mismatch)>=0);strcpy(mismatch.remoteAsset,"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");assert(save(1,mismatch)&&verifyRemoteStateWithRetry(1,second.meta)==RemoteVerify::RecordAsset);files=intact;assert(begin(true));
+ assert(remoteStateDurable(second.slot,second.meta));
  char mapped[64][37];assert(remoteMappings(mapped,64)==1&&!strcmp(mapped[0],id));assert(!nextRemote(epoch,dest,item));
  assert(begin(true)&&nextRemote(epoch+2100,dest,item)&&item.slot==0&&item.meta.attempts==1&&item.meta.state==1);
  assert(!nextRemote(epoch+2100,dest,item,true)); // natural expiry cannot retry uncertainty

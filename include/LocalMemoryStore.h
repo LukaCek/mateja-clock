@@ -36,6 +36,12 @@ inline uint32_t backoff(unsigned failures){return failures<=1?300:failures==2?18
 // Fail-closed durable run latch. A stale/partial latch after any reset
 // pauses autonomous network activity, preserving local data and queue state.
 bool backgroundPaused();bool beginRemoteRun(unsigned slot);bool finishRemoteRun();bool acknowledgeRemotePause();
+// Both copies are independently CRC-validated. Compare only serialized
+// fields, not compiler padding, when comparing an in-memory expectation.
+inline bool sameSync(const SyncMeta& a,const SyncMeta& b){return a.magic==b.magic&&a.version==b.version&&a.generation==b.generation&&a.nextEpoch==b.nextEpoch&&a.state==b.state&&a.attempts==b.attempts&&a.failures==b.failures&&a.reserved==b.reserved&&!memcmp(a.destination,b.destination,sizeof(a.destination))&&!memcmp(a.asset,b.asset,sizeof(a.asset))&&a.crc==b.crc;}
+enum class RemoteVerify:uint8_t{Ok,Lock,Unavailable,SyncRead,SyncMismatch,RecordRead,RecordState,RecordAsset};
+RemoteVerify verifyRemoteState(unsigned slot,const SyncMeta& meta);
+RemoteVerify verifyRemoteStateWithRetry(unsigned slot,const SyncMeta& meta);
 bool remoteStateDurable(unsigned slot,const SyncMeta& meta);
 constexpr uint32_t kRemoteTlsFree=60U*1024U,kRemoteTlsLargest=34U*1024U;
 constexpr uint32_t kRemoteStackFree=2048U;

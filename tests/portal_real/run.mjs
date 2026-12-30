@@ -82,7 +82,7 @@ class Fixture{
    time:'Veljaven · RTC',rtc:'Veljaven',name:'Zelo dolg naslov testnega albuma · '+('Spomini leta 2026 '.repeat(5)),
    sync:'Miruje',url:this.url,album:this.album,date:this.date,server:this.server,
    topics:true,bearer:true,custom:false,previous:'OK',notifyError:false,
-   queueValid:true,queueCount:this.queue.filter(r=>r[4]).length,queueBytes:this.queue.filter(r=>r[4]).reduce((n,r)=>n+r[2],0),queue:this.queue,localUpload:this.mediaAllowed,localBackground:this.localBackground,localRetryAllowed:!this.localBackground&&this.mediaAllowed&&!this.busy&&!this.otaStaged,localLastDetail:this.localBackground?'':'Zapis na kartici ni potrjen',localReady:this.localReady,localPrepared:this.localReady,localIncomplete:0,localDamaged:0,photoUpload:this.mediaAllowed&&this.remoteAllowed,wavUpload:this.mediaAllowed,mediaBlock:this.mediaAllowed?'':'Prenos ni na voljo 15 minut pred budilko ali med zvonjenjem.',mediaReady:this.mediaReady,alarm:{hour:10,minute:50,days:127,snooze:10,enabled:true,volume:57},brightness:180,
+   queueValid:true,queueCount:this.queue.filter(r=>r[4]).length,queueBytes:this.queue.filter(r=>r[4]).reduce((n,r)=>n+r[2],0),queue:this.queue,localUpload:this.mediaAllowed,localBackground:this.localBackground,localRetryAllowed:!this.localBackground&&this.mediaAllowed&&!this.busy&&!this.otaStaged,localLastDetail:this.localBackground?'':'Zapis prenosa se ne ujema',localReady:this.localReady,localPrepared:this.localReady,localIncomplete:0,localDamaged:0,photoUpload:this.mediaAllowed&&this.remoteAllowed,wavUpload:this.mediaAllowed,mediaBlock:this.mediaAllowed?'':'Prenos ni na voljo 15 minut pred budilko ali med zvonjenjem.',mediaReady:this.mediaReady,alarm:{hour:10,minute:50,days:127,snooze:10,enabled:true,volume:57},brightness:180,
    anniversaryPreview:this.mediaAllowed&&!this.busy&&!this.otaStaged,anniversaryPreviewQueued:this.anniversaryPreviewQueued,soundDelete:this.mediaAllowed&&!this.busy&&!this.otaStaged,selectedId:this.selectedId,selectedVersion:this.selectedVersion,sounds:this.soundRows.slice(this.soundPage*12,this.soundPage*12+12),soundsPage:this.soundPage,soundsMore:this.soundRows.length>(this.soundPage+1)*12,soundsLimited:this.soundScanning,soundsScanning:this.soundScanning,
    ...(this.albums?{albums:this.albums}:{})};
  }
@@ -373,7 +373,7 @@ async function localOfflineCase(){
 async function pausedLocalRecoveryCase(){
  const target=await load(390,844,148);fixture.localBackground=false;fixture.localReady=1;fixture.mediaAllowed=false;await evalPage('settings()');
  check(await until("!document.getElementById('localRetry').hidden&&document.getElementById('localRetry').disabled"),'paused_retry_alarm_disabled');
- check(await evalPage("document.getElementById('localLastDetail').textContent.includes('Zapis na kartici')"),'paused_reason_visible');
+ check(await evalPage("document.getElementById('localLastDetail').textContent.includes('Zapis prenosa se ne ujema')"),'paused_reason_visible');
  fixture.mediaAllowed=true;await evalPage('settings()');check(await until("!document.getElementById('localRetry').disabled"),'paused_retry_available');
  dialogAccept=false;await click('#localRetry');check(fixture.localBackground===false&&!fixture.requests.some(r=>r.op==='localRetry'),'paused_retry_confirm_required');
  dialogAccept=true;fixture.fail('/settings','lost');const before=fixture.requests.filter(r=>r.op==='localRetry').length;

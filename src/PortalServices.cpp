@@ -118,7 +118,7 @@ struct Job {
   std::atomic<MediaPhase> phase{MediaPhase::Ready};
   std::atomic<size_t> uploaded{0};
   char extension[5]{}, digest[65]{}, slug[19]{}, sha1Hex[41]{}, path[48]{};
-  bool queueStage=false,queueRun=false,preserveStage=false,localOriginal=false,localFrame=false,localSync=false;bool localPersisted=false,foregroundHardFailure=false,retryRound=false,retryRenewAllowed=false,retryRenewed=false;int slot=-1;uint32_t localEpoch=0;localmem::SyncMeta syncMeta{};bool removeMemory=false;localmem::DeleteMeta deletion{};localupload::Reason foregroundReason=localupload::Reason::None;
+  bool queueStage=false,queueRun=false,preserveStage=false,localOriginal=false,localFrame=false,localSync=false;localmem::RemoteVerify localVerify=localmem::RemoteVerify::Ok;bool localPersisted=false,foregroundHardFailure=false,retryRound=false,retryRenewAllowed=false,retryRenewed=false;int slot=-1;uint32_t localEpoch=0;localmem::SyncMeta syncMeta{};bool removeMemory=false;localmem::DeleteMeta deletion{};localupload::Reason foregroundReason=localupload::Reason::None;
   const char* mediaResult=nullptr;
   const char* cancelReason=nullptr;
   File file;
@@ -583,7 +583,6 @@ __attribute__((noinline)) bool readAssetReply(Job& j,OwnedSecureClient& tls,char
     const char* asset=reply["id"]|"",*state=reply["status"]|"";
     if(!immichconfig::validAlbumId(asset)||(strcmp(state,"created")&&strcmp(state,"duplicate")))return false;
     strcpy(id,asset);
-    if((j.queueRun||j.localSync)&&!managedUpdate(j,photoqueue::State::AssetConfirmed,id)){j.foregroundHardFailure=true;return false;}
     return true;
 }
 __attribute__((noinline)) bool uploadAsset(Job& j,char (&id)[37]){
@@ -592,10 +591,23 @@ __attribute__((noinline)) bool uploadAsset(Job& j,char (&id)[37]){
     auto connection=mediaConnect(j);if(!connection)return false;
     auto& tls=*connection;
     char boundary[64];
-    if(!sendAssetHeader(j,tls,boundary)||!streamAsset(j,tls))return false;
+    if(!sendAssetHeader(j,tls,boundary))return false;
+    const bool streamed=streamAsset(j,tls);
+    // Do not retain the SD original across response parsing/metadata writes.
+    bool closed=!j.file;
+    for(unsigned attempt=0;!closed&&attempt<3;++attempt){
+      {SdArbiter::Guard guard(30);if(guard){j.file.close();closed=!j.file;}}
+      if(!closed)delay(10);
+    }
+    if(!closed){j.foregroundHardFailure=true;mediaFault(j,"sd-close",0,j.uploaded,j.bytes);return false;}
+    if(!streamed)return false;
     char post[80];const int z=snprintf(post,sizeof(post),"\r\n--%s--\r\n",boundary);
     if(z<=0||size_t(z)>=sizeof(post)||!sendBytes(j,tls,post,z))return false;
-    return readAssetReply(j,tls,id);
+    const bool confirmed=readAssetReply(j,tls,id);
+    connection.reset(); // release TLS buffers before FAT/SD journal readback
+    if(!confirmed)return false;
+    if((j.queueRun||j.localSync)&&!managedUpdate(j,photoqueue::State::AssetConfirmed,id)){j.foregroundHardFailure=true;return false;}
+    return true;
 }
 __attribute__((noinline)) bool associateAsset(Job& j, OwnedSecureClient& tls,const char (&id)[37]){
   char path[96],body[64];snprintf(path,sizeof(path),"/api/albums/%s/assets",j.photos.albumId);
@@ -610,8 +622,6 @@ __attribute__((noinline)) bool associateAsset(Job& j, OwnedSecureClient& tls,con
   StaticJsonDocument<512> reply;const auto parse=deserializeJson(reply,b);if(parse||!reply.is<JsonArray>()||reply.size()!=1){logMediaBody(j,b,"association-json",int(parse.code()));return false;}
   if(strcmp(reply[0]["id"]|"",id))return false;
   if(!(reply[0]["success"]==true)&&strcmp(reply[0]["error"]|"","duplicate")){const char* error=reply[0]["error"]|"";if(!strcmp(error,"no_permission")||!strcmp(error,"not_found")||!strcmp(error,"validation"))j.foregroundHardFailure=true;return false;}
-  if(j.queueRun||j.localSync){if(!managedUpdate(j,photoqueue::State::Done,id)){j.foregroundHardFailure=true;return false;}SdArbiter::Guard guard(30);if(guard){if(j.file)j.file.close();if(j.queueRun)SD.remove(j.path);}}
-  j.mediaResult="Spomin je dodan v album. Ura ga bo vključila pri naslednji običajni mesečnici.";
   return true;
 }
 
@@ -675,7 +685,12 @@ bool photoUpload(Job& j){
   j.mediaResult="Izvirnik je v Immichu, dodajanje v album ni potrjeno. Znova izberi isti posnetek; izvirnika ne briši.";
   auto connection=mediaConnect(j);if(!connection)return false;
   auto& tls=*connection;
-  return associateAsset(j,tls,id);
+  const bool associated=associateAsset(j,tls,id);
+  connection.reset(); // authenticated reply is complete; free TLS before SD
+  if(!associated)return false;
+  if(j.queueRun||j.localSync){if(!managedUpdate(j,photoqueue::State::Done,id)){j.foregroundHardFailure=true;return false;}SdArbiter::Guard guard(30);if(guard&&j.queueRun)SD.remove(j.path);}
+  j.mediaResult="Spomin je dodan v album. Ura ga bo vključila pri naslednji običajni mesečnici.";
+  return true;
 }
 
 bool runQueue(Job& j){
@@ -737,7 +752,10 @@ void worker(void* context) {
       job.success=verified&&photoUpload(job)&&!job.interrupted();
       if(!job.success&&job.syncMeta.state<3)localmem::deferRemote(unsigned(job.slot),job.syncMeta,job.localEpoch+(millis()-job.networkStart)/1000);
     }
-    job.localPersisted=localmem::remoteStateDurable(unsigned(job.slot),job.syncMeta);
+    // Only re-read; do not repair, replay, or clear a mismatching journal.
+    job.localVerify=localmem::verifyRemoteStateWithRetry(unsigned(job.slot),job.syncMeta);
+    job.localPersisted=job.localVerify==localmem::RemoteVerify::Ok;
+    if(!job.localPersisted)DIAG_PRINTF("[LOCAL_SYNC] journal verify=%u\n",unsigned(job.localVerify));
   }else job.success = (job.media ? (job.queueRun?runQueue(job):photoUpload(job)) : validate(job)) && !job.interrupted();
   if(restore)esp_wifi_set_ps(ps);
 #if defined(ARDUINO) && !defined(MATEJA_WORKER_DIAGNOSTIC_MODE)
@@ -925,11 +943,22 @@ void PortalServices::backgroundTick(TimeService& clock,bool allowed,bool parked)
     if(failure==localupload::Reason::None)failure=hard?localupload::Reason::Rejected:(now-background->networkStart>=150000?localupload::Reason::Timeout:localupload::Reason::Network);
     if(!persisted)failure=localupload::Reason::Pending;
     const auto phase=background->phase.load();const auto sent=background->uploaded.load(),total=background->bytes;
+    const auto verify=background->localVerify;
     delete background;background=nullptr;
     const bool terminal=persisted&&localmem::finishRemoteRun();if(!terminal)DIAG_PRINTLN("[LOCAL_SYNC] paused: durable terminal state not confirmed");
     networkLease().release(NetworkOwner::LocalMemory);if(backgroundBatch){
       const auto detail=localupload::workerDetail(persisted,terminal,success,phase==MediaPhase::Associate?localupload::Stage::Associate:phase==MediaPhase::Upload?localupload::Stage::Upload:localupload::Stage::Album,sent,total);
       uploadBatch.detail=detail;
+      if(!persisted)switch(verify){
+        case localmem::RemoteVerify::Lock:uploadBatch.detail=localupload::Detail::JournalLock;break;
+        case localmem::RemoteVerify::Unavailable:uploadBatch.detail=localupload::Detail::JournalUnavailable;break;
+        case localmem::RemoteVerify::SyncRead:uploadBatch.detail=localupload::Detail::JournalSyncRead;break;
+        case localmem::RemoteVerify::SyncMismatch:uploadBatch.detail=localupload::Detail::JournalSyncMismatch;break;
+        case localmem::RemoteVerify::RecordRead:uploadBatch.detail=localupload::Detail::JournalRecordRead;break;
+        case localmem::RemoteVerify::RecordState:uploadBatch.detail=localupload::Detail::JournalRecordState;break;
+        case localmem::RemoteVerify::RecordAsset:uploadBatch.detail=localupload::Detail::JournalRecordAsset;break;
+        default:break;
+      }
       if(renewed&&finishedSlot<64)uploadBatch.renewed|=uint64_t(1)<<finishedSlot;
       if(uploadBatch.explicitClose&&terminal&&!success&&!cancelled&&(hard||uploadBatch.attempt>=localupload::kMaxFailures)){if(!hard)++uploadBatch.failures;uploadBatch.skip(now,finishedSlot,failure);}
       else uploadBatch.finish(now,success&&terminal,terminal&&!hard&&(!cancelled||backgroundLinkCancelled),terminal?failure:localupload::Reason::Pending);}backgroundBatch=false;backgroundLinkCancelled=false;
