@@ -891,13 +891,13 @@ void PortalServices::requestUploadBatch(bool explicitClose){
   const bool deferred=backgroundDeferred&&int32_t(now-backgroundNext)<0;
   const unsigned count=!background&&(!deferred||explicitClose)&&(explicitClose||!localmem::backgroundPaused())?(explicitClose?localmem::remoteSummary().unconfirmed:localmem::pendingRemoteCount()):0;
   if(uploadBatch.request(now,count,explicitClose)){
-    if(localmem::backgroundPaused())uploadBatch.end(now,localupload::Reason::Pending);
+    if(localmem::backgroundPaused()){uploadBatch.detail=localupload::Detail::Paused;uploadBatch.end(now,localupload::Reason::Pending);}
     else backgroundNext=now;
   }
 }
 void PortalServices::cancelUploadBatch(){if(uploadBatch.active){uploadBatch.stop();if(!background){backgroundDeferred=true;backgroundNext=millis()+60000;}}else uploadBatch.stop();if(background&&backgroundBatch)background->cancel=true;}
 localupload::Progress PortalServices::uploadBatchProgress(){
-  localupload::Progress p;p.active=uploadBatch.active;p.explicitClose=uploadBatch.explicitClose;p.completed=uploadBatch.completed;p.total=uploadBatch.total;p.failures=uploadBatch.failures;p.summary=uploadBatch.summary(millis());p.reason=uploadBatch.reason;if(!p.active)return p;
+  localupload::Progress p;p.active=uploadBatch.active;p.explicitClose=uploadBatch.explicitClose;p.completed=uploadBatch.completed;p.total=uploadBatch.total;p.failures=uploadBatch.failures;p.summary=uploadBatch.summary(millis());p.reason=uploadBatch.reason;p.detail=uploadBatch.detail;if(!p.active)return p;
   p.item=uploadBatch.completed+uploadBatch.skippedCount+1;p.attempt=uploadBatch.attempt?uploadBatch.attempt:1;
   if(background&&backgroundBatch){p.bytes=background->bytes;p.uploaded=background->uploaded.load();
     switch(background->phase.load()){
@@ -923,13 +923,18 @@ void PortalServices::backgroundTick(TimeService& clock,bool allowed,bool parked)
     }if(!background->done)return;
     if(background->removeMemory)DIAG_PRINTF("[LOCAL_DELETE] finished ok=%u state=%u failures=%u\n",unsigned(background->success),unsigned(background->deletion.state),unsigned(background->deletion.failures));else DIAG_PRINTF("[LOCAL_SYNC] finished ok=%u state=%u attempts=%u bytes=%u\n",unsigned(background->success),unsigned(background->syncMeta.state),unsigned(background->syncMeta.attempts),unsigned(background->uploaded.load()));const bool persisted=background->localPersisted;const bool success=background->success;const bool hard=background->foregroundHardFailure;const bool cancelled=background->cancel.load();const unsigned finishedSlot=unsigned(background->slot);const bool renewed=background->retryRenewed;auto failure=background->foregroundReason;
     if(failure==localupload::Reason::None)failure=hard?localupload::Reason::Rejected:(now-background->networkStart>=150000?localupload::Reason::Timeout:localupload::Reason::Network);
-    if(!persisted)failure=localupload::Reason::Pending;delete background;background=nullptr;
+    if(!persisted)failure=localupload::Reason::Pending;
+    const auto phase=background->phase.load();const auto sent=background->uploaded.load(),total=background->bytes;
+    delete background;background=nullptr;
     const bool terminal=persisted&&localmem::finishRemoteRun();if(!terminal)DIAG_PRINTLN("[LOCAL_SYNC] paused: durable terminal state not confirmed");
-    networkLease().release(NetworkOwner::LocalMemory);if(backgroundBatch){if(renewed&&finishedSlot<64)uploadBatch.renewed|=uint64_t(1)<<finishedSlot;
+    networkLease().release(NetworkOwner::LocalMemory);if(backgroundBatch){
+      const auto detail=localupload::workerDetail(persisted,terminal,success,phase==MediaPhase::Associate?localupload::Stage::Associate:phase==MediaPhase::Upload?localupload::Stage::Upload:localupload::Stage::Album,sent,total);
+      uploadBatch.detail=detail;
+      if(renewed&&finishedSlot<64)uploadBatch.renewed|=uint64_t(1)<<finishedSlot;
       if(uploadBatch.explicitClose&&terminal&&!success&&!cancelled&&(hard||uploadBatch.attempt>=localupload::kMaxFailures)){if(!hard)++uploadBatch.failures;uploadBatch.skip(now,finishedSlot,failure);}
       else uploadBatch.finish(now,success&&terminal,terminal&&!hard&&(!cancelled||backgroundLinkCancelled),terminal?failure:localupload::Reason::Pending);}backgroundBatch=false;backgroundLinkCancelled=false;
     backgroundDeferred=!success||!terminal;backgroundNext=uploadBatch.active?(success?now:now+localupload::retryDelay(uploadBatch.failures)):now+60000;return;}
-  if(localmem::backgroundPaused()){if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Pending);return;}
+  if(localmem::backgroundPaused()){if(uploadBatch.active){uploadBatch.detail=localupload::Detail::Paused;uploadBatch.end(now,localupload::Reason::Pending);}return;}
   if(uploadBatch.active&&!uploadBatch.explicitClose&&!localmem::pendingRemote()){uploadBatch.end(now,uploadBatch.completed>=uploadBatch.total?localupload::Reason::Success:localupload::Reason::Pending);backgroundNext=now+60000;return;}
   if(!allowed||!parked||pending||int32_t(now-backgroundNext)<0||(!uploadBatch.active&&!localmem::pendingRemote()&&!localmem::pendingDeletions()))return;
   if(networkLease().owner()!=NetworkOwner::None)return;
@@ -939,15 +944,15 @@ void PortalServices::backgroundTick(TimeService& clock,bool allowed,bool parked)
   auto photos=storedPhotos();if(!photos.valid){mbedtls_platform_zeroize(&photos,sizeof(photos));if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Rejected);backgroundDeferred=true;backgroundNext=now+900000;return;}
   char dest[65];destinationDigest(photos,dest);localmem::SyncItem item{};
   unsigned deletionSlot=0;localmem::DeleteMeta deletion{};const bool remove=!uploadBatch.active&&localmem::nextDeletion(uint32_t(time.epochSeconds),dest,deletionSlot,deletion);
-  if(!remove&&!localmem::nextRemote(uint32_t(time.epochSeconds),dest,item,uploadBatch.active&&!uploadBatch.explicitClose,uploadBatch.active&&uploadBatch.explicitClose,uploadBatch.skipped)){mbedtls_platform_zeroize(&photos,sizeof(photos));if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Pending);backgroundDeferred=false;backgroundNext=now+60000;return;}
+  if(!remove&&!localmem::nextRemote(uint32_t(time.epochSeconds),dest,item,uploadBatch.active&&!uploadBatch.explicitClose,uploadBatch.active&&uploadBatch.explicitClose,uploadBatch.skipped)){mbedtls_platform_zeroize(&photos,sizeof(photos));if(uploadBatch.active){uploadBatch.detail=localupload::Detail::NoEligible;uploadBatch.end(now,localupload::Reason::Pending);}backgroundDeferred=false;backgroundNext=now+60000;return;}
   std::unique_ptr<Job> j(new(std::nothrow) Job);if(!j){mbedtls_platform_zeroize(&photos,sizeof(photos));if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Memory);backgroundDeferred=true;backgroundNext=now+300000;return;}
   j->photos=photos;mbedtls_platform_zeroize(&photos,sizeof(photos));j->media=j->localSync=j->received=true;j->slot=remove?deletionSlot:item.slot;j->removeMemory=remove;j->deletion=deletion;j->syncMeta=item.meta;j->retryRound=uploadBatch.active&&uploadBatch.explicitClose;j->retryRenewAllowed=j->retryRound&&!(uploadBatch.renewed&(uint64_t(1)<<item.slot));j->localEpoch=uint32_t(time.epochSeconds);j->bytes=item.memory.originalBytes;strcpy(j->digest,item.memory.digest);strcpy(j->sha1Hex,item.memory.sha1);strcpy(j->extension,item.memory.kind==1?"jpg":"png");
-  if(!remove&&strlen(item.path)>=sizeof(j->path)){if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Pending);backgroundDeferred=true;backgroundNext=now+300000;return;}if(!remove)strcpy(j->path,item.path);j->networkStart=now;
-  if(!networkLease().acquire(NetworkOwner::LocalMemory)){if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Pending);backgroundDeferred=true;backgroundNext=now+60000;return;}
-  if(!localmem::beginRemoteRun(unsigned(j->slot))){networkLease().release(NetworkOwner::LocalMemory);if(uploadBatch.active)uploadBatch.end(now,localupload::Reason::Pending);backgroundDeferred=true;backgroundNext=now+300000;return;}
+  if(!remove&&strlen(item.path)>=sizeof(j->path)){if(uploadBatch.active){uploadBatch.detail=localupload::Detail::Path;uploadBatch.end(now,localupload::Reason::Pending);}backgroundDeferred=true;backgroundNext=now+300000;return;}if(!remove)strcpy(j->path,item.path);j->networkStart=now;
+  if(!networkLease().acquire(NetworkOwner::LocalMemory)){if(uploadBatch.active){uploadBatch.detail=localupload::Detail::Lease;uploadBatch.end(now,localupload::Reason::Pending);}backgroundDeferred=true;backgroundNext=now+60000;return;}
+  if(!localmem::beginRemoteRun(unsigned(j->slot))){networkLease().release(NetworkOwner::LocalMemory);if(uploadBatch.active){uploadBatch.detail=localupload::Detail::RunStart;uploadBatch.end(now,localupload::Reason::Pending);}backgroundDeferred=true;backgroundNext=now+300000;return;}
   // Match the existing NTFY actor: the SDK watches CPU0's idle task. A
   // priority-1 TLS crypto call can starve it for the 5-second WDT window.
-  if(xTaskCreatePinnedToCore(worker,"local_memory_sync",12288,j.get(),tskIDLE_PRIORITY,nullptr,0)!=pdPASS){const bool persisted=localmem::finishRemoteRun();networkLease().release(NetworkOwner::LocalMemory);if(uploadBatch.active)uploadBatch.end(now,persisted?localupload::Reason::Memory:localupload::Reason::Pending);backgroundDeferred=true;backgroundNext=now+300000;return;}
+  if(xTaskCreatePinnedToCore(worker,"local_memory_sync",12288,j.get(),tskIDLE_PRIORITY,nullptr,0)!=pdPASS){const bool persisted=localmem::finishRemoteRun();networkLease().release(NetworkOwner::LocalMemory);if(uploadBatch.active){if(!persisted)uploadBatch.detail=localupload::Detail::LatchClear;uploadBatch.end(now,persisted?localupload::Reason::Memory:localupload::Reason::Pending);}backgroundDeferred=true;backgroundNext=now+300000;return;}
   j->launched=true;background=j.release();backgroundBatch=uploadBatch.active&&!remove;backgroundLinkCancelled=false;backgroundDeferred=false;if(backgroundBatch)uploadBatch.launched(now);DIAG_PRINTLN(remove?"[LOCAL_DELETE] bounded album removal started":"[LOCAL_SYNC] bounded remote copy started");
 }
 void PortalServices::prepareLocal(){if(mediaSafe())localmem::recover();}
@@ -1084,8 +1089,12 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     return;
   }
   if(!strcmp(op,"localRetry")){
-    const char* confirm=form.get("confirm");if(background||!confirm||strcmp(confirm,"yes")||!localmem::backgroundPaused()||!localmem::acknowledgeRemotePause())return;
-    backgroundNext=millis()+60000;result_="Samodejni prenos bo ponovno poskusil po zaprtju nastavitev.";return;
+    const char* confirm=form.get("confirm");
+    // Owner explicitly resumes only a paused, idle run latch. No metadata or
+    // original is changed; fresh checksum/album guards still apply after close.
+    if(form.count!=2||background||!confirm||strcmp(confirm,"yes")||!localmem::backgroundPaused()||!soundDeleteAvailable())return;
+    if(!localmem::acknowledgeRemotePause()){result_="Varnostnega premora ni mogoče zaključiti. Izvirniki ostanejo na uri.";return;}
+    backgroundNext=millis()+60000;result_="Prenos bo po zaprtju seje ponovno varno preveril album.";return;
   }
   if(!strcmp(op,"mediaBegin")){
     unsigned amount;const char* kind=form.get("kind"),*confirm=form.get("confirm"),*ext=form.get("ext");
@@ -1366,7 +1375,7 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
   doc["mediaReady"] = pending&&pending->media&&!pending->receiving&&!pending->received&&!pending->cancel;
   const bool safe=mediaSafe()&&alarmSettingsService&&alarmSettingsService->state()==alarmclock::AlarmState::Armed;
   const bool ready=safe&&sdMounted&&!otaStaged()&&freeBytes>16*1024*1024;
-  const auto local=localmem::summary();doc["deletePending"]=localmem::pendingDeletions();doc["deleteBlocked"]=localmem::blockedDeletions();doc["localBackground"]=!localmem::backgroundPaused();doc["localUpload"]=ready&&local.valid;doc["localReady"]=local.ready;doc["localBlocked"]=localmem::remoteSummary().blocked;doc["localPrepared"]=localmem::galleryCount(true);doc["localIncomplete"]=local.incomplete;doc["localDamaged"]=local.damaged;doc["localBytes"]=unsigned(local.bytes>>20);
+  const auto local=localmem::summary();doc["deletePending"]=localmem::pendingDeletions();doc["deleteBlocked"]=localmem::blockedDeletions();doc["localBackground"]=!localmem::backgroundPaused();doc["localRetryAllowed"]=localmem::backgroundPaused()&&soundDeleteAvailable();doc["localLastDetail"]=localupload::detailLabel(uploadBatch.detail);doc["localUpload"]=ready&&local.valid;doc["localReady"]=local.ready;doc["localBlocked"]=localmem::remoteSummary().blocked;doc["localPrepared"]=localmem::galleryCount(true);doc["localIncomplete"]=local.incomplete;doc["localDamaged"]=local.damaged;doc["localBytes"]=unsigned(local.bytes>>20);
   doc["photoUpload"] = ready&&photos.valid&&timeService->snapshot().valid;
   doc["queueValid"]=queueValid;doc["queueOrphan"]=queueOrphan;doc["queueCount"]=photoqueue::count(queueManifest);doc["queueBytes"]=photoqueue::bytes(queueManifest);
   auto queued=doc.createNestedArray("queue");for(unsigned i=0;i<photoqueue::kSlots;i++){const auto& item=queueManifest.items[i];if(item.state==photoqueue::State::Empty)continue;auto row=queued.createNestedArray();row.add(i);row.add(photoqueue::label(item.state));row.add(item.bytes);row.add(item.attempts);row.add(photoqueue::retained(item));}

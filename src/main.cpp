@@ -1062,7 +1062,7 @@ void drawLocalUploadSummary(const localupload::Progress& p){
   const unsigned remaining=p.total>p.completed?p.total-p.completed:0;
   if(remaining){snprintf(text,sizeof(text),"Na uri ostaja: %u",remaining);center(unicodeText,160,125,text);}
   const char* reason=p.reason==localupload::Reason::Memory?u8"Premalo pomnilnika":p.reason==localupload::Reason::Network?u8"Težava pri povezavi ali prenosu":p.reason==localupload::Reason::Timeout?u8"Čas za prenos je potekel":p.reason==localupload::Reason::Rejected?u8"Potreben pregled spominov":p.reason==localupload::Reason::Pending?u8"Čaka na potrditev prenosa":u8"Vse fotografije potrjene";
-  font(unicodeText,u8g2_font_helvR12_te,muted);center(unicodeText,160,158,reason);
+  font(unicodeText,u8g2_font_helvR12_te,muted);center(unicodeText,160,158,*localupload::detailLabel(p.detail)?localupload::detailLabel(p.detail):reason);
   button(display,94,199,132,34,panel);font(unicodeText,u8g2_font_helvB12_te,ink,panel);center(unicodeText,160,221,u8"V redu");
 }
 void startOtaTransferScreen(const otatransfer::Progress& p){
@@ -4044,7 +4044,7 @@ void loop() {
     if(setupPortal.takeAnniversaryPreview())anniversaryPreview.request(millis());
     const auto p=PortalServices::uploadBatchProgress();if(p.active||p.summary){screenMode=ScreenMode::LocalUpload;volumeOverlayVisible=volumeOverlayDirty=false;if(p.active)drawLocalUpload(p,true);else drawLocalUploadSummary(p);}else if(otaService&&otatransfer::running(otaService->transferProgress().stage))startOtaTransferScreen(otaService->transferProgress());else showHome();
   }
-  if(!ringing&&screenMode==ScreenMode::LocalUpload){const auto p=PortalServices::uploadBatchProgress();static uint32_t lastDraw=0;static localupload::Progress last{};if(!p.active&&!p.summary)showHome();else if(p.summary){if(!brightness.screenBlanked()&&(!last.summary||last.reason!=p.reason||last.completed!=p.completed||last.total!=p.total)){last=p;drawLocalUploadSummary(p);}}else if(!brightness.screenBlanked()&&millis()-lastDraw>=250&&(last.summary||p.completed!=last.completed||p.item!=last.item||p.attempt!=last.attempt||p.total!=last.total||p.stage!=last.stage||localupload::percentage(p.uploaded,p.bytes)!=localupload::percentage(last.uploaded,last.bytes))){last=p;lastDraw=millis();drawLocalUpload(p,false);}}
+  if(!ringing&&screenMode==ScreenMode::LocalUpload){const auto p=PortalServices::uploadBatchProgress();static uint32_t lastDraw=0;static localupload::Progress last{};if(!p.active&&!p.summary)showHome();else if(p.summary){if(!brightness.screenBlanked()&&(!last.summary||last.reason!=p.reason||last.detail!=p.detail||last.completed!=p.completed||last.total!=p.total)){last=p;drawLocalUploadSummary(p);}}else if(!brightness.screenBlanked()&&millis()-lastDraw>=250&&(last.summary||p.completed!=last.completed||p.item!=last.item||p.attempt!=last.attempt||p.total!=last.total||p.stage!=last.stage||localupload::percentage(p.uploaded,p.bytes)!=localupload::percentage(last.uploaded,last.bytes))){last=p;lastDraw=millis();drawLocalUpload(p,false);}}
   if (ringing) {
     // Let existing owners cancel, but don't start photo/UI/background work.
     if (otaService != nullptr) {

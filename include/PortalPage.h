@@ -15,6 +15,7 @@ const isOwnSound=(id,version)=>version==='1.0.0'&&/^own_[a-z0-9_]{1,18}_[0-9a-f]
 let savedPreviewController=null,savedPreviewUrl="",savedPreviewLoading=false;
 let mediaFile=null,mediaKind='',photoAllowed=false,wavAllowed=false,alarmAllowed=false,soundAllowed=false,brightnessAllowed=false,previewUrl='',audioConverting=false,preparedAlarm=null;
 let mediaTracking=false,mediaBlock='',photoBlock='',progressFetching=false,extensionInFlight=false,stateEpoch=0;
+let localRetryAllowed=false;
 let localAllowed=false,anniversaryPreviewAllowed=false,anniversaryPreviewQueued=false;
 let remaining=0,sessionEnd=0,canExtend=false,lastProgress=0,sessionFinishing=false;
 const serviceButtons=['albums','prev','next','probe','photos','ntfy','ntfyTest'];
@@ -30,6 +31,7 @@ function updateControls(){
   el('otaCancel').disabled=locked||!otaStaged;
   el('anniversaryPreview').disabled=locked||!initialized||(!anniversaryPreviewAllowed&&!anniversaryPreviewQueued);
   el('anniversaryPreview').textContent=anniversaryPreviewQueued?'Prekliči predogled':'Predogled mesečnice';
+  el('localRetry').disabled=locked||!localRetryAllowed;
   el('memoryUpload').disabled=locked||!localAllowed;el('galleryPrepared').disabled=el('galleryActive').disabled=locked;
   el('melodyUpload').disabled=locked||!wavAllowed||!preparedAlarm;el('melodyFile').disabled=locked||!initialized;el('melodyName').disabled=audioConverting;
   el('memoryHint').textContent=mediaBlock||(!localAllowed&&initialized?'Shranjevanje na uro trenutno ni na voljo.':'Izvirnik in pomanjšana slika ostaneta na uri. Internet ni potreben.');
@@ -50,6 +52,7 @@ function updateControls(){
   el('abort').hidden=!serverServiceBusy;
   el('abort').disabled=wifiFetching||fetching||extensionInFlight||busy||wifiUncertain||serviceUncertain;
 }
+el('localRetry').onclick=()=>{if(localRetryAllowed&&!el('localRetry').disabled&&confirm('Nadaljujem varno preverjanje čakajočih spominov? Izvirniki ostanejo na uri.'))settings({op:'localRetry',confirm:'yes'});};
 let viewerIndex=0,viewerMoving=false,viewerTouch=null;
 let galleryPage=0,galleryMore=false,galleryLoading=false,galleryUrls=[],gallerySection="prepared",galleryRequested=false;
 function clearGallery(){el('viewerPhoto').removeAttribute('src');for(const url of galleryUrls)URL.revokeObjectURL(url);galleryUrls=[];el('galleryRows').replaceChildren();}
@@ -244,6 +247,7 @@ async function settings(values){
     anniversaryPreviewAllowed=!!d.anniversaryPreview;anniversaryPreviewQueued=!!d.anniversaryPreviewQueued;
     el('anniversaryPreviewResult').textContent=anniversaryPreviewQueued?'Predogled je pripravljen. Zapri sejo v brskalniku; najprej se končajo redni prenosi.':(operation==='anniversaryPreview'||operation==='anniversaryPreviewCancel')?d.result:'';
     localAllowed=!!d.localUpload;el('localStatus').textContent=(d.localPrepared||0)+' za naslednjo mesečnico'+(d.localBlocked?' · '+d.localBlocked+' potrebuje pregled Immich':'')+(d.localIncomplete?' · '+d.localIncomplete+' čaka pomanjšano sliko':'')+(d.localDamaged?' · '+d.localDamaged+' potrebuje pregled':'')+(d.localBackground===false?' · Samodejni prenos začasno ustavljen':'');
+    localRetryAllowed=!!d.localRetryAllowed;el('localRetry').hidden=d.localBackground!==false;el('localLastDetail').textContent=d.localLastDetail||'';
     photoAllowed=!!d.photoUpload;wavAllowed=!!d.wavUpload;mediaBlock=d.mediaBlock||'';photoBlock=d.photoBlock||'';alarmAllowed=!!d.alarm;brightnessAllowed=d.brightness!=null;
     if(d.alarm&&(!initialized||operation==='alarm'&&!d.busy)){
       el('alarmEnabled').checked=d.alarm.enabled;

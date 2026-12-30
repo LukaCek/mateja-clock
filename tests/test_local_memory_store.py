@@ -78,6 +78,19 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  assert(updateRemote(item.slot,item.meta,1,nullptr,true)&&item.meta.attempts==1);
  assert(deferRemote(item.slot,item.meta,epoch+300)&&item.meta.nextEpoch==epoch+2100);
  assert(remoteStateDurable(item.slot,item.meta)&&finishRemoteRun()&&!backgroundPaused());assert(begin(true)&&!backgroundPaused());
+ // Actual retained latch and exact metadata survive a terminal cleanup failure.
+ assert(beginRemoteRun(0));removeFail="/clock/localmem/.remote-run";
+ assert(!finishRemoteRun()&&backgroundPaused());assert(begin(true)&&backgroundPaused());assert(!acknowledgeRemotePause()&&backgroundPaused());
+ removeFail.clear();assert(acknowledgeRemotePause()&&!backgroundPaused());SyncItem retry{};assert(nextRemote(epoch,dest,retry,false,true)&&retry.slot==0&&retry.meta.state==1&&retry.meta.attempts==1);
+ // Isolated fixture snapshot: HTTP asset accepted, sync journal saved, but
+ // local record write torn. Real durable-state check fails and latch survives.
+ auto fixtureFiles=files;assert(beginRemoteRun(0));Record oldRecord{};const int oldCopy=load(0,oldRecord);assert(oldCopy>=0);char tornRecord[64];recordPath(0,oldCopy==0?1:0,tornRecord);tearPath=tornRecord;
+ const char accepted[]="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+ assert(!updateRemote(0,retry.meta,2,accepted,false)&&retry.meta.state==2&&!remoteStateDurable(0,retry.meta));tearPath.clear();
+ assert(begin(true)&&backgroundPaused());assert(acknowledgeRemotePause());SyncItem reconcile{};assert(nextRemote(epoch,dest,reconcile,false,true)&&reconcile.slot==0&&reconcile.meta.state==2&&!strcmp(reconcile.meta.asset,accepted)&&reconcile.meta.attempts==1);assert(files["/clock/localmem/m00.jpg"]==jpg);
+ // Restore only the synthetic in-memory test fixture for the earlier cases.
+ files=fixtureFiles;assert(begin(true)&&!backgroundPaused());
+
  SyncItem second{};assert(nextRemote(epoch,dest,second)&&second.slot==1);
  const char id[]="11111111-1111-1111-1111-111111111111";
  assert(updateRemote(second.slot,second.meta,2,id,false));assert(updateRemote(second.slot,second.meta,3,id,false));assert(remoteStateDurable(second.slot,second.meta));

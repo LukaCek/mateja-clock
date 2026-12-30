@@ -25,7 +25,7 @@ def test_original_photo_upload_worker(tmp_path):
 #include "LocalMemoryStore.h"
 #include "NtfyTimeouts.h"
 #include "LocalUploadBatch.h"
-namespace localmem{bool hiddenAsset=false;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){(void)explicitRound;(void)legacyConfirmed;m.state=state;m.reserved=state==4?uint8_t(block):0;if(attempt){if(m.attempts==5)m.attempts=0;++m.attempts;}if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
+namespace localmem{bool hiddenAsset=false;int failState=-1;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){(void)explicitRound;(void)legacyConfirmed;if(int(state)==failState)return false;m.state=state;m.reserved=state==4?uint8_t(block):0;if(attempt){if(m.attempts==5)m.attempts=0;++m.attempts;}if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
 constexpr int MBEDTLS_ERR_SSL_WANT_READ=-1,MBEDTLS_ERR_SSL_WANT_WRITE=-2,MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY=-3,MBEDTLS_ERR_SSL_ALLOC_FAILED=-32512;
 static const char album[]="11111111-1111-1111-1111-111111111111";
 static const char asset[]="22222222-2222-2222-2222-222222222222";
@@ -34,7 +34,7 @@ static std::vector<std::string> replies,requests;
 static size_t index_=0,largestWrite=0;
 static int connectFailureRc=0;
 static unsigned t=0,attempts=0,failConnect=0,failConnectAt=0,deadline=0;static std::vector<unsigned> handshakeBudget;static unsigned handshakeRequired=0;
-static size_t partial=0;static int writeFault=0;static unsigned waits=0,readWaits=0;static const uint8_t* wantPtr=nullptr;static size_t wantLen=0;static bool bodyWait=false,bodyStall=false;static unsigned bodyWaits=0;static bool cancelOnWait=false;static bool permanentWant=false,cancelNow=false,sdFail=false;
+static size_t partial=0;static int writeFault=0;static unsigned waits=0,readWaits=0;static const uint8_t* wantPtr=nullptr;static size_t wantLen=0;static bool bodyWait=false,bodyStall=false;static unsigned bodyWaits=0;static bool cancelOnWait=false;static bool permanentWant=false,cancelNow=false,sdFail=false,footerFault=false;
 uint32_t millis(){return ++t;}
 void delay(unsigned ms){t+=ms;}
 unsigned esp_random(){return 123;}
@@ -65,7 +65,7 @@ struct OwnedSecureClient:WiFiClient{
  ++attempts;if(handshakeRequired&&handshakeBudget.back()<handshakeRequired){t+=handshakeBudget.back()*1000;rc=-1;return false;}if(handshakeRequired)t+=handshakeRequired*1000;if(failConnectAt==attempts||failConnect){if(failConnect)--failConnect;rc=connectFailureRc;return false;}if(index_>=replies.size())return false;ix=index_++;readbuf=replies[ix];requests.emplace_back();return true;}
  int portalReadStep(uint8_t* d,size_t n){assert(n==1);if(ix==0&&off>40&&readWaits){--readWaits;return MBEDTLS_ERR_SSL_WANT_READ;}int c=read();if(c<0)return 0;*d=uint8_t(c);return 1;}
  void portalWait(int){delay(100);if(cancelOnWait)cancelNow=true;}
- int portalWriteStep(const uint8_t* d,size_t n){if(wantPtr){assert(d==wantPtr&&n==wantLen);}largestWrite=std::max(largestWrite,n);if(ix==1){if(bodyWait&&requests[ix].find("filename=")!=std::string::npos&&(bodyWaits||bodyStall)){wantPtr=d;wantLen=n;if(bodyWaits)--bodyWaits;return MBEDTLS_ERR_SSL_WANT_WRITE;}if(permanentWant)return MBEDTLS_ERR_SSL_WANT_WRITE;if(waits){--waits;return MBEDTLS_ERR_SSL_WANT_READ;}if(writeFault&&requests[ix].size()>1000)return writeFault;if(partial)n=std::min(n,partial);}wantPtr=nullptr;wantLen=0;requests[ix].append(reinterpret_cast<const char*>(d),n);return n;}
+ int portalWriteStep(const uint8_t* d,size_t n){if(wantPtr){assert(d==wantPtr&&n==wantLen);}largestWrite=std::max(largestWrite,n);if(footerFault&&n>=4&&!memcmp(d,"\r\n--",4)&&requests[ix].find("POST /api/assets ")!=std::string::npos)return -90;if(ix==1){if(bodyWait&&requests[ix].find("filename=")!=std::string::npos&&(bodyWaits||bodyStall)){wantPtr=d;wantLen=n;if(bodyWaits)--bodyWaits;return MBEDTLS_ERR_SSL_WANT_WRITE;}if(permanentWant)return MBEDTLS_ERR_SSL_WANT_WRITE;if(waits){--waits;return MBEDTLS_ERR_SSL_WANT_READ;}if(writeFault&&requests[ix].size()>1000)return writeFault;if(partial)n=std::min(n,partial);}wantPtr=nullptr;wantLen=0;requests[ix].append(reinterpret_cast<const char*>(d),n);return n;}
 };
 enum class MediaPhase { Ready, Receiving, Connecting, Album, Upload, Associate };
 struct Job{
@@ -83,7 +83,7 @@ namespace immichsync{constexpr size_t kMaxAssets=128;}
 std::string response(int status,std::string body){return "HTTP/1.1 "+std::to_string(status)+" Result\r\nContent-Type: application/json\r\n\r\n"+body;}
 Job fixture(){Job j;strcpy(j.photos.baseUrl,"https://example.invalid");strcpy(j.photos.apiKey,key);strcpy(j.photos.album,immichconfig::kAlbum);return j;}
 std::string record(int count=3){return std::string("{\"id\":\"")+album+"\",\"albumName\":\"Mateja CLK\",\"assetCount\":"+std::to_string(count)+"}";}
-void reset(std::vector<std::string> r){replies=r;requests.clear();handshakeBudget.clear();handshakeRequired=0;connectFailureRc=0;index_=0;largestWrite=0;t=0;attempts=failConnect=failConnectAt=deadline=0;partial=writeFault=waits=readWaits=0;permanentWant=cancelNow=sdFail=bodyWait=bodyStall=cancelOnWait=false;bodyWaits=0;wantPtr=nullptr;wantLen=0;}
+void reset(std::vector<std::string> r){replies=r;requests.clear();handshakeBudget.clear();handshakeRequired=0;connectFailureRc=0;index_=0;largestWrite=0;t=0;attempts=failConnect=failConnectAt=deadline=0;partial=writeFault=waits=readWaits=0;permanentWant=cancelNow=sdFail=footerFault=bodyWait=bodyStall=cancelOnWait=false;localmem::failState=-1;bodyWaits=0;wantPtr=nullptr;wantLen=0;}
 '''
     checks=r'''
 int main(){
@@ -206,6 +206,23 @@ int main(){
  reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,added)});j=fixture();j.localSync=true;removed=false;
  assert(photoUpload(j)&&j.syncMeta.state==3&&j.syncMeta.attempts==1&&!removed);
  assert(handshakeBudget.size()==4&&std::all_of(handshakeBudget.begin(),handshakeBudget.end(),[](unsigned n){return n==15;}));
+ // Full body 100% is not confirmation: fail after body but before multipart footer/HTTP response.
+ reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,added)});j=fixture();j.localSync=true;footerFault=true;
+ assert(!photoUpload(j)&&j.uploaded==j.bytes&&j.syncMeta.state==1&&j.syncMeta.attempts==1&&requests.size()==3&&!removed);
+ auto uncertain=j.syncMeta;reset({response(200,"["+record()+"]"),response(200,found),response(200,already)});j=fixture();j.localSync=true;j.syncMeta=uncertain;
+ assert(photoUpload(j)&&j.syncMeta.state==3&&requests.size()==3&&requests[2].find("PUT /api/albums/")!=std::string::npos);
+ reset({response(200,"["+record()+"]"),response(200,accept),response(201,"{" )});j=fixture();j.localSync=true;
+ assert(!photoUpload(j)&&j.uploaded==j.bytes&&j.syncMeta.state==1&&requests.size()==3);
+ uncertain=j.syncMeta;reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,added)});j=fixture();j.localSync=true;j.syncMeta=uncertain;
+ assert(photoUpload(j)&&j.syncMeta.attempts==2&&requests[1].find("bulk-upload-check")!=std::string::npos&&requests[2].find("POST /api/assets ")!=std::string::npos);
+ reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,"[")});j=fixture();j.localSync=true;
+ assert(!photoUpload(j)&&j.uploaded==j.bytes&&j.syncMeta.state==2&&requests.size()==4);
+ auto confirmed=j.syncMeta;reset({response(200,"["+record()+"]"),response(200,found),response(200,already)});j=fixture();j.localSync=true;j.syncMeta=confirmed;
+ assert(photoUpload(j)&&j.syncMeta.state==3&&requests.size()==3&&requests[2].find("PUT /api/albums/")!=std::string::npos);
+ reset({response(200,"["+record()+"]"),response(200,accept)});j=fixture();j.localSync=true;j.syncMeta=confirmed;
+ assert(!photoUpload(j)&&j.syncMeta.state==4&&j.foregroundHardFailure&&requests.size()==2&&!j.mayHaveUploaded);
+ reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,added)});j=fixture();j.localSync=true;localmem::failState=3;
+ assert(!photoUpload(j)&&j.uploaded==j.bytes&&j.syncMeta.state==2&&j.foregroundHardFailure&&requests.size()==4&&!removed);
  // The measured 11.145 s handshake fits idle-priority 15 s, but interactive
  // portal remains bounded to 8 s. Neither failed CONNECT can emit HTTP.
  reset({response(200,"["+record()+"]"),response(200,accept),response(201,returned),response(200,added)});j=fixture();j.localSync=true;handshakeRequired=12;

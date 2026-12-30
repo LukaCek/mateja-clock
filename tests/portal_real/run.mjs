@@ -82,7 +82,7 @@ class Fixture{
    time:'Veljaven · RTC',rtc:'Veljaven',name:'Zelo dolg naslov testnega albuma · '+('Spomini leta 2026 '.repeat(5)),
    sync:'Miruje',url:this.url,album:this.album,date:this.date,server:this.server,
    topics:true,bearer:true,custom:false,previous:'OK',notifyError:false,
-   queueValid:true,queueCount:this.queue.filter(r=>r[4]).length,queueBytes:this.queue.filter(r=>r[4]).reduce((n,r)=>n+r[2],0),queue:this.queue,localUpload:this.mediaAllowed,localBackground:this.localBackground,localReady:this.localReady,localPrepared:this.localReady,localIncomplete:0,localDamaged:0,photoUpload:this.mediaAllowed&&this.remoteAllowed,wavUpload:this.mediaAllowed,mediaBlock:this.mediaAllowed?'':'Prenos ni na voljo 15 minut pred budilko ali med zvonjenjem.',mediaReady:this.mediaReady,alarm:{hour:10,minute:50,days:127,snooze:10,enabled:true,volume:57},brightness:180,
+   queueValid:true,queueCount:this.queue.filter(r=>r[4]).length,queueBytes:this.queue.filter(r=>r[4]).reduce((n,r)=>n+r[2],0),queue:this.queue,localUpload:this.mediaAllowed,localBackground:this.localBackground,localRetryAllowed:!this.localBackground&&this.mediaAllowed&&!this.busy&&!this.otaStaged,localLastDetail:this.localBackground?'':'Zapis na kartici ni potrjen',localReady:this.localReady,localPrepared:this.localReady,localIncomplete:0,localDamaged:0,photoUpload:this.mediaAllowed&&this.remoteAllowed,wavUpload:this.mediaAllowed,mediaBlock:this.mediaAllowed?'':'Prenos ni na voljo 15 minut pred budilko ali med zvonjenjem.',mediaReady:this.mediaReady,alarm:{hour:10,minute:50,days:127,snooze:10,enabled:true,volume:57},brightness:180,
    anniversaryPreview:this.mediaAllowed&&!this.busy&&!this.otaStaged,anniversaryPreviewQueued:this.anniversaryPreviewQueued,soundDelete:this.mediaAllowed&&!this.busy&&!this.otaStaged,selectedId:this.selectedId,selectedVersion:this.selectedVersion,sounds:this.soundRows.slice(this.soundPage*12,this.soundPage*12+12),soundsPage:this.soundPage,soundsMore:this.soundRows.length>(this.soundPage+1)*12,soundsLimited:this.soundScanning,soundsScanning:this.soundScanning,
    ...(this.albums?{albums:this.albums}:{})};
  }
@@ -99,7 +99,7 @@ class Fixture{
   if(op==='soundsPage')this.soundPage=Number(p.get('page'));
   if(op==='soundSelect'){this.selectedId=p.get('id');this.selectedVersion=p.get('version');}
   if(op==='soundDelete'){const id=p.get('id'),version=p.get('version'),i=this.soundRows.findIndex(r=>r[0]===id&&r[1]===version);if(this.soundDeleteDeny||!this.mediaAllowed||this.busy||this.otaStaged||p.get('confirm')!=='yes'||version!=='1.0.0'||!/^own_[a-z0-9_]{1,18}_[0-9a-f]{8}$/.test(id)||i<0)this.resultSettings='Melodije ni mogoče izbrisati.';else{this.soundRows.splice(i,1);this.deletedSounds.push(id);this.resultSettings='Melodija je izbrisana.';if(id===this.selectedId&&version===this.selectedVersion){this.selectedId='default';this.selectedVersion='';this.soundPage=0;this.resultSettings='Melodija je izbrisana. Budilka uporablja privzeto melodijo.';}else this.soundPage=Math.min(this.soundPage,Math.floor((this.soundRows.length-1)/12));}}
-  if(op==='localRetry'&&p.get('confirm')==='yes')this.localBackground=true;
+  if(op==='localRetry'&&p.get('confirm')==='yes'&&!this.localBackground&&this.mediaAllowed&&!this.busy&&!this.otaStaged){this.localBackground=true;this.resultSettings='Prenos bo po zaprtju seje ponovno varno preveril album.';}
   if(op==='queueRun'){this.mediaKind='photo';this.mediaTicks=3;this.busy=true;this.mediaResult='Nalagam spomine …';}
   if(op==='queueDrop')this.queue=this.queue.filter(r=>r[0]!==Number(p.get('slot')));
   if(op==='ota')this.savedRepo=p.get('repo');
@@ -348,7 +348,7 @@ async function audioConversionCase(){const target=await load(390,844,106);await 
 const chooseSyntheticPhotos=`(async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.fillStyle='#598bca';g.fillRect(0,0,640,480);const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));const dt=new DataTransfer();dt.items.add(new File([blob],'synthetic.jpg',{type:'image/jpeg'}));const e=document.getElementById('memoryFile');e.files=dt.files;e.dispatchEvent(new Event('change'));return true})()`;
 async function mediaCases(){
  const target=await load(390,844,99);
- check(await evalPage("!document.getElementById('remoteUpload')&&!document.getElementById('queueRun')&&!document.getElementById('localRetry')&&document.getElementById('memoryFile').hidden"),'single_upload_no_manual_remote_controls');
+ check(await evalPage("!document.getElementById('remoteUpload')&&!document.getElementById('queueRun')&&document.getElementById('localRetry').hidden&&document.getElementById('memoryFile').hidden"),'single_upload_no_manual_remote_controls');
  dialogAccept=false;let before=fixture.rawUploads;await evalPage(chooseSyntheticPhotos);check(fixture.rawUploads===before,'photo_cancel_confirmation');
  dialogAccept=true;await evalPage(chooseSyntheticPhotos);check(await until("document.getElementById('memoryBatchResult').textContent.includes('Shranjeno: 1 / 1')"),'photo_binary_upload_result');
  check(fixture.rawUploads===2&&fixture.requests.filter(r=>r.path==='/settings'&&r.op==='queueRun').length===0,'photo_original_frame_only');
@@ -369,6 +369,17 @@ async function localOfflineCase(){
  check(fixture.rawUploads===2&&fixture.localReady===1&&fixture.requests.filter(r=>r.op==='queueRun').length===0,'offline_two_streams_no_remote');
  check(await until("document.getElementById('galleryRows').textContent.includes('Shranjeno na uri')&&!galleryLoading"),'prepared_gallery_refreshes_after_upload');
  await shot('local-offline-390');await cdp('Target.closeTarget',{targetId:target});session=null;
+}
+async function pausedLocalRecoveryCase(){
+ const target=await load(390,844,148);fixture.localBackground=false;fixture.localReady=1;fixture.mediaAllowed=false;await evalPage('settings()');
+ check(await until("!document.getElementById('localRetry').hidden&&document.getElementById('localRetry').disabled"),'paused_retry_alarm_disabled');
+ check(await evalPage("document.getElementById('localLastDetail').textContent.includes('Zapis na kartici')"),'paused_reason_visible');
+ fixture.mediaAllowed=true;await evalPage('settings()');check(await until("!document.getElementById('localRetry').disabled"),'paused_retry_available');
+ dialogAccept=false;await click('#localRetry');check(fixture.localBackground===false&&!fixture.requests.some(r=>r.op==='localRetry'),'paused_retry_confirm_required');
+ dialogAccept=true;fixture.fail('/settings','lost');const before=fixture.requests.filter(r=>r.op==='localRetry').length;
+ await click('#localRetry');check(await until("!serviceUncertain&&document.getElementById('localRetry').hidden",10000),'paused_retry_reconciles_lost_ack');
+ check(fixture.localReady===1&&fixture.localBackground&&fixture.requests.filter(r=>r.op==='localRetry').length===before+1,'paused_retry_single_request_original_retained');
+ await cdp('Target.closeTarget',{targetId:target});session=null;
 }
 async function localMixedCase(){const target=await load(390,844,105);fixture.remoteAllowed=false;fixture.rejectOriginalAt=2;await evalPage("settings()");dialogAccept=true;
  await evalPage(`(async()=>{const c=document.createElement('canvas');c.width=640;c.height=480;const g=c.getContext('2d');g.fillStyle='#598bca';g.fillRect(0,0,640,480);const jpg=await new Promise(r=>c.toBlob(r,'image/jpeg',.9)),png=await new Promise(r=>c.toBlob(r,'image/png'));const dt=new DataTransfer();dt.items.add(new File([new Uint8Array(64)],'unsupported.heic',{type:'image/heic'}));dt.items.add(new File([jpg,new Uint8Array([0,0,0,16,102,116,121,112,109,112,52,50,0,0,0,0])],'motion.jpg',{type:''}));dt.items.add(new File([jpg],'rejected.jpg',{type:'image/jpeg'}));dt.items.add(new File([png],'screen.png',{type:'image/png'}));const e=document.getElementById('memoryFile');e.files=dt.files;e.dispatchEvent(new Event('change'));return true})()`);
@@ -599,13 +610,14 @@ try{
  else if(process.env.MATEJA_INBOX_ONLY){await inboxMaintenanceRemovedCase();}
  else if(process.env.MATEJA_DELETE_ONLY){await galleryDeleteCase();}
  else if(process.env.MATEJA_AUDIO_ONLY){await savedAudioPreviewCase();await audioConversionCase();}
- else if(process.env.MATEJA_LOCAL_ONLY){await localOfflineCase();await localMixedCase();await galleryCase();}
+ else if(process.env.MATEJA_LOCAL_ONLY){await localOfflineCase();await pausedLocalRecoveryCase();await localMixedCase();await galleryCase();}
  else{
  for(const w of widths)await specific(w,w<600?844:900);
  await mediaCases();
  await savedAudioPreviewCase();
  await audioConversionCase();
  await localOfflineCase();
+ await pausedLocalRecoveryCase();
  await localMixedCase();
  await galleryCase();
  await photoCompositionCase();

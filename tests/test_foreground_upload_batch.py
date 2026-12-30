@@ -43,8 +43,16 @@ int main(){using namespace localupload;Batch b;const uint32_t near=0xfffffff0;as
  t=backgroundNext;PortalServices::backgroundTick(testClock,true,true);assert(background&&background->removeMemory&&!backgroundBatch);complete(true);assert(localmem::available==1);
  // Successful terminal confirmation and latch failure have distinct results.
  t=backgroundNext;PortalServices::requestUploadBatch(true);PortalServices::backgroundTick(testClock,true,true);assert(background);complete(true);p=PortalServices::uploadBatchProgress();assert(p.summary&&p.reason==Reason::Success&&p.completed==1&&p.total==1);t+=kSummaryMs;assert(!PortalServices::uploadBatchProgress().summary);
- localmem::available=1;PortalServices::requestUploadBatch(true);PortalServices::backgroundTick(testClock,true,true);assert(background);localmem::doneOk=false;complete(false);p=PortalServices::uploadBatchProgress();assert(p.summary&&p.reason==Reason::Pending&&p.completed==0&&localmem::paused);
+ localmem::available=1;PortalServices::requestUploadBatch(true);PortalServices::backgroundTick(testClock,true,true);assert(background);localmem::doneOk=false;complete(false);p=PortalServices::uploadBatchProgress();assert(p.summary&&p.reason==Reason::Pending&&p.detail==Detail::LatchClear&&p.completed==0&&localmem::paused);
  PortalServices::cancelUploadBatch();assert(!PortalServices::uploadBatchProgress().summary&&localmem::paused);
+ assert(workerDetail(false,false,true,Stage::Associate,1000,1000)==Detail::Journal);
+ assert(workerDetail(true,false,true,Stage::Associate,1000,1000)==Detail::LatchClear);
+ assert(workerDetail(true,true,false,Stage::Upload,1000,1000)==Detail::AssetAck);
+ assert(workerDetail(true,true,false,Stage::Associate,1000,1000)==Detail::Association);
+ assert(workerDetail(true,true,false,Stage::Upload,999,1000)==Detail::None);
+ assert(workerDetail(true,true,true,Stage::Associate,1000,1000)==Detail::None);
+ localmem::paused=false;localmem::doneOk=true;localmem::available=1;PortalServices::requestUploadBatch(true);PortalServices::backgroundTick(testClock,true,true);assert(background);background->uploaded=background->bytes;background->phase=MediaPhase::Upload;background->done=true;background->success=false;background->localPersisted=false;PortalServices::backgroundTick(testClock,true,true);p=PortalServices::uploadBatchProgress();assert(p.summary&&p.reason==Reason::Pending&&p.detail==Detail::Journal&&p.completed==0&&localmem::paused);
+ PortalServices::requestUploadBatch(true);p=PortalServices::uploadBatchProgress();assert(p.summary&&p.detail==Detail::Paused&&p.completed==0&&localmem::paused);
 }
 
 ''');exe=tmp_path/'batch';subprocess.run(['g++','-std=c++17','-I',str(ROOT/'include'),str(unit),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)

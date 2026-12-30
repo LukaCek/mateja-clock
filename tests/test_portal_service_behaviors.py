@@ -154,7 +154,11 @@ int main(){
  safeMedia=false;
  post(s,wifi,"op=localRetry&confirm=no");assert(localmem::paused&&!backgroundNext);
  background=new Job;post(s,wifi,"op=localRetry&confirm=yes");assert(localmem::paused&&!backgroundNext);delete background;background=nullptr;
- post(s,wifi,"op=localRetry&confirm=yes");assert(!localmem::paused&&backgroundNext==fakeNow+60000);
+ post(s,wifi,"op=localRetry&confirm=yes");assert(localmem::paused&&!backgroundNext);
+ safeMedia=true;post(s,wifi,"op=localRetry&confirm=yes");assert(localmem::paused&&!backgroundNext);assert(networkLease().acquire(NetworkOwner::Setup));
+ post(s,wifi,"op=localRetry&confirm=yes&extra=1");assert(localmem::paused&&!backgroundNext);
+ alarmFixture.st=alarmclock::AlarmState::Ringing;post(s,wifi,"op=localRetry&confirm=yes");assert(localmem::paused&&!backgroundNext);alarmFixture.st=alarmclock::AlarmState::Armed;
+ post(s,wifi,"op=localRetry&confirm=yes");assert(!localmem::paused&&backgroundNext==fakeNow+60000);networkLease().release(NetworkOwner::Setup);safeMedia=false;
  post(s,wifi,"op=mediaBegin&kind=photo&ext=jpg&bytes=100&confirm=yes");assert(!pending);
  safeMedia=true;
  post(s,wifi,"op=mediaBegin&kind=photo&ext=gif&bytes=100&confirm=yes");assert(!pending);
