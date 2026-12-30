@@ -128,7 +128,11 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  assert(requestRemoteDeletion(id,dest,album)&&deletionHidden(id)&&!deletionHidden(wrong));assert(!requestRemoteDeletion(id,dest,album));assert(begin(true)&&nextDeletion(epoch,dest,ds,del));assert(updateDeletion(ds,del,3,nullptr,0,false)&&blockedDeletions()>=1&&!pendingDeletions()&&deletionHidden(id));
  // Fill the normal remote-only journal; local uncertain deletions may spill into reserved capacity.
  for(unsigned k=0;k<kDeletePrimary;++k){char assetId[37];snprintf(assetId,sizeof(assetId),"%08x-aaaa-bbbb-cccc-123456789abc",k+100);if(!requestRemoteDeletion(assetId,dest,album))break;}
+ // Previous torn intent may be unreadable: never automatically upload while target is unknown.
  assert(deletionSpaceAvailable());assert(begin(true));
+ bool hadCorrupt=false;for(unsigned i=0;i<kDeleteSlots;i++)if(deletions[i].state==255){hadCorrupt=true;char p[64];for(unsigned c=0;c<2;c++){deletionPath(i,c,p);files.erase(p);}}
+ assert(hadCorrupt);assert(!nextRemote(epoch,dest,item));assert(begin(true));
+ for(unsigned k=0;k<kDeletePrimary;++k){char assetId[37];snprintf(assetId,sizeof(assetId),"%08x-aaaa-bbbb-cccc-123456789abc",k+1000);if(!requestRemoteDeletion(assetId,dest,album))break;}
  std::string unique=jpg+"synthetic unique";files[kOriginalStage]=unique;assert(hashFile(kOriginalStage,unique.size(),digest));assert(stageOriginal(unique.size(),"jpg",digest,sha1,202702,slot,needs));files[kFrameStage]=jpg;assert(stageFrame(slot,jpg.size()));assert(maintenanceRecord(slot,local));assert(nextRemote(epoch,dest,item)&&updateRemote(slot,item.meta,1,nullptr,true));assert(requestLocalDeletion(local.id,dest,"",queued)&&queued&&summary().ready==0);assert(files.count("/clock/localmem/d64.a"));assert(begin(true)&&deletionHidden(local.id)&&!pendingRemote());
  char decoded[41]{};assert(checksumHex("AAAAAAAAAAAAAAAAAAAAAAAAAAA=",decoded)&&!strcmp(decoded,sha1));assert(!checksumHex("AAAAAAAAAAAAAAAAAAAAAAAAAAB=",decoded));assert(!checksumHex("not-a-checksum",decoded));
  char recoveredAsset[]="eeeeeeee-ffff-aaaa-bbbb-cccccccccccc";assert(resolveDeletionChecksum(otherDest,album,recoveredAsset,sha1)&&!deletionHidden(recoveredAsset));assert(resolveDeletionChecksum(dest,album,recoveredAsset,sha1)&&deletionHidden(recoveredAsset));assert(begin(true)&&deletionHidden(recoveredAsset));
@@ -137,6 +141,15 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  assert(!deletionSpaceAvailable()&&!deletionSpaceAvailable(false));assert(begin(true)&&!deletionSpaceAvailable());assert(files.count("/clock/localmem/d127.a"));
  std::string last=jpg+"last never sent";files[kOriginalStage]=last;assert(hashFile(kOriginalStage,last.size(),digest));assert(stageOriginal(last.size(),"jpg",digest,sha1,202702,slot,needs));files[kFrameStage]=jpg;assert(stageFrame(slot,jpg.size())&&maintenanceRecord(slot,local));assert(requestLocalDeletion(local.id,"","",queued)&&!queued);
  std::string uncertain=jpg+"reserved full uncertain";files[kOriginalStage]=uncertain;assert(hashFile(kOriginalStage,uncertain.size(),digest));assert(stageOriginal(uncertain.size(),"jpg",digest,sha1,202702,slot,needs));files[kFrameStage]=jpg;assert(stageFrame(slot,jpg.size())&&maintenanceRecord(slot,local));assert(recordRemoteAlbum(slot,dest,album));assert(!recordRemoteAlbum(slot,dest,wrong));assert(begin(true)&&nextRemote(epoch,dest,item)&&updateRemote(slot,item.meta,1,nullptr,true));assert(!requestLocalDeletion(local.id,dest,"",queued)&&summary().ready==1&&files.count("/clock/localmem/m00.jpg"));
+ // Durable exhausted classification and exact one-round renewal.
+ files.clear();directories.clear();assert(begin(true));
+ files[kOriginalStage]=jpg;assert(hashFile(kOriginalStage,jpg.size(),digest));assert(stageOriginal(jpg.size(),"jpg",digest,sha1,202702,slot,needs));files[kFrameStage]=jpg;assert(stageFrame(slot,jpg.size()));
+ assert(recordRemoteAlbum(slot,dest,album)&&nextRemote(epoch,dest,item));
+ for(unsigned i=0;i<5;++i)assert(updateRemote(slot,item.meta,1,nullptr,true));
+ assert(!updateRemote(slot,item.meta,1,nullptr,true));assert(updateRemote(slot,item.meta,4,nullptr,false,RemoteBlock::RetryExhausted));assert(begin(true)&&remoteSummary().blocked==1&&!pendingRemote());
+ assert(!nextRemote(epoch,dest,item));assert(nextRemote(epoch,dest,item,false,true));assert(exhaustedBlocked(item.meta));
+ assert(!updateRemote(slot,item.meta,1,nullptr,true));assert(updateRemote(slot,item.meta,1,nullptr,true,RemoteBlock::Hard,true));assert(item.meta.attempts==1&&item.meta.state==1&&remoteStateDurable(slot,item.meta));
+ assert(updateRemote(slot,item.meta,4,nullptr,false,RemoteBlock::Hard,true));assert(!nextRemote(epoch,dest,item,false,true));assert(remoteSummary().blocked==1);
  // Deliberately force 16-bit fingerprint collisions, then prove exact
  // SD identities decide visibility and no unrelated photograph is hidden.
  files.clear();directories.clear();assert(begin(true));

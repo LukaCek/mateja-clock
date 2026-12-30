@@ -274,7 +274,7 @@ async function settings(values){
     if(d.deletePending||d.deleteBlocked)el('deleteStatus').textContent=(d.deletePending||0)+' čaka odstranitev iz albuma'+(d.deleteBlocked?' · '+d.deleteBlocked+' ni bilo mogoče odstraniti iz albuma.':'');
     anniversaryPreviewAllowed=!!d.anniversaryPreview;anniversaryPreviewQueued=!!d.anniversaryPreviewQueued;
     el('anniversaryPreviewResult').textContent=anniversaryPreviewQueued?'Predogled je pripravljen. Zapri sejo v brskalniku; najprej se končajo redni prenosi.':(operation==='anniversaryPreview'||operation==='anniversaryPreviewCancel')?d.result:'';
-    localAllowed=!!d.localUpload;el('localStatus').textContent=(d.localPrepared||0)+' za naslednjo mesečnico'+(d.localIncomplete?' · '+d.localIncomplete+' čaka pomanjšano sliko':'')+(d.localDamaged?' · '+d.localDamaged+' potrebuje pregled':'')+(d.localBackground===false?' · Samodejni prenos začasno ustavljen':'');
+    localAllowed=!!d.localUpload;el('localStatus').textContent=(d.localPrepared||0)+' za naslednjo mesečnico'+(d.localBlocked?' · '+d.localBlocked+' potrebuje pregled Immich':'')+(d.localIncomplete?' · '+d.localIncomplete+' čaka pomanjšano sliko':'')+(d.localDamaged?' · '+d.localDamaged+' potrebuje pregled':'')+(d.localBackground===false?' · Samodejni prenos začasno ustavljen':'');
     photoAllowed=!!d.photoUpload;wavAllowed=!!d.wavUpload;mediaBlock=d.mediaBlock||'';photoBlock=d.photoBlock||'';alarmAllowed=!!d.alarm;brightnessAllowed=d.brightness!=null;
     if(d.alarm&&(!initialized||operation==='alarm'&&!d.busy)){
       el('alarmEnabled').checked=d.alarm.enabled;

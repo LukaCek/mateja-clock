@@ -1055,7 +1055,7 @@ void drawLocalUploadSummary(const localupload::Progress& p){
   snprintf(text,sizeof(text),"Dodano v album: %u/%u",p.completed,p.total);center(unicodeText,160,98,text);
   const unsigned remaining=p.total>p.completed?p.total-p.completed:0;
   if(remaining){snprintf(text,sizeof(text),"Na uri ostaja: %u",remaining);center(unicodeText,160,125,text);}
-  const char* reason=p.reason==localupload::Reason::Memory?u8"Premalo pomnilnika":p.reason==localupload::Reason::Network?u8"Težava pri povezavi ali prenosu":p.reason==localupload::Reason::Timeout?u8"Čas za prenos je potekel":p.reason==localupload::Reason::Rejected?u8"Album ali datoteka zavrnjena":p.reason==localupload::Reason::Pending?u8"Čaka na potrditev prenosa":u8"Vse fotografije potrjene";
+  const char* reason=p.reason==localupload::Reason::Memory?u8"Premalo pomnilnika":p.reason==localupload::Reason::Network?u8"Težava pri povezavi ali prenosu":p.reason==localupload::Reason::Timeout?u8"Čas za prenos je potekel":p.reason==localupload::Reason::Rejected?u8"Potreben pregled spominov":p.reason==localupload::Reason::Pending?u8"Čaka na potrditev prenosa":u8"Vse fotografije potrjene";
   font(unicodeText,u8g2_font_helvR12_te,muted);center(unicodeText,160,158,reason);
   button(display,94,199,132,34,panel);font(unicodeText,u8g2_font_helvB12_te,ink,panel);center(unicodeText,160,221,u8"V redu");
 }

@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def test_original_photo_upload_worker(tmp_path):
     source=(ROOT/'src/PortalServices.cpp').read_text()
-    worker=source[source.index('bool mediaConnectAttempt('):source.index('bool verifyQueueFile(')]+source[source.index('bool photoUpload('):source.index('bool runQueue(')]
+    worker=source[source.index('bool mediaConnectAttempt('):source.index('bool verifyQueueFile(')]+source[source.index('__attribute__((noinline)) bool legacyInAlbum('):source.index('bool runQueue(')]
     body=source[source.index('struct Body {'):source.index('bool readAlbums(')]
     header=r'''
 #include <ArduinoJson.h>
@@ -25,7 +25,7 @@ def test_original_photo_upload_worker(tmp_path):
 #include "LocalMemoryStore.h"
 #include "NtfyTimeouts.h"
 #include "LocalUploadBatch.h"
-namespace localmem{bool hiddenAsset=false;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt){m.state=state;if(attempt)++m.attempts;if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
+namespace localmem{bool hiddenAsset=false;bool deletionHidden(const char*){return hiddenAsset;}bool updateRemote(unsigned,SyncMeta& m,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){(void)explicitRound;(void)legacyConfirmed;m.state=state;m.reserved=state==4?uint8_t(block):0;if(attempt){if(m.attempts==5)m.attempts=0;++m.attempts;}if(asset)strcpy(m.asset,asset);return true;}bool recordRemoteAlbum(unsigned,const char*,const char*){return true;}bool bindAlbumMembership(unsigned,const char*,const char*,const char*){return true;}bool bindDeletionAlbum(unsigned,DeleteMeta& d,const char* album){if(d.album[0])return false;strcpy(d.album,album);return true;}bool updateDeletion(unsigned,DeleteMeta& d,uint8_t state,const char* asset,uint32_t,bool){d.state=state;if(asset)strcpy(d.asset,asset);return true;}}
 constexpr int MBEDTLS_ERR_SSL_WANT_READ=-1,MBEDTLS_ERR_SSL_WANT_WRITE=-2,MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY=-3,MBEDTLS_ERR_SSL_ALLOC_FAILED=-32512;
 static const char album[]="11111111-1111-1111-1111-111111111111";
 static const char asset[]="22222222-2222-2222-2222-222222222222";
@@ -73,7 +73,7 @@ struct Job{
  immichconfig::Config photos;
  size_t bytes=pixels.size();
  char digest[65]="0000000000000000000000000000000000000000000000000000000000000000",extension[5]="jpg";
- bool mayHaveUploaded=false,queueRun=false,localSync=false,foregroundHardFailure=false;localupload::Reason foregroundReason=localupload::Reason::None;uint32_t localEpoch=1798549000;localmem::SyncMeta syncMeta{};localmem::DeleteMeta deletion{};int slot=0;char path[48]="/mock",sha1Hex[41]="0000000000000000000000000000000000000000";
+ bool mayHaveUploaded=false,queueRun=false,localSync=false,foregroundHardFailure=false,retryRound=false,retryRenewAllowed=false,retryRenewed=false;localupload::Reason foregroundReason=localupload::Reason::None;uint32_t localEpoch=1798549000;localmem::SyncMeta syncMeta{};localmem::DeleteMeta deletion{};int slot=0;char path[48]="/mock",sha1Hex[41]="0000000000000000000000000000000000000000";
  const char* mediaResult=nullptr;
  File file;
  bool interrupted(){return cancelNow||(deadline&&t>=deadline);}
@@ -107,6 +107,18 @@ int main(){
  reset({response(401,"")});del=deletionJob();del.deletion.album[0]=0;assert(removeAlbumMember(del)==RemovalResult::Denied&&requests.size()==1);
  reset({response(200,"["+record()+"]"),response(403,"")});del=deletionJob();del.deletion.album[0]=0;del.deletion.asset[0]=0;strcpy(del.deletion.sha1,"0000000000000000000000000000000000000000");assert(removeAlbumMember(del)==RemovalResult::Denied&&requests.size()==2);
  reset({response(200,"["+record(0)+"]"),response(200,albumProof),response(200,removal)});del=deletionJob();del.deletion.album[0]=0;assert(removeAlbumMember(del)==RemovalResult::Confirmed&&requests.size()==3&&!strcmp(del.deletion.album,album));
+ // Existing legacy state 4: read-only exact membership proof or review, never PUT/asset POST.
+ const std::string legacyDuplicate=std::string("{\"results\":[{\"id\":\"slot\",\"action\":\"reject\",\"reason\":\"duplicate\",\"isTrashed\":false,\"assetId\":\"")+asset+"\"}]}";
+ const std::string positive=std::string("{\"id\":\"")+album+"\",\"assetCount\":1,\"assets\":[{\"id\":\""+asset+"\"}]}";
+ reset({response(200,"["+record()+"]"),response(200,legacyDuplicate),response(200,positive)});
+ Job legacy=fixture();legacy.localSync=true;legacy.retryRound=true;legacy.syncMeta.state=4;legacy.syncMeta.attempts=5;
+ assert(photoUpload(legacy)&&legacy.syncMeta.state==3&&!legacy.mayHaveUploaded&&requests.size()==3&&requests[2].find("GET /api/albums/")!=std::string::npos);
+ reset({response(200,"["+record()+"]"),response(200,"{\"results\":[{\"id\":\"slot\",\"action\":\"accept\"}]}")});
+ legacy=fixture();legacy.localSync=true;legacy.retryRound=true;legacy.syncMeta.state=4;legacy.syncMeta.attempts=5;
+ assert(!photoUpload(legacy)&&legacy.foregroundHardFailure&&!legacy.mayHaveUploaded&&requests.size()==2);
+ reset({response(200,"["+record()+"]"),response(200,legacyDuplicate),response(200,"{\"id\":\"partial")});
+ legacy=fixture();legacy.localSync=true;legacy.retryRound=true;legacy.syncMeta.state=4;legacy.syncMeta.attempts=5;
+ assert(!photoUpload(legacy)&&legacy.foregroundHardFailure&&!legacy.mayHaveUploaded&&requests.size()==3);
  assert(portalPeerVerified(50,50,0));
  assert(!portalPeerVerified(0,0,0));assert(!portalPeerVerified(0,50,0));
  assert(!portalPeerVerified(-9984,50,8));assert(!portalPeerVerified(50,50,8));

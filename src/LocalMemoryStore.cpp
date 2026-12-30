@@ -98,9 +98,9 @@ bool stageFrame(unsigned slot,uint32_t bytes){if(slot>=kSlots||!mounted)return f
 bool isLocalId(const char* id){unsigned slot;return parseId(id,slot);}
 bool pathForId(const char* id,char* path,size_t capacity){SdArbiter::Guard guard(30);Record r{};unsigned slot;if(!guard||!mounted||!matchingId(id,slot,r)||deletionHidden(id))return false;char p[64];framePath(slot,p);if(strlen(p)>=capacity||!actualSize(p,r.frameBytes))return false;strcpy(path,p);return true;}
 unsigned eligible(int month,char ids[][40],unsigned capacity){SdArbiter::Guard guard(30);if(!guard||!mounted)return 0;unsigned n=0;for(unsigned i=0;i<kSlots&&n<capacity;i++){const auto& e=index_[i];if(e.state!=unsigned(State::Ready)||e.viewed||(e.dueMonth&&e.dueMonth>uint32_t(month)))continue;Record r{};if(load(i,r)>=0&&due(r,month)){char id[40];idFor(i,r,id);if(!deletionHidden(id))strcpy(ids[n++],id);}}return n;}
-bool galleryItem(unsigned ordinal,char (&id)[40],const char*& status){SdArbiter::Guard guard(30);if(!guard||!mounted)return false;unsigned seen=0;for(unsigned i=0;i<kSlots;i++){if(index_[i].state!=unsigned(State::Ready)||hiddenLocalIndex(i))continue;if(seen++!=ordinal)continue;Record r{};if(load(i,r)<0||r.state!=State::Ready)return false;idFor(i,r,id);status=r.remoteState==3?"V albumu":"Shranjeno na uri";return true;}return false;}
+bool galleryItem(unsigned ordinal,char (&id)[40],const char*& status){SdArbiter::Guard guard(30);if(!guard||!mounted)return false;unsigned seen=0;for(unsigned i=0;i<kSlots;i++){if(index_[i].state!=unsigned(State::Ready)||hiddenLocalIndex(i))continue;if(seen++!=ordinal)continue;Record r{};if(load(i,r)<0||r.state!=State::Ready)return false;idFor(i,r,id);status=r.remoteState==3?"V albumu":r.remoteState==4?"Potreben je pregled":"Shranjeno na uri";return true;}return false;}
 unsigned galleryCount(bool prepared){unsigned n=0;for(unsigned i=0;i<kSlots;++i){const auto& e=index_[i];if(e.state==unsigned(State::Ready)&&!hiddenLocalIndex(i)&&(e.viewed==0)==prepared)++n;}return n;}
-bool galleryItem(unsigned ordinal,bool prepared,char (&id)[40],const char*& status){SdArbiter::Guard guard(30);if(!guard||!mounted)return false;unsigned seen=0;for(unsigned i=0;i<kSlots;i++){const auto& e=index_[i];if(e.state!=unsigned(State::Ready)||hiddenLocalIndex(i)||(e.viewed==0)!=prepared)continue;if(seen++!=ordinal)continue;Record r{};if(load(i,r)<0||r.state!=State::Ready)return false;idFor(i,r,id);status=r.remoteState==3?"V albumu":"Shranjeno na uri";return true;}return false;}
+bool galleryItem(unsigned ordinal,bool prepared,char (&id)[40],const char*& status){SdArbiter::Guard guard(30);if(!guard||!mounted)return false;unsigned seen=0;for(unsigned i=0;i<kSlots;i++){const auto& e=index_[i];if(e.state!=unsigned(State::Ready)||hiddenLocalIndex(i)||(e.viewed==0)!=prepared)continue;if(seen++!=ordinal)continue;Record r{};if(load(i,r)<0||r.state!=State::Ready)return false;idFor(i,r,id);status=r.remoteState==3?"V albumu":r.remoteState==4?"Potreben je pregled":"Shranjeno na uri";return true;}return false;}
 unsigned remoteMappings(char ids[][37],unsigned capacity){SdArbiter::Guard guard(30);if(!guard||!mounted)return 0;unsigned n=0;for(unsigned i=0;i<kSlots&&n<capacity;i++)if(index_[i].state==unsigned(State::Ready)&&(index_[i].remote==2||index_[i].remote==3)){Record r{};if(load(i,r)>=0&&strlen(r.remoteAsset)==36){strcpy(ids[n++],r.remoteAsset);}}return n;}
 bool backgroundPaused(){return latchPaused;}
 bool beginRemoteRun(unsigned slot){SdArbiter::Guard guard(30);if(!guard||!mounted||latchPaused||slot>=kDeleteSlots||SD.exists(kRunLatch)||SD.exists(kRunTemp))return false;
@@ -125,7 +125,7 @@ bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoid
     // A blocked record with no corresponding blocked metadata may be the
     // previous destination/corrupt-file guard. Never turn it back into queued.
     if(r.remoteState==4&&(n<0||m.state!=4))continue;
-    if(n==-2||(n>=0&&strcmp(m.destination,destination))||(n==-1&&r.remoteState!=0)){
+    if(n==-2||(n>=0&&(strcmp(m.destination,destination)||(r.remoteAsset[0]&&strcmp(r.remoteAsset,m.asset))))||(n==-1&&r.remoteState!=0)){
       r.remoteState=4;save(i,r);continue;
     }
     if(n<0)strcpy(m.destination,destination);
@@ -145,6 +145,8 @@ bool nextRemote(uint32_t epoch,const char* destination,SyncItem& item,bool avoid
 }
 bool updateRemote(unsigned slot,SyncMeta& meta,uint8_t state,const char* asset,bool attempt,RemoteBlock block,bool explicitRound,bool legacyConfirmed){
   SdArbiter::Guard guard(30);Record r{};if(!guard||slot>=kSlots||load(slot,r)<0||r.state!=State::Ready||state>4)return false;
+  char exact[40];idFor(slot,r,exact);if(deletionHidden(exact))return false;
+  for(const auto& d:deletions)if(d.state==255)return false;
   if(meta.state==4&&state!=4){
     if(!explicitRound||(!exhaustedBlocked(meta)&&!(legacyBlocked(meta)&&legacyConfirmed&&state==3&&asset&&!attempt)))return false;
   }
