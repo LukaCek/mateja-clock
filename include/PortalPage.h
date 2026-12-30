@@ -499,12 +499,102 @@ async function imageDimensions(file,ext){
     if([192,193,194].includes(marker)){if(n<11)break;const x=await bytes(p,7);return [x[5]*256+x[6],x[3]*256+x[4]];}p+=n;}
   throw Error('Velikosti slike JPG ni mogoče prebrati.');
 }
+// The production Immich renderer uses PhotoResample.h and
+// PhotoProcessingWorker.cpp, not the older desktop prepare_photos helper.
+// Mirror its oriented-raster geometry, Q16 kernel, Q8 weights and RGB565
+// rounding in the phone browser. No extra storage/heap work on the clock.
+// A local original and Immich's edited JPEG preview may decode differently;
+// only the compositing policy and resampler are identical.
+function photoRound(value,num,den){return Math.floor((value*num+Math.floor(den/2))/den);}
+function photoDecodeScale(width,height){
+  for(let scale=8;scale>1;scale>>=1){
+    const w=Math.ceil(width/scale),h=Math.ceil(height/scale);
+    if(height>width?h>=240:w>=320&&h>=240)return scale;
+  }return 1;
+}
+function photoFit(sw,sh){
+  const portrait=sh>sw;let w=320,h=240,sx=0,sy=0,ex=sw,ey=sh;
+  if(portrait)w=Math.min(320,photoRound(sw,240,sh));
+  else if(sw*240>=sh*320)ex=Math.min(sw,photoRound(sh,320,240));
+  else ey=Math.min(sh,photoRound(sw,240,320));
+  if(!portrait){sx=Math.floor((sw-ex)/2);sy=Math.floor((sh-ey)/2);}
+  return {portrait,w,h,x:Math.floor((320-w)/2),y:Math.floor((240-h)/2),sx,sy,ex,ey};
+}
+function photoAxisMap(size,start,extent,out){
+  const map=[],one=65536,scale=photoRound(extent,one,out),support=Math.max(one,Math.min(2*one,scale));
+  for(let output=0;output<out;output++){
+    const center=Math.floor((2*output+1)*scale/2),last=Math.floor((center+support)/one);
+    let base=Math.floor((center-support)/one);if(base+3<last)base=last-3;base=Math.max(0,base);
+    const raw=[];let total=0;
+    for(let i=0;i<4;i++){const distance=Math.abs((base+i)*one+32768-center),v=distance>=support?0:Math.floor((support-distance)*one/support);raw.push(v);total+=v;}
+    const fallback=Math.min(size-1,start+Math.floor(output*extent/out));
+    let taps=[],assigned=0;
+    if(total)for(let i=0;i<4&&base+i<extent;i++){
+      let weight=photoRound(raw[i],256,total);if(!weight)continue;weight=Math.min(weight,256-assigned);
+      taps.push(Math.min(size-1,start+base+i),weight);assigned+=weight;
+    }
+    if(!taps.length)taps=[fallback,256];else taps[taps.length-1]+=256-assigned;
+    map.push(taps);
+  }return map;
+}
+function photoPack(r,g,b){return (r<<11)|(g<<5)|b;}
+function photoBlend(src,base,stride,taps){
+  let r=0,g=0,b=0;
+  for(let i=0;i<taps.length;i+=2){const color=src[base+taps[i]*stride],weight=taps[i+1];r+=(color>>11)*weight;g+=((color>>5)&63)*weight;b+=(color&31)*weight;}
+  return photoPack((r+128)>>8,(g+128)>>8,(b+128)>>8);
+}
+function photoResize565(src,sw,sh,sx,sy,ex,ey,w,h,xFirst){
+  const xmap=photoAxisMap(sw,sx,ex,w),ymap=photoAxisMap(sh,sy,ey,h),out=new Uint16Array(w*h);
+  if(xFirst){
+    const rows=new Uint16Array(w*sh);
+    for(let y=0;y<sh;y++)for(let x=0;x<w;x++)rows[y*w+x]=photoBlend(src,y*sw,1,xmap[x]);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++)out[y*w+x]=photoBlend(rows,x,w,ymap[y]);
+  }else{
+    const rows=new Uint16Array(sw*h);
+    for(let y=0;y<h;y++)for(let x=0;x<sw;x++)rows[y*sw+x]=photoBlend(src,x,sw,ymap[y]);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++)out[y*w+x]=photoBlend(rows,y*sw,1,xmap[x]);
+  }return out;
+}
+function composePhoto565(src,sw,sh){
+  const fit=photoFit(sw,sh);let out;
+  if(fit.portrait){
+    // Identical 40x30 full-source point sampling and integer dim565.
+    // The soft, low-resolution background is intentionally stretched,
+    // just as the firmware; it fills all uncovered display pixels.
+    const soft=new Uint16Array(40*30);
+    for(let y=0;y<30;y++)for(let x=0;x<40;x++){
+      const v=src[Math.floor(y*sh/30)*sw+Math.floor(x*sw/40)];
+      soft[y*40+x]=photoPack(Math.floor((v>>11)*2/5),Math.floor(((v>>5)&63)*2/5),Math.floor((v&31)*2/5));
+    }
+    out=photoResize565(soft,40,30,0,0,40,30,320,240,false);
+    if(fit.w){const front=photoResize565(src,sw,sh,fit.sx,fit.sy,fit.ex,fit.ey,fit.w,fit.h,true);
+      for(let y=0;y<fit.h;y++)out.set(front.subarray(y*fit.w,(y+1)*fit.w),(fit.y+y)*320+fit.x);}
+  }else out=photoResize565(src,sw,sh,fit.sx,fit.sy,fit.ex,fit.ey,320,240,true);
+  return out;
+}
+function composeDisplayCanvas(img,width,height){
+  // Match JPEGDEC's selected raster dimensions; the browser's image decoder
+  // is different, so downsample the source locally without altering its File.
+  const scale=photoDecodeScale(width,height),sw=Math.ceil(width/scale),sh=Math.ceil(height/scale);
+  const raster=document.createElement('canvas');raster.width=sw;raster.height=sh;
+  const g=raster.getContext('2d',{willReadFrequently:true});if(!g)throw Error('Pomanjšane slike ni mogoče pripraviti.');
+  g.fillStyle='#fff';g.fillRect(0,0,sw,sh);g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(img,0,0,sw,sh);
+  const bytes=g.getImageData(0,0,sw,sh).data,src=new Uint16Array(sw*sh);
+  for(let i=0,j=0;i<src.length;i++,j+=4)src[i]=photoPack(bytes[j]>>3,bytes[j+1]>>2,bytes[j+2]>>3);
+  raster.width=raster.height=1;
+  const pixels=composePhoto565(src,sw,sh),canvas=document.createElement('canvas');canvas.width=320;canvas.height=240;
+  const out=canvas.getContext('2d');if(!out)throw Error('Pomanjšane slike ni mogoče pripraviti.');
+  const result=out.createImageData(320,240);
+  for(let i=0,j=0;i<pixels.length;i++,j+=4){const v=pixels[i],r=v>>11,g=(v>>5)&63,b=v&31;
+    result.data[j]=(r<<3)|(r>>2);result.data[j+1]=(g<<2)|(g>>4);result.data[j+2]=(b<<3)|(b>>2);result.data[j+3]=255;}
+  out.putImageData(result,0,0);return canvas;
+}
 async function displayFrame(file,ext){
   const [w,h]=await imageDimensions(file,ext);if(w<1||h<1||w>8192||h>8192||w*h>32000000)throw Error('Slika presega največ 8192 × 8192 oziroma 32 milijonov pik.');
   let img,url='';try{try{img=await createImageBitmap(file);}catch{url=URL.createObjectURL(file);img=await new Promise((resolve,reject)=>{const a=new Image();a.onload=()=>resolve(a);a.onerror=reject;a.src=url;});}
     const width=img.width||img.naturalWidth,height=img.height||img.naturalHeight;if(!width||!height||width*height>32000000)throw Error('Slika je prevelika.');
-    const c=document.createElement('canvas');c.width=320;c.height=240;const g=c.getContext('2d');g.fillStyle='#111';g.fillRect(0,0,320,240);const k=Math.min(320/width,240/height);g.drawImage(img,(320-width*k)/2,(240-height*k)/2,width*k,height*k);
-    let blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.86));if(!blob||blob.size>128*1024)blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.65));if(!blob||blob.size<46||blob.size>128*1024)throw Error('Pomanjšane slike ni mogoče pripraviti.');return blob;
+    const c=composeDisplayCanvas(img,width,height);
+    let blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.95));if(!blob||blob.size>128*1024)blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.86));if(!blob||blob.size>128*1024)blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.65));if(!blob||blob.size<46||blob.size>128*1024)throw Error('Pomanjšane slike ni mogoče pripraviti.');return blob;
   }finally{if(img?.close)img.close();if(url)URL.revokeObjectURL(url);}
 }
 function updateUploadSession(d){if(d?.token)token=d.token;if(Number.isFinite(d?.remaining)){sessionEnd=Date.now()+d.remaining*1000;canExtend=!!d.canExtend;sessionFinishing=!!d.finishing;sessionDisplay();}}

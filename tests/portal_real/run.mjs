@@ -376,6 +376,42 @@ async function localMixedCase(){const target=await load(390,844,105);fixture.rem
  check(await evalPage("document.getElementById('memoryBatchResult').textContent.includes('unsupported.heic')&&document.getElementById('memoryBatchResult').textContent.includes('rejected.jpg')"),'mixed_batch_explicit_errors');
  check(fixture.rawUploads===5&&fixture.localReady===2&&fixture.originals===3,'mixed_batch_uploads_only_supported_and_confirmed');
  await shot('local-mixed-390');await cdp('Target.closeTarget',{targetId:target});session=null;}
+async function photoCompositionCase(){
+ const target=await load(390,844,150);
+ const result=await evalPage(`(async()=>{
+  function solid(w,h,fill){const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');g.fillStyle=fill;g.fillRect(0,0,w,h);return c;}
+  const sample=(c,x,y)=>[...c.getContext('2d').getImageData(x,y,1,1).data];
+  const portrait=solid(180,240,'#e0a060'),p=portrait.getContext('2d');p.fillStyle='#2060e0';p.fillRect(0,80,180,80);
+  const a=composeDisplayCanvas(portrait,180,240);
+  const wide=solid(480,240,'#e00000'),w=wide.getContext('2d');w.fillStyle='#00e000';w.fillRect(160,0,160,240);w.fillStyle='#0000e0';w.fillRect(320,0,160,240);
+  const b=composeDisplayCanvas(wide,480,240);
+  const square=solid(240,240,'#e0a060'),q=square.getContext('2d');q.fillStyle='#2060e0';q.fillRect(0,80,240,80);
+  const c=composeDisplayCanvas(square,240,240);
+  const jpg=await new Promise(r=>portrait.toBlob(r,'image/png'));
+  const original=new File([jpg],'synthetic.png',{type:'image/png'}),before=new Uint8Array(await original.arrayBuffer());
+  const frame=await displayFrame(original,'png'),after=new Uint8Array(await original.arrayBuffer());
+  const decoded=await createImageBitmap(frame);
+  const dims=[decoded.width,decoded.height];decoded.close();
+  const transparent=solid(180,240,'rgba(0,0,0,0)'),alpha=composeDisplayCanvas(transparent,180,240);
+  return {a:a.toDataURL('image/png'),b:b.toDataURL('image/png'),c:c.toDataURL('image/png'),
+   dims,frameType:frame.type,size:frame.size,originalUnchanged:before.length===after.length&&before.every((x,i)=>x===after[i]),
+   portraitEdge:sample(a,0,0),portraitCenter:sample(a,160,0),portraitBlueEdge:sample(a,0,115),portraitBlueCenter:sample(a,160,115),
+   landscapeLeft:sample(b,0,120),landscapeCenter:sample(b,160,120),landscapeRight:sample(b,319,120),
+   squareEdge:sample(c,0,120),alphaCenter:sample(alpha,160,120),alphaEdge:sample(alpha,0,120)};
+ })()`);
+ check(result.dims.join('x')==='320x240'&&result.frameType==='image/jpeg'&&result.size>=46&&result.size<=128*1024,'memory_frame_jpeg_size');
+ check(result.originalUnchanged,'memory_frame_original_bytes_unchanged');
+ // RGB565 integer dimming and fill on portrait edges; foreground untouched.
+ check(result.portraitEdge[0]>82&&result.portraitEdge[0]<96&&result.portraitEdge[1]>53&&result.portraitEdge[1]<70&&result.portraitCenter[0]>215,'portrait_darker_soft_background');
+ check(result.portraitBlueEdge[2]>85&&result.portraitBlueEdge[2]<100&&result.portraitBlueCenter[2]>215,'portrait_original_foreground');
+ check(result.landscapeLeft[0]>210&&result.landscapeCenter[1]>210&&result.landscapeRight[2]>210,'landscape_center_cover');
+ check(result.squareEdge[2]>210&&result.squareEdge[0]<40,'square_cover_no_side_bar');
+ check(result.alphaCenter[0]===255&&result.alphaEdge[0]>85&&result.alphaEdge[0]<110,'transparent_png_flattened_safely');
+ for(const [name,data] of [['portrait',result.a],['landscape',result.b],['square',result.c]]){
+   await fs.writeFile(path.join(out,'composition-'+name+'.png'),Buffer.from(data.split(',')[1],'base64'));captures++;
+ }
+ await cdp('Target.closeTarget',{targetId:target});session=null;
+}
 async function galleryCase(){const target=await load(390,844,104);fixture.manualGallery=true;
  await evalPage("readGallery(0,'prepared')");
  check(await until("document.querySelectorAll('#galleryRows img').length===2&&[...document.querySelectorAll('#galleryRows img')].every(i=>i.complete&&i.naturalWidth>0)"),'prepared_gallery_thumbs');
@@ -559,7 +595,8 @@ async function randomized(seed,width,height){
 try{
  await cdp('Browser.getVersion');
  const widths=[320,360,390,430,1280];
- if(process.env.MATEJA_INBOX_ONLY){await inboxMaintenanceRemovedCase();}
+ if(process.env.MATEJA_PHOTO_COMPOSITION_ONLY){await photoCompositionCase();}
+ else if(process.env.MATEJA_INBOX_ONLY){await inboxMaintenanceRemovedCase();}
  else if(process.env.MATEJA_DELETE_ONLY){await galleryDeleteCase();}
  else if(process.env.MATEJA_AUDIO_ONLY){await savedAudioPreviewCase();await audioConversionCase();}
  else if(process.env.MATEJA_LOCAL_ONLY){await localOfflineCase();await localMixedCase();await galleryCase();}
@@ -571,6 +608,7 @@ try{
  await localOfflineCase();
  await localMixedCase();
  await galleryCase();
+ await photoCompositionCase();
  await galleryViewerCase();
  await galleryDeleteCase();
  await inboxMaintenanceRemovedCase();
