@@ -10,6 +10,8 @@
 #include "HomeLogic.h"
 #include "SdArbiter.h"
 #include "LocalMemoryStore.h"
+#include "SdStartupRecovery.h"
+#include "DiagnosticLog.h"
 
 namespace {
 
@@ -63,20 +65,35 @@ PhotoService::StartResult PhotoService::begin(bool (*recoverStorage)()) {
   sdSpi_.begin(pins::kSdClock, pins::kSdMiso, pins::kSdMosi,
                pins::kSdChipSelect);
   uint32_t frequency = kSdFrequency;
-  for (int attempt = 1; attempt <= 2; ++attempt) {
-    const uint32_t start = millis();
-    const bool mounted = SD.begin(pins::kSdChipSelect, sdSpi_, frequency);
-    Serial.printf("[PHOTO] mount attempt=%d hz=%u ms=%u ok=%d\n",
-                  attempt, frequency, unsigned(millis()-start), mounted);
-    if (mounted) break;
+  const auto attempt=[&](unsigned number,uint32_t hz){
+    const uint32_t start=millis();
+    // Explicitly prohibit filesystem formatting, including on failed mount.
+    const bool mounted=SD.begin(pins::kSdChipSelect,sdSpi_,hz,"/sd",5,false);
+    DIAG_PRINTF("[SD_INFO] mount attempt=%u hz=%u ms=%u ok=%u\n",number,unsigned(hz),unsigned(millis()-start),unsigned(mounted));
+    return mounted;
+  };
+  const auto cleanup=[&](){
     SD.end();
-    if (attempt == 2) {
-      Serial.println("[PHOTO] SD mount failed");
-      return StartResult::kSdUnavailable;
-    }
-    digitalWrite(pins::kSdChipSelect, HIGH);
-    delay(50);
-    frequency = 4000000;
+    digitalWrite(pins::kSdChipSelect,HIGH);
+  };
+  const auto recover=[&](){
+    cleanup();
+    // Dedicated VSPI is solely for this SD card. The failed driver mount
+    // is already unregistered; restart only the bus (not card power).
+    sdSpi_.end();
+    pinMode(pins::kSdChipSelect,OUTPUT);
+    digitalWrite(pins::kSdChipSelect,HIGH);
+    delay(sdstartup::kRecoverySettleMs);
+    sdSpi_.begin(pins::kSdClock,pins::kSdMiso,pins::kSdMosi,pins::kSdChipSelect);
+    digitalWrite(pins::kSdChipSelect,HIGH);
+    sdSpi_.beginTransaction(SPISettings(sdstartup::kRecoveryClockHz,MSBFIRST,SPI_MODE0));
+    for(unsigned i=0;i<sdstartup::kRecoveryBytes;++i)sdSpi_.transfer(0xff);
+    sdSpi_.endTransaction();
+    DIAG_PRINTLN("[SD_INFO] retry bus reinitialized and CS-high idle clocks sent");
+  };
+  if(!sdstartup::mount(kSdFrequency,frequency,attempt,recover,cleanup)){
+    DIAG_PRINTLN("[SD_INFO] SD mount failed");
+    return StartResult::kSdUnavailable;
   }
   // Arduino-ESP32's legacy SD driver persists this requested frequency and
   // creates every runtime SPI transaction with it. There is no public API for
