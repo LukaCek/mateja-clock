@@ -20,7 +20,7 @@ bool brightnessPending=true,volumePersistPending=true;
 unsigned brightnessChangedAt=100,volumeChangedAtMs=100;
 constexpr unsigned kVolumeStablePersistMs=3000;
 bool preview=false;bool soundPreviewActive(){return preview;}
-bool sdIsMounted=true,networkExclusive=false,localSyncDemand=false,foregroundAfterPortal=false,immichDemand=false,workerQuiescent=true,touchIsStable=false;
+bool sdIsMounted=true,networkExclusive=false,otaExclusive=false,localSyncDemand=false,foregroundAfterPortal=false,immichDemand=false,workerQuiescent=true,touchIsStable=false;
 int minutesToAlarm=60;int minutesUntilNextScheduledAlarm(){return minutesToAlarm;}
 struct Brightness{uint8_t current=90;uint8_t value(){return current;}}brightness;
 struct Alarm{alarmclock::AlarmConfig cfg{};alarmclock::AlarmState mode=alarmclock::AlarmState::Armed;bool fail=false;unsigned calls=0;
@@ -46,7 +46,7 @@ int main(){
  storage::failBrightness=false;alarmService.fail=false;
  tick=6100;minutesToAlarm=2;loop();assert(brightnessPending&&volumePersistPending&&storage::brightnessCalls==1&&alarmService.calls==1);
  minutesToAlarm=60;networkExclusive=true;loop();assert(brightnessPending&&volumePersistPending&&storage::brightnessCalls==1);
- networkExclusive=false;localSyncDemand=true;loop();assert(brightnessPending&&volumePersistPending&&storage::brightnessCalls==1);localSyncDemand=false;preview=true;loop();assert(brightnessPending&&volumePersistPending&&alarmService.calls==1);
+ networkExclusive=false;otaExclusive=true;loop();assert(brightnessPending&&volumePersistPending&&storage::brightnessCalls==1);otaExclusive=false;localSyncDemand=true;loop();assert(brightnessPending&&volumePersistPending&&storage::brightnessCalls==1);localSyncDemand=false;preview=true;loop();assert(brightnessPending&&volumePersistPending&&alarmService.calls==1);
  preview=false;lastVolume=73;volumeChangedAtMs=tick;loop();
  assert(!brightnessPending&&storage::saved==90&&volumePersistPending);
  tick+=3000;loop();assert(!volumePersistPending&&alarmService.config().volume==73&&alarmService.calls==2);

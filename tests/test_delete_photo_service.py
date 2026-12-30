@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 def test_exact_photo_delete_service(tmp_path):
- src=(ROOT/'src/PortalServices.cpp').read_text();methods=src[src.index('const char* PortalServices::deletePhoto('):src.index('// TEMPORARY INBOX MAINTENANCE.')]
+ src=(ROOT/'src/PortalServices.cpp').read_text();methods=src[src.index('const char* PortalServices::deletePhoto('):src.index('bool PortalServices::anniversaryPreviewAvailable()')]
  unit=tmp_path/'delete.cpp';unit.write_text(r'''
 #include <cassert>
 #include <cstring>
