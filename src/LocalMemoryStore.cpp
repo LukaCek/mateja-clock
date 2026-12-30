@@ -200,7 +200,51 @@ bool resolveDeletionChecksum(const char* dest,const char* album,const char* asse
 bool deletionDurable(unsigned slot,const DeleteMeta& d){SdArbiter::Guard guard(30);DeleteMeta old{};return guard&&slot<kDeleteSlots&&loadDeletion(slot,old)>=0&&!memcmp(&old,&d,sizeof(d));}
 bool deletionCacheCandidate(unsigned slot,const char* dest,const char* album,char (&asset)[37]){SdArbiter::Guard guard(30);DeleteMeta d{};if(!guard||slot>=kDeleteSlots||deletions[slot].state!=2||loadDeletion(slot,d)<0||strcmp(d.destination,dest)||strcmp(d.album,album)||!d.asset[0])return false;strcpy(asset,d.asset);return true;}
 bool clearConfirmedDeletion(unsigned slot,const char* dest,const char* album,const char* asset){SdArbiter::Guard guard(30);DeleteMeta d{};if(!guard||slot>=kDeleteSlots||loadDeletion(slot,d)<0||d.state!=2||strcmp(dest,d.destination)||strcmp(album,d.album)||strcmp(asset,d.asset))return false;return updateDeletion(slot,d,4,nullptr,0,false);}
-bool maintenanceRecord(unsigned slot,MaintenanceRow& row){SdArbiter::Guard guard(30);if(!guard||!mounted||slot>=kSlots||index_[slot].status<0||index_[slot].state==unsigned(State::Deleted))return false;Record r{};if(load(slot,r)<0)return false;row={};idFor(slot,r,row.id);row.state=unsigned(r.state);row.remote=r.remoteState;if((r.remoteState==2||r.remoteState==3)&&uuid(r.remoteAsset))strcpy(row.asset,r.remoteAsset);return true;}
+bool maintenanceRecord(unsigned slot,MaintenanceRow& row){
+  SdArbiter::Guard guard(30);if(!guard||!mounted||slot>=kSlots||index_[slot].status<0||index_[slot].state==unsigned(State::Deleted))return false;
+  Record r{};if(load(slot,r)<0)return false;row={};idFor(slot,r,row.id);row.state=unsigned(r.state);row.remote=r.remoteState;
+  if((r.remoteState==2||r.remoteState==3)&&uuid(r.remoteAsset))strcpy(row.asset,r.remoteAsset);
+  SyncMeta m{};row.syncCopy=loadSync(slot,m);if(row.syncCopy>=0){row.syncState=m.state;row.block=m.reserved;row.attempts=m.attempts;row.failures=m.failures;row.nextEpoch=m.nextEpoch;}
+  Member member{};row.bindingCopy=loadMember(slot,member);char path[64];originalPath(slot,r.kind,path);row.originalPresent=actualSize(path,r.originalBytes);return true;
+}
+const char* reviewRetryReason(ReviewRetry result){
+  switch(result){
+    case ReviewRetry::Queued:return "queued-new-verification";
+    case ReviewRetry::Busy:return "busy-or-crash-latch";
+    case ReviewRetry::NotFound:return "not-found";
+    case ReviewRetry::NotLegacy:return "not-legacy-block";
+    case ReviewRetry::Destination:return "destination-or-album-binding";
+    case ReviewRetry::Integrity:return "original-or-metadata-integrity";
+    case ReviewRetry::Suppressed:return "deletion-intent-present";
+    default:return "durable-write-not-confirmed";
+  }
+}
+// An owner-selected exact local record may receive a new bounded attempt
+// budget. We keep the original, checksum, known asset and prior album binding.
+// The ordinary worker still verifies full SHA-1/SHA-256 and authenticates the
+// exact album and checksum before any POST/PUT. No legacy record is
+// automatically renewed, and hard blocks are not overridden here.
+ReviewRetry retryReviewedLegacy(const char* exactId,const char* destination,const char* configuredAlbum){
+  SdArbiter::Guard guard(30);if(!guard||!mounted||backgroundPaused())return ReviewRetry::Busy;
+  unsigned slot=0;Record r{};if(!matchingId(exactId,slot,r))return ReviewRetry::NotFound;
+  SyncMeta m{};if(loadSync(slot,m)<0)return ReviewRetry::Integrity;
+  if(r.remoteState!=4||!legacyBlocked(m))return ReviewRetry::NotLegacy;
+  if(deletionHidden(exactId))return ReviewRetry::Suppressed;
+  for(const auto& d:deletions)if(d.state==255)return ReviewRetry::Suppressed;
+  if(!destination||!hex(destination,64)||strcmp(destination,m.destination))return ReviewRetry::Destination;
+  Member member{};if(loadMember(slot,member)<0||strcmp(member.destination,destination)||
+      (configuredAlbum&&*configuredAlbum&&strcmp(member.album,configuredAlbum))||
+      (member.asset[0]&&strcmp(member.asset,m.asset)))return ReviewRetry::Destination;
+  if((r.remoteAsset[0]&&strcmp(r.remoteAsset,m.asset))||(m.asset[0]&&(!uuid(m.asset)||deletionHidden(m.asset))))return ReviewRetry::Suppressed;
+  char path[64];originalPath(slot,r.kind,path);if(!actualSize(path,r.originalBytes))return ReviewRetry::Integrity;
+  // Record first; if sync publication fails or power is lost between writes,
+  // existing nextRemote() repairs the still-blocked metadata into state 4.
+  // Never claim success on an uncertain durable write.
+  r.remoteState=1;if(!save(slot,r))return ReviewRetry::Storage;
+  auto next=m;next.state=1;next.reserved=0;next.attempts=0;next.failures=0;next.nextEpoch=0;
+  if(!saveSync(slot,next))return ReviewRetry::Storage;
+  return remoteStateDurable(slot,next)?ReviewRetry::Queued:ReviewRetry::Storage;
+}
 bool maintenanceDelete(const char* exactId){SdArbiter::Guard guard(30);unsigned slot;Record r{};return guard&&mounted&&matchingId(exactId,slot,r)&&deleteRecord(slot,r);}
 bool markViewed(const char* id){SdArbiter::Guard guard(30);Record r{};unsigned slot;if(!guard||!matchingId(id,slot,r))return false;if(r.viewed)return true;r.viewed=1;return save(slot,r);}
 } // namespace localmem

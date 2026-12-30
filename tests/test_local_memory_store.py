@@ -150,6 +150,24 @@ int main(int argc,char** argv){using namespace localmem;assert(argc==2);std::ifs
  assert(!nextRemote(epoch,dest,item));assert(nextRemote(epoch,dest,item,false,true));assert(exhaustedBlocked(item.meta));
  assert(!updateRemote(slot,item.meta,1,nullptr,true));assert(updateRemote(slot,item.meta,1,nullptr,true,RemoteBlock::Hard,true));assert(item.meta.attempts==1&&item.meta.state==1&&remoteStateDurable(slot,item.meta));
  assert(updateRemote(slot,item.meta,4,nullptr,false,RemoteBlock::Hard,true));assert(!nextRemote(epoch,dest,item,false,true));assert(remoteSummary().blocked==1);
+ // Review is exact, owner initiated and destination-bound. No hard or automated legacy reset.
+ assert(maintenanceRecord(slot,local)&&local.block==uint8_t(RemoteBlock::Hard));
+ assert(retryReviewedLegacy(local.id,dest,album)==ReviewRetry::NotLegacy);
+ assert(loadSync(slot,item.meta)>=0&&updateRemote(slot,item.meta,4,nullptr,false,RemoteBlock::LegacyOrNone));
+ assert(maintenanceRecord(slot,local)&&local.block==0&&local.syncState==4&&local.bindingCopy>=0&&local.originalPresent);
+ assert(!nextRemote(epoch,dest,item));
+ assert(retryReviewedLegacy("L-00-000000000000000000000000",dest,album)==ReviewRetry::NotFound);
+ assert(retryReviewedLegacy(local.id,otherDest,album)==ReviewRetry::Destination);
+ assert(retryReviewedLegacy(local.id,dest,wrong)==ReviewRetry::Destination);
+ assert(beginRemoteRun(slot));assert(retryReviewedLegacy(local.id,dest,album)==ReviewRetry::Busy);assert(finishRemoteRun());
+ // An interrupted record-first reset is repaired back to blocked by the ordinary selector.
+ assert(loadSync(slot,item.meta)>=0);char syncTarget[64];syncPath(slot,loadSync(slot,item.meta)==0?1:0,syncTarget);tearPath=syncTarget;
+ assert(retryReviewedLegacy(local.id,dest,album)==ReviewRetry::Storage);tearPath.clear();
+ assert(begin(true)&&!nextRemote(epoch,dest,item));assert(maintenanceRecord(slot,local)&&local.remote==4);
+ assert(retryReviewedLegacy(local.id,dest,album)==ReviewRetry::Queued);
+ assert(begin(true)&&nextRemote(epoch,dest,item)&&item.meta.state==1&&item.meta.attempts==0&&item.meta.nextEpoch==0&&item.meta.failures==0);
+ assert(files["/clock/localmem/m00.jpg"]==jpg&&files.count("/clock/localmem/m00-frame.jpg"));
+ assert(retryReviewedLegacy(local.id,dest,album)==ReviewRetry::NotLegacy);
  // Deliberately force 16-bit fingerprint collisions, then prove exact
  // SD identities decide visibility and no unrelated photograph is hidden.
  files.clear();directories.clear();assert(begin(true));

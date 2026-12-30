@@ -35,7 +35,7 @@ function updateControls(){
   el('memoryHint').textContent=mediaBlock||(!localAllowed&&initialized?'Shranjevanje na uro trenutno ni na voljo.':'Izvirnik in pomanjšana slika ostaneta na uri. Internet ni potreben.');
   el('melodyHint').textContent=mediaBlock||(!wavAllowed&&initialized?'Nalaganje trenutno ni na voljo.':'');
   el('closeSession').disabled=expired||audioConverting||mediaTracking||fetching&&operation==='mediaBegin';
-  if(el('photoViewer').open)el('viewerDelete').disabled=locked||viewerMoving||!remaining||!token||!el('galleryRows').children[viewerIndex];
+  if(el('photoViewer').open){el('viewerDelete').disabled=locked||viewerMoving||!remaining||!token||!el('galleryRows').children[viewerIndex];el('viewerRetry').disabled=el('viewerDelete').disabled;}
   el('extend').disabled=el('extendNotice').disabled=!canExtend||!remaining||remaining>=1800||locked||progressFetching;
   el('alarmSave').disabled=locked||!alarmAllowed;
   el('soundSave').disabled=locked||!soundAllowed||!el('alarmSound').value;
@@ -97,7 +97,7 @@ function clearGallery(){el('viewerPhoto').removeAttribute('src');for(const url o
 async function readGallery(page,section=gallerySection){
   if(!token||galleryLoading||fetching||mediaTracking||serviceBusy||savedPreviewLoading)return;gallerySection=section;galleryRequested=true;el('galleryPrepared').setAttribute('aria-pressed',String(section==='prepared'));el('galleryActive').setAttribute('aria-pressed',String(section==='active'));galleryLoading=true;updateControls();clearGallery();el('galleryInfo').textContent='Berem spomine z ure …';el('galleryPrev').disabled=el('galleryNext').disabled=true;
   try{const headers={'X-Session':token,'Content-Type':'application/x-www-form-urlencoded'},d=await fetchJSON('/gallery',{method:'POST',headers,body:new URLSearchParams({page,section})});if(d.section!==section||!Array.isArray(d.rows)||d.rows.length>6)throw Error();galleryPage=d.page;galleryMore=!!d.more;
-    for(const [index,[id,source,status]] of d.rows.entries()){if(!el('galleryPanel').open)break;const item=document.createElement('figure'),img=document.createElement('img'),caption=document.createElement('figcaption');caption.textContent=status;item.dataset.assetId=id;img.alt='Spomin';img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label','Odpri spomin');img.onclick=()=>openViewer(index);img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openViewer(index);}};item.appendChild(img);item.appendChild(caption);el('galleryRows').appendChild(item);
+    for(const [index,[id,source,status]] of d.rows.entries()){if(!el('galleryPanel').open)break;const item=document.createElement('figure'),img=document.createElement('img'),caption=document.createElement('figcaption');caption.textContent=status;item.dataset.assetId=id;item.dataset.reviewRetry=source==='local'&&status==='Potreben je pregled'?'yes':'no';img.alt='Spomin';img.tabIndex=0;img.setAttribute('role','button');img.setAttribute('aria-label','Odpri spomin');img.onclick=()=>openViewer(index);img.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openViewer(index);}};item.appendChild(img);item.appendChild(caption);el('galleryRows').appendChild(item);
       try{const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);try{const r=await fetch('/thumb',{method:'POST',headers,body:new URLSearchParams({id}),signal:controller.signal});if(!r.ok||!r.headers.get('content-type')?.includes('image/jpeg'))throw Error();const b=await r.blob();if(b.size>256*1024)throw Error();const url=URL.createObjectURL(b);if(el('galleryPanel').open){galleryUrls.push(url);img.src=url;img.alt='Spomin';}else URL.revokeObjectURL(url);}finally{clearTimeout(timer);}}catch{caption.textContent+=' · Slika ni na voljo';}}
     el('galleryInfo').textContent=d.rows.length?'Stran '+(galleryPage+1):section==='prepared'?'Za naslednjo mesečnico še ni fotografij.':'Na uri še ni fotografij.';
   }catch{el('galleryInfo').textContent='Spominov ni mogoče prebrati. Poskusi pozneje.';}
@@ -109,6 +109,7 @@ function paintViewer(){
  if(!shown.hidden)shown.src=img.src;else shown.removeAttribute('src');
  el('viewerStatus').textContent=fig?(fig.querySelector('figcaption').textContent):'Slika ni na voljo.';
  el('viewerDelete').disabled=viewerMoving||!fig||!remaining||!token;
+ el('viewerRetry').hidden=fig?.dataset.reviewRetry!=='yes';el('viewerRetry').disabled=el('viewerDelete').disabled;
  el('viewerPrev').disabled=viewerMoving||(!viewerIndex&&!galleryPage);
  el('viewerNext').disabled=viewerMoving||(viewerIndex>=figs.length-1&&!galleryMore);
 }
@@ -135,6 +136,15 @@ async function deleteViewerPhoto(){
  }catch{el('deleteStatus').textContent='Odstranitev ni potrjena. Osveži galerijo; zahteve ne ponavljam.';await readGallery(page,gallerySection);if(!el('galleryRows').children.length)el('photoViewer').close();else viewerIndex=Math.min(index,el('galleryRows').children.length-1);}
  finally{viewerMoving=false;if(el('photoViewer').open){const status=el('viewerStatus').textContent;paintViewer();if(status.startsWith('Odstranitev ni uspela'))el('viewerStatus').textContent=status;}}
 }
+el('viewerRetry').onclick=async()=>{
+ if(el('viewerRetry').disabled||el('viewerRetry').hidden||viewerMoving||galleryLoading||!remaining||!token)return;
+ const fig=el('galleryRows').children[viewerIndex],id=fig?.dataset.assetId;
+ if(!id||fig.dataset.reviewRetry!=='yes'||!confirm('Ponovno preverim samo ta spomin za isti album Immich? Izvirnik ostane na uri.'))return;
+ el('photoViewer').close();
+ await settings({op:'reviewPhotoRetry',id,confirm:'yes'});
+ el('deleteStatus').textContent=el('feedback').textContent;
+ await readGallery(galleryPage,gallerySection);
+};
 el('viewerDelete').onclick=deleteViewerPhoto;
 el('viewerClose').onclick=()=>el('photoViewer').close();
 el('photoViewer').onclose=()=>{el('viewerPhoto').removeAttribute('src');viewerTouch=null;};

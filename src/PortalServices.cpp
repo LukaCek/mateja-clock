@@ -876,6 +876,15 @@ void PortalServices::capture() {
               state == NtfyClient::StreamState::kIdle ||
               state == NtfyClient::StreamState::kFinished ? "Ni povezave" : "Povezan";
 }
+const char* PortalServices::retryReviewedLocal(const char* exactId,bool portal){
+  if(background||pending||uploadBatch.active||networkLease().owner()!=(portal?NetworkOwner::Setup:NetworkOwner::None)||!mediaSafe())return "busy";
+  auto config=storedPhotos();if(!config.valid){mbedtls_platform_zeroize(&config,sizeof(config));return "album-not-configured";}
+  char destination[65];destinationDigest(config,destination);
+  const auto result=localmem::retryReviewedLegacy(exactId,destination,config.albumId);
+  mbedtls_platform_zeroize(&config,sizeof(config));mbedtls_platform_zeroize(destination,sizeof(destination));
+  if(result==localmem::ReviewRetry::Queued){backgroundDeferred=false;backgroundNext=millis();}
+  return localmem::reviewRetryReason(result);
+}
 void PortalServices::requestUploadBatch(bool explicitClose){
   const uint32_t now=millis();
   // Explicit close can recheck present admission immediately, never weaken
@@ -1062,6 +1071,19 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     if(!strcmp(op,"anniversaryPreviewCancel")){anniversaryPreviewQueued_=false;result_="Predogled je preklican.";return;}
     if(!anniversaryPreviewAvailable()){result_="Predogled trenutno ni na voljo.";return;}
     anniversaryPreviewQueued_=true;result_="Predogled je pripravljen. Zapri sejo v brskalniku; najprej se končajo redni prenosi.";return;
+  }
+  if(!strcmp(op,"reviewPhotoRetry")){
+    const char* confirm=form.get("confirm"),*id=form.get("id");
+    if(form.count!=3||!confirm||strcmp(confirm,"yes")||!id||otaStaged())return;
+    const char* reason=retryReviewedLocal(id,true);
+    result_=!strcmp(reason,"queued-new-verification")?"Fotografija je pripravljena za nov varen preizkus. Zapri sejo; izvirnik ostane na uri."
+      :!strcmp(reason,"destination-or-album-binding")?"Cilj ali prejšnji album ni potrjen. Fotografija ostane na uri."
+      :!strcmp(reason,"not-legacy-block")?"To ni staro nejasno blokirano stanje. Fotografijo pustim nespremenjeno."
+      :!strcmp(reason,"deletion-intent-present")?"Zabeležen je bil zahtevek za odstranitev. Fotografijo pustim nespremenjeno."
+      :!strcmp(reason,"original-or-metadata-integrity")?"Izvirnik ali zapis ni potrjen. Fotografijo pustim nespremenjeno."
+      :!strcmp(reason,"durable-write-not-confirmed")?"Shranjevanje ni potrjeno. Osveži in preveri stanje. Zahteve ne ponavljam."
+      :"Ponovni preizkus trenutno ni na voljo. Fotografija ostane na uri.";
+    return;
   }
   if(!strcmp(op,"localRetry")){
     const char* confirm=form.get("confirm");if(background||!confirm||strcmp(confirm,"yes")||!localmem::backgroundPaused()||!localmem::acknowledgeRemotePause())return;

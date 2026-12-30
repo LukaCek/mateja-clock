@@ -30,6 +30,7 @@ class PortalServices {
   static void prepareLocal();
   static bool backgroundDemand(bool allowed);
   static void requestUploadBatch(bool explicitClose=false);
+  static const char* retryReviewedLocal(const char* exactId,bool portal=false);
   static void cancelUploadBatch();
   static localupload::Progress uploadBatchProgress();
   static void backgroundTick(TimeService&,bool allowed,bool parked);

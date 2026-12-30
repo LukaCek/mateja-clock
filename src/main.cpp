@@ -1667,7 +1667,7 @@ void printCommands() {
       "!msg [list|unread|read INDEX|ack] !ntfy [reconnect]\n"
       "!ota [status|check|update] !photos [status|sync|adopt-remote]\n"
       "!anniversary status !wifi [status|scan SSID] !rtc [sync] !c3 [ping]\n"
-      "!localmem list | !localmem delete ID YES | !localmem resume YES\n"
+      "!localmem list | !localmem retry ID YES | !localmem delete ID YES | !localmem resume YES\n"
       "!storage status|restore-disabled|factory-reset !gift-reset !gift-reset-full\n"
       "!ls [DIR] !mkdir DIR !rmfile PATH !putfile PATH BYTES !wavraw BYTES");
 #ifndef MATEJA_BETA_REVISION
@@ -2724,7 +2724,8 @@ void executeCommand(const char* command) {
     // gallery or alarm. Never emit photo contents or credentials.
     const bool safe=sdIsMounted&&!setupPortal.active()&&!browsingMemories()&&alarmService.state()==alarmclock::AlarmState::Armed&&!alarmAudio.isPlaying()&&!soundPreviewRequest.pending()&&minutesUntilNextScheduledAlarm()>15&&networkLease().owner()==NetworkOwner::None&&(!immichSync||(!immichSync->active()&&!immichSync->pending()&&immichSync->processingQuiescent()))&&(!otaService||!otaService->needsNetworkExclusivity());
     if(!safe){Serial.println("[LOCALMEM] busy");return;}
-    if(!strcmp(action,"list")){unsigned count=0;for(unsigned slot=0;slot<localmem::kSlots;slot++){localmem::MaintenanceRow row{};if(localmem::maintenanceRecord(slot,row)){Serial.printf("[LOCALMEM] slot=%u id=%s state=%u remote=%u asset=%s\n",slot,row.id,row.state,row.remote,*row.asset?row.asset:"none");++count;}}Serial.printf("[LOCALMEM] count=%u\n",count);return;}
+    if(!strcmp(action,"list")){unsigned count=0;for(unsigned slot=0;slot<localmem::kSlots;slot++){localmem::MaintenanceRow row{};if(localmem::maintenanceRecord(slot,row)){Serial.printf("[LOCALMEM] slot=%u id=%s state=%u remote=%u asset=%s sync=%d syncState=%u block=%u attempts=%u failures=%u nextEpoch=%u binding=%d original=%u\n",slot,row.id,row.state,row.remote,*row.asset?row.asset:"none",int(row.syncCopy),unsigned(row.syncState),unsigned(row.block),unsigned(row.attempts),unsigned(row.failures),unsigned(row.nextEpoch),int(row.bindingCopy),unsigned(row.originalPresent));++count;}}Serial.printf("[LOCALMEM] count=%u paused=%u\n",count,unsigned(localmem::backgroundPaused()));return;}
+    if(!strncmp(action,"retry ",6)){char id[40]{};const char* text=action+6;if(strlen(text)==33&&!strcmp(text+29," YES")){memcpy(id,text,29);Serial.printf("[LOCALMEM] retry=%s\n",PortalServices::retryReviewedLocal(id));return;}}
     if(!strncmp(action,"delete ",7)){char id[40]{};const char* text=action+7;if(strlen(text)==33&&!strcmp(text+29," YES")){memcpy(id,text,29);Serial.printf("[LOCALMEM] deleted=%u id=%s\n",unsigned(localmem::maintenanceDelete(id)),id);return;}}
     if(!strcmp(action,"resume YES")){Serial.printf("[LOCALMEM] resume=%u\n",unsigned(localmem::acknowledgeRemotePause()));return;}
     Serial.println("[LOCALMEM] exact ID and YES required");return;

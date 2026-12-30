@@ -109,6 +109,7 @@ void worker(void*){}
 constexpr int pdPASS=1;
 int xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,int,void*,int){return launchOk?pdPASS:0;}
 bool PortalServices::busy()const{return pending;}
+const char* PortalServices::retryReviewedLocal(const char*,bool){return "busy";}
 PortalServices::~PortalServices(){delete pending;pending=nullptr;delete[] albums_;}
 const char* PortalServices::describe(const PortalWifi&){return result_;}
 ''' + notifications + methods + delete_gate + r'''
