@@ -107,7 +107,7 @@ int compareSemVer(const SemVer& left, const SemVer& right) {
   return 0;
 }
 
-bool parseManifest(const char* json, Manifest& output) {
+static bool parseManifestFields(const char* json, Manifest& output,bool automatic) {
   if (json == nullptr) {
     return false;
   }
@@ -147,6 +147,9 @@ bool parseManifest(const char* json, Manifest& output) {
     } else if (std::strcmp(key, "sha256") == 0) {
       bit = 1U << 4;
       valid = parseString(input, parsed.sha256, sizeof(parsed.sha256));
+    } else if (automatic && std::strcmp(key, "auto_update") == 0) {
+      bit=1U<<5;skipWhitespace(input);
+      if(std::strncmp(input,"true",4)==0){input+=4;valid=true;}
     } else {
       return false;
     }
@@ -168,12 +171,16 @@ bool parseManifest(const char* json, Manifest& output) {
   }
   ++input;
   skipWhitespace(input);
-  if (*input != '\0' || fields != 0x1FU) {
+  if (*input != '\0' || fields != (automatic?0x3FU:0x1FU)) {
     return false;
   }
   output = parsed;
   return true;
 }
+
+bool parseManifest(const char* json, Manifest& output){return parseManifestFields(json,output,false);}
+bool parseAutoManifest(const char* json, Manifest& output){return parseManifestFields(json,output,true);}
+bool sameManifest(const Manifest& a,const Manifest& b){return !std::strcmp(a.product,b.product)&&!std::strcmp(a.version,b.version)&&!std::strcmp(a.firmware,b.firmware)&&a.size==b.size&&!std::strcmp(a.sha256,b.sha256);}
 
 ManifestError validateManifest(const Manifest& manifest,
                                std::uint32_t slotCapacity) {

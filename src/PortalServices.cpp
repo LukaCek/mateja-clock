@@ -1201,6 +1201,11 @@ void PortalServices::submit(PortalWifi& wifi, char* body) {
     result_ = "Najprej zapri sejo v brskalniku ali prekliči zahtevo OTA.";
     return;
   }
+  if(!strcmp(op,"otaAuto")){
+    const char* enable=form.get("enabled"),*confirm=form.get("confirm");
+    if(form.count!=3||!confirm||strcmp(confirm,"yes")||!enable||(strcmp(enable,"0")&&strcmp(enable,"1"))||!ota||!ota->canQueuePortalRequest())return;
+    result_=storage::setAutoOtaEnabled(!strcmp(enable,"1"))?saved:storageError;return;
+  }
   if (!strcmp(op,"otaCheck") || !strcmp(op,"otaInstall")) {
     const char* confirm = form.get("confirm");
     const char* repo = form.get("repo");
@@ -1444,6 +1449,7 @@ const char* PortalServices::describe(const PortalWifi& wifi) {
     doc["available"] = ota->available();
     doc["otaError"] = ota->error();
     doc["otaAllowed"] = ota->canQueuePortalRequest();
+    doc["otaAuto"] = storage::autoOtaEnabled();
     doc["otaStaged"] = otaAction_ == portalota::Action::Install ? "install" :
                        otaAction_ == portalota::Action::Check ? "check" : "";
   }

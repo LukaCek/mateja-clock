@@ -31,6 +31,10 @@ struct Manifest {
 
 // Parses one flat JSON object containing exactly the five manifest fields.
 bool parseManifest(const char* json, Manifest& output);
+// Separate approval asset: canonical five fields plus literal true. Legacy
+// manual manifest remains untouched; all other shapes fail closed.
+bool parseAutoManifest(const char* json, Manifest& output);
+bool sameManifest(const Manifest& a,const Manifest& b);
 
 enum class ManifestError : std::uint8_t {
   kNone,

@@ -13,6 +13,7 @@ constexpr uint32_t kIdleMs=300000, kWindowMs=60000, kTrendHoldMs=600000,
 class Policy {
  public:
   void activity(uint32_t now){lastActivity_=now;}
+  bool idle(uint32_t now)const{return now-lastActivity_>=kIdleMs;}
   void resetMeasurement(uint32_t now){valid_=false;charging_=false;seenSample_=false;filtered_=0;resetTrend(now);setMode(Mode::Normal,now);}
   void observe(uint32_t now,bool valid,uint16_t mv,uint32_t sampleId,uint16_t load){
     if(!loadKnown_||load!=load_){loadKnown_=true;load_=load;resetTrend(now);}

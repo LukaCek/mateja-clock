@@ -28,6 +28,7 @@ class OtaService {
     bool alarmActive = false;
     bool alarmAudioPlaying = false;
     bool rebootSafe = false;
+    bool autoSafe = false;
   };
 
   void begin(bool sdMounted);
@@ -36,6 +37,7 @@ class OtaService {
   void updateLocalHealth() { updateFirstBootHealth(); }
 
   bool requestCheck();
+  bool requestAutoCheck(uint32_t epoch);
   bool setRepository(const char* repository);
   const char* repository() const { return configured_ ? repository_ : ""; }
   const char* status() const { return portalRequest_.active() ? "waiting_wifi" : stateName(state_); }
@@ -111,6 +113,8 @@ class OtaService {
   void processSoundManifest();
   bool beginSound();
   void finishSound();
+  bool automatic_ = false, autoApproval_ = false;
+  char autoUrl_[256]{};
   bool installRequested_ = false;
   bool requestPending_ = false;
   // Only the temporary connector touches HTTP/TLS until it publishes done.

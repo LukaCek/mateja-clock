@@ -23,8 +23,11 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--firmware", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--auto-update", action="store_true", help="Explicit separate approval asset; never add to manual manifest.")
     args = parser.parse_args()
 
+    if args.auto_update and args.output.name != "auto-manifest.json":
+        parser.error("auto-update requires the separate auto-manifest.json asset")
     if not valid_version(args.version):
         parser.error(f"invalid semantic version: {args.version!r}")
     if not args.firmware.is_file():
@@ -42,6 +45,8 @@ def main() -> None:
         "size": args.firmware.stat().st_size,
         "sha256": digest.hexdigest(),
     }
+    if args.auto_update:
+        manifest["auto_update"] = True
     args.output.write_text(
         json.dumps(manifest, separators=(",", ":")) + "\n", encoding="ascii"
     )

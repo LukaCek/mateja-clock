@@ -78,6 +78,17 @@ int main() {
   assert(saveAlarm(c, today) && boot(true) && !c.softwareEnabled &&
          key == today);
   assert(SD.files.at(legacyFile) == json);
+  // Automatic permission is separate from brightness/alarm and defaults off.
+  const Flash beforeAuto = flash;
+  assert(!autoOtaEnabled()&&!reserveAutoOtaCheck(1800000000U)&&!reserveAutoOtaVersion(123));
+  assert(setAutoOtaEnabled(true)&&autoOtaEnabled());
+  assert(!reserveAutoOtaCheck(0)&&reserveAutoOtaCheck(1800000000U)&&!reserveAutoOtaCheck(1800000001U));
+  assert(reserveAutoOtaVersion(123)&&!reserveAutoOtaVersion(123)&&!reserveAutoOtaVersion(122));
+  assert(boot(false)&&autoOtaEnabled()&&!reserveAutoOtaVersion(123)&&!reserveAutoOtaCheck(1800001000U));
+  assert(reserveAutoOtaCheck(1800043200U)&&reserveAutoOtaVersion(124));
+  flash.corruptWrite=true;assert(!reserveAutoOtaVersion(125));flash.corruptWrite=false;assert(boot(false)&&!reserveAutoOtaVersion(126));
+  assert(setAutoOtaEnabled(false)&&!autoOtaEnabled()&&!reserveAutoOtaVersion(126));
+  flash=beforeAuto;assert(boot(false));
   const Flash good = flash;
   for (int fail = 1; fail <= 4; ++fail) {
     flash = good;

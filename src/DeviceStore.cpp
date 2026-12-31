@@ -1,4 +1,5 @@
 #include "DeviceStore.h"
+#include "AutoOtaPolicy.h"
 
 #include <Arduino.h>
 #include <SD.h>
@@ -238,6 +239,22 @@ void begin() {
 }
 bool healthy() { return reliable; }
 uint8_t brightness() { return light; }
+bool autoOtaEnabled(){uint32_t flag=0;return opened&&reliable&&!resetBlocked&&!resetting&&readNumber("otaauto",flag)&&flag==1;}
+bool setAutoOtaEnabled(bool enabled){return opened&&reliable&&!resetBlocked&&!resetting&&number("otaauto",enabled?1U:0U);}
+bool reserveAutoOtaCheck(uint32_t now){uint32_t next=0;return autoOtaEnabled()&&readNumber("otanext",next)&&autoota::checkDue(now,next)&&number("otanext",now+autoota::kCheckInterval);}
+bool reserveAutoOtaVersion(uint64_t version){
+  if(!autoOtaEnabled())return false;
+  struct Attempt {uint64_t version,inverse;};
+  Attempt prior{0,~uint64_t(0)};size_t bytes=sizeof(prior);const auto result=nvs_get_blob(handle,"otaattempt",&prior,&bytes);
+  if(result==ESP_ERR_NVS_NOT_FOUND)prior={0,~uint64_t(0)};
+  else if(result!=ESP_OK||bytes!=sizeof(prior)||prior.inverse!=~prior.version)return false;
+  if(!autoota::attemptAllowed(version,prior.version))return false;
+  const Attempt next{version,~version};
+  if(nvs_set_blob(handle,"otaattempt",&next,sizeof(next))!=ESP_OK||nvs_commit(handle)!=ESP_OK)return false;
+  Attempt readback{};bytes=sizeof(readback);
+  return nvs_get_blob(handle,"otaattempt",&readback,&bytes)==ESP_OK&&bytes==sizeof(readback)&&readback.version==version&&readback.inverse==~version;
+}
+
 bool saveBrightness(uint8_t value) {
   if (!Pair(Display).put(&value, 1)) return false;
   light = value;
@@ -546,7 +563,7 @@ bool factoryReset() {
       if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return false;
     }
   }
-  return nvs_commit(handle) == ESP_OK && number("wrev", 0) && number("migration", 2) &&
+  return nvs_commit(handle) == ESP_OK && number("otaauto",0) && number("otanext",0) && number("wrev", 0) && number("migration", 2) &&
          number("reset", 2);
 }
 

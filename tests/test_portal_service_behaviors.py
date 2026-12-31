@@ -73,7 +73,7 @@ template<size_t N> bool copyField(char(&out)[N],const char* v){
 struct AlarmService {alarmclock::AlarmConfig config(){return {};};alarmclock::AlarmState st=alarmclock::AlarmState::Armed;alarmclock::AlarmState state(){return st;}bool applyConfig(alarmclock::AlarmConfig){return true;}};
 struct AlarmAudio {bool playing=false;unsigned deletes=0;bool isPlaying(){return playing;}bool selectSound(const char*,const char*){return true;}enum class DeleteSoundResult:uint8_t {Removed,RemovedSelected,Rejected,Missing,SelectionFailed,RemoveFailed,RemoveFailedDefault};DeleteSoundResult next=DeleteSoundResult::Removed;DeleteSoundResult deleteOwnSound(const char* id,const char* version){++deletes;assert(soundlogic::ownUpload(id,version));return next;}};
 struct BrightnessService {void set(unsigned){}};
-namespace storage {bool saveBrightness(unsigned){return true;}}
+namespace storage {bool autoEnabled=false;unsigned autoWrites=0;bool setAutoOtaEnabled(bool enabled){autoEnabled=enabled;++autoWrites;return true;}bool saveBrightness(unsigned){return true;}}
 AlarmService* alarmSettingsService;AlarmAudio* audio;BrightnessService* brightness;
 struct RtcLink {bool volumeKnown(){return false;} unsigned volumePercent(){return 0;}}; RtcLink* rtc;
 bool safeMedia=true;bool mediaSafe(){return safeMedia;}
@@ -188,6 +188,10 @@ int main(){
  assert(anniversary.current.day==11&&anniversary.saves==0);
  // OTA intent must match saved repository and confirmation; no transfer until
  // successful explicit browser close, and cancellation is irreversible.
+ post(s,wifi,"op=otaAuto&enabled=1&confirm=no");post(s,wifi,"op=otaAuto&enabled=true&confirm=yes");post(s,wifi,"op=otaAuto&enabled=1&confirm=yes&extra=1");assert(!storage::autoWrites&&!storage::autoEnabled);
+ update.allow=false;post(s,wifi,"op=otaAuto&enabled=1&confirm=yes");assert(!storage::autoWrites);update.allow=true;
+ post(s,wifi,"op=otaAuto&enabled=1&confirm=yes");assert(storage::autoEnabled&&storage::autoWrites==1&&!update.queued&&!s.otaStaged());
+ post(s,wifi,"op=otaAuto&enabled=0&confirm=yes");assert(!storage::autoEnabled&&storage::autoWrites==2);
  post(s,wifi,"op=otaInstall&repo=other/project&confirm=yes");assert(!s.otaStaged());
  post(s,wifi,"op=otaInstall&repo=owner/project&confirm=no");assert(!s.otaStaged());
  update.allow=false;post(s,wifi,"op=otaCheck&repo=owner/project&confirm=yes");assert(!s.otaStaged());

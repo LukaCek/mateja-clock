@@ -44,6 +44,8 @@ class NtfyClient {
     portEXIT_CRITICAL(&checkpointMux_);
     return ready;
   }
+  // Optional unattended work must not create receive gaps on legacy links.
+  bool canParkForOptionalMaintenance(){return !task_ || hasCatchupAnchor();}
   bool quiescent() const { return quiescent_.load(); }
   void reconnectNow() { restart_.store(true); }
   void requestAck() { ackRequested_ = true; }

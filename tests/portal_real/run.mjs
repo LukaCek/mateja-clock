@@ -64,7 +64,7 @@ class Fixture{
   this.result=0;this.connected=0;this.before=0;
   this.savedRepo='fixture/clock';this.date='2024-01-11';this.server='https://ntfy.example.invalid';
   this.url='https://photos.example.invalid';this.album='fixture-album-0';this.photoKey='';
-  this.otaStaged='';this.resultSettings='';this.albums=null;this.busy=false;this.pendingWifi=null;
+  this.otaStaged='';this.otaAuto=false;this.resultSettings='';this.albums=null;this.busy=false;this.pendingWifi=null;
   this.pendingService=null;this.mediaReady=false;this.mediaKind='';this.rawUploads=0;this.faults=[];this.requests=[];this.cancelled=false;this.remaining=600;this.extended=false;this.mediaAllowed=true;this.mediaResult='';this.mediaTicks=0;this.queue=[];this.queueStage=false;this.localReady=0;this.manualGallery=false;this.originals=0;this.rejectOriginalAt=0;this.localBackground=true;this.localSlot=-1;this.localNeedsFrame=false;this.remoteAllowed=true;this.soundRows=[['default','','Privzeto'],['morning_dew','1.0.0','Jutranja rosa']];this.soundPage=0;this.soundScanning=false;this.soundSlug='';this.selectedId='default';this.selectedVersion='';this.deletedSounds=[];this.soundDeleteDeny=false;this.anniversaryPreviewQueued=false;this.deletedPhotos=[];this.deleteDeny=false;this.deleteFull=false;
  }
  fail(path,mode,method='POST',delay=250){this.faults.push({path,mode,method,delay});}
@@ -77,7 +77,7 @@ class Fixture{
  }
  settingsPayload(){
   return {token:this.token,busy:this.busy,result:this.resultSettings,version:'1.1.9',
-   revision:'fixture-abcdef1234567890',repo:this.savedRepo,ota:'idle',otaAllowed:true,otaStaged:this.otaStaged,
+   revision:'fixture-abcdef1234567890',repo:this.savedRepo,ota:'idle',otaAllowed:true,otaAuto:this.otaAuto,otaStaged:this.otaStaged,
    available:'1.1.10',otaError:'',online:true,sd:true,capacity:8000,free:4000,ram:50,resetReason:6,
    time:'Veljaven · RTC',rtc:'Veljaven',name:'Zelo dolg naslov testnega albuma · '+('Spomini leta 2026 '.repeat(5)),
    sync:'Miruje',url:this.url,album:this.album,date:this.date,server:this.server,
@@ -103,6 +103,7 @@ class Fixture{
   if(op==='queueRun'){this.mediaKind='photo';this.mediaTicks=3;this.busy=true;this.mediaResult='Nalagam spomine …';}
   if(op==='queueDrop')this.queue=this.queue.filter(r=>r[0]!==Number(p.get('slot')));
   if(op==='ota')this.savedRepo=p.get('repo');
+  if(op==='otaAuto'&&p.get('confirm')==='yes'&&['0','1'].includes(p.get('enabled'))&&!this.otaStaged)this.otaAuto=p.get('enabled')==='1';
   if(op==='otaCheck')this.otaStaged='check';
   if(op==='otaInstall')this.otaStaged='install';
   if(op==='otaCancel')this.otaStaged='';
@@ -271,6 +272,10 @@ async function specific(width,height){
  await openSection(4);await geometry(width,'ota');await shot(`width-${width}-ota`);
  await setValue('repo','fixture/new');before=fixture.requests.filter(r=>r.method==='POST').length;await click('#otaInstall');check(fixture.requests.filter(r=>r.method==='POST').length===before,'unsaved_repo_no_install',{width});
  await click('#saveRepo');check(lastPost()?.op==='ota','ota_repo_save',{width});
+ check(await until("document.getElementById('otaAutoStatus').textContent.includes('izklopljene')"),'auto_default_off',{width});
+ dialogAccept=false;await click('#otaAutoToggle');check(!fixture.otaAuto,'auto_optin_cancel',{width});dialogAccept=true;
+ await click('#otaAutoToggle');check(await until("document.getElementById('otaAutoStatus').textContent.includes('vklopljene')"),'auto_optin_enabled',{width});
+ await click('#otaAutoToggle');check(await until("document.getElementById('otaAutoStatus').textContent.includes('izklopljene')"),'auto_optout_enabled',{width});
  await click('#otaInstall');check(await until("!document.getElementById('otaCancel').hidden"),'ota_stage',{width});
  await shot(`width-${width}-ota-staged`);await click('#otaCancel');check(await until("document.getElementById('otaCancel').hidden"),'ota_cancel',{width});
  await openSection(0);check(await evalPage("document.getElementById('metrics').textContent.includes('Razlog zadnjega zagona: 6')"),'numeric_reset_reason_visible',{width});await geometry(width,'status');await shot(`width-${width}-status`);

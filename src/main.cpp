@@ -52,6 +52,7 @@
 #include "NtfyBenchmark.h"
 #include "NtfyConfig.h"
 #include "OtaService.h"
+#include "AutoOtaPolicy.h"
 #include "OtaTransferScreen.h"
 #include <esp_system.h>
 #include "PhotoService.h"
@@ -3979,8 +3980,28 @@ void loop() {
   otaConditions.rebootSafe =
       !otaConditions.alarmActive && !otaConditions.alarmAudioPlaying &&
       minutesUntilNextScheduledAlarm() > kOtaAlarmSafetyMinutes;
+  // Automatic policy is intentionally stricter than manual OTA. Re-evaluate
+  // every loop, including while the automatic progress screen is visible.
+  const auto autoOwner=networkLease().owner();
+  const auto& autoTime=clockTime.snapshot();
+  otaConditions.autoSafe=autoota::safe(autoTime.valid&&rtcLink.rtcValid(),otaConditions.wifiConnected,
+      rtcLink.batteryKnown()&&batterySaver.valid()&&home::batteryPercentFromMv(rtcLink.batteryMv())>=50,
+      batterySaver.percent(),unsigned(autoTime.hour),minutesUntilNextScheduledAlarm())&&
+      !otaConditions.alarmActive&&!otaConditions.alarmAudioPlaying&&!setupPortal.active()&&setupPortal.stationRestored()&&
+      sdIsMounted&&storage::healthy()&&!foregroundVisible&&!monthlySyncActive()&&!browsingMemories()&&!messagePopup.active()&&!anniversaryPreview.active()&&!anniversaryPreview.waiting()&&
+      (screenMode==ScreenMode::Home||screenMode==ScreenMode::OtaTransfer)&&
+      (autoOwner==NetworkOwner::None||autoOwner==NetworkOwner::Ntfy||autoOwner==NetworkOwner::Ota)&&
+      (!immichSync||(!immichSync->active()&&!immichSync->pending()&&immichSync->processingQuiescent()));
   if (otaService&&!foregroundVisible)
     otaService->tickPortalRequest(otaConditions, setupPortal.stationRestored());
+  static uint32_t autoPollAt=0;
+  if(otaService&&otaConditions.autoSafe&&screenMode==ScreenMode::Home&&!touchIsStable&&batterySaver.idle(powerNow)&&
+      int32_t(powerNow-autoPollAt)>=0){
+    autoPollAt=powerNow+60000;
+    if(!realAnniversaryTakesPriority()&&!PortalServices::backgroundDemand(true)&&
+        ntfyClient.canParkForOptionalMaintenance()&&!ntfyClient.ackBusy()&&messageService.firstPendingAckIndex()<0)
+      otaService->requestAutoCheck(uint32_t(autoTime.epochSeconds));
+  }
   const bool otaExclusive = otaService != nullptr &&
       (otaService->needsNetworkExclusivity() || (otaUi&&otatransfer::running(otaService->transferProgress().stage)));
   static bool soundIndexOtaWasActive=false;

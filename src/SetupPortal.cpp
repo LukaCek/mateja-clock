@@ -140,6 +140,7 @@ constexpr char footer[] = R"HTML(</b></div><div id="metrics"></div>
 <p>Preverjanje ali namestitev se začne šele, ko zapreš sejo v brskalniku in se ura znova poveže z Wi-Fi. Med budilko se ne začne.</p>
 <button id="otaCheck" class="secondary" disabled>Preveri posodobitve</button>
 <button id="otaInstall" disabled>Namesti najnovejšo posodobitev</button>
+<p><strong id="otaAutoStatus">Samodejne posodobitve: izklopljene</strong></p><button id="otaAutoToggle" class="secondary" disabled>Vklopi samodejne posodobitve</button><p class="hint">Samo posebej odobrene izdaje, podnevi, pri vsaj 50 % baterije in brez bližnje budilke.</p>
 <p id="otaIntent" aria-live="polite"></p>
 <button id="otaCancel" class="secondary" hidden>Prekliči zahtevo OTA</button></details></section>
 <aside><output id="feedback" aria-live="polite"></output><button id="abort" hidden>Prekliči preizkus</button></aside>

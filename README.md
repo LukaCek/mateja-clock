@@ -348,3 +348,11 @@ Post-rebuild verification includes photo set equality, empty inbox, preserved ch
 
 The firmware targets `partitions/ota_4mb.csv`: two 2,031,616-byte OTA slots,
 NVS, OTA metadata, and flash coredumps. See `docs/OTA.md`.
+
+### Samodejne posodobitve (od 1.1.51)
+
+Po prvi **ročni** namestitvi 1.1.51 v spletnem vmesniku ure (Posodobitve · OTA) lastnik lahko izrecno vklopi ali izklopi samodejne posodobitve. Privzeto so izklopljene. Ročna preveritev/namestitev in običajni `manifest.json` ostaneta nespremenjena tudi za stare ure. Sprememba repoja preverljivo izklopi obstoječi opt-in.
+
+Običajna GitHub izdaja ni samodejno odobrena. Za že uspešno objavljeno normalno izdajo skrbnik po ločenem pregledu v Actions izbere **Approve automatic firmware update → Run workflow**, vnese točen obstoječi tag `vX.Y.Z` in vključi `auto_update`. Workflow preveri uspešen normalni CI za točen tag/commit ter preveri obstoječi binarni artefakt in kanonični manifest, nato doda ločeno `auto-manifest.json` brez prepisovanja. Ni potrebe spreminjati ali ponovno zgraditi običajne izdaje. Če approval manjka, je poškodovan ali se ne ujema z običajnim manifestom, ura ne namesti sama. Odobritev za novo izdajo je ločena odločitev; ne aktivira se ob običajnem pushu taga.
+
+Ura preveri najnovejši manifest največ enkrat na 12 ur (trajen zapis, tudi čez ponovni zagon) in le v varnem oknu 10–18, ko je vsaj pet minut nedejavna, ima veljaven RTC in Wi-Fi, svežo veljavno baterijsko meritev vsaj 50 %, več kot 30 minut do naslednje budilke in ni zasedena z drugimi opravili. Uporablja isti OTA zaslon, HTTPS, preverjanje velikosti/hash, particijo in rollback; novo samodejno preverjanje ne odpira dodatnega vzporednega TLS odjemalca. Če varni pogoji odpovejo, prenos prekine ali varno odloži ponovni zagon že preverjene slike. Pred samodejnim prenosom trajno zabeleži ciljno različico: neuspešne ali že preizkušene različice ne ponavlja samodejno; lastnik jih lahko še vedno namesti ročno. Običajna budilka, NTFY in fotografije imajo prioriteto pred začetkom. Samodejni check počaka na prenos potrditev sporočil; pri starejšem NTFY brez veljavnega replay anchorja počaka, dokler je varno začasno ustaviti sprejem. Dejanski porabljeni pomnilnik med OTA je treba dodatno potrditi na napravi.

@@ -78,10 +78,10 @@ void vTaskDelete(void*){++deleted;}
 struct OtaService {
  struct Conditions{bool alarmActive=false,alarmAudioPlaying=false,rebootSafe=true,wifiConnected=true,timeValid=true;};
  otalogic::OtaState state_=otalogic::OtaState::kIdle;
- bool connecting_=false,firmwareConnection_=false,soundMode_=false,catalogMode_=false;
+ bool connecting_=false,firmwareConnection_=false,soundMode_=false,catalogMode_=false,automatic_=false,autoApproval_=false;
  std::atomic<bool> cancelConnection_{false},connectionDone_{false};
  const char* connectionError_=nullptr;const char* cancelReason_=nullptr;const char* error=nullptr;const char* opened=nullptr;const char* result=nullptr;
- const char* soundUrl_="audio",*firmwareUrl_="fw",*catalogUrl_="catalog",*soundManifestUrl_="audio-meta",*manifestUrl_="fw-meta";
+ const char* soundUrl_="audio",*firmwareUrl_="fw",*catalogUrl_="catalog",*soundManifestUrl_="audio-meta",*manifestUrl_="fw-meta",*autoUrl_="exact-tag-auto";
  struct {unsigned size=10;}manifest_;
  unsigned closed=0,body=0;
  void startConnection(bool);static void connectTask(void*);void finishConnection(const Conditions&);
@@ -98,13 +98,13 @@ int main(){using namespace otaadmission;
  OtaService skipped;--freeBytes;skipped.startConnection(false);assert(!skipped.connecting_&&launched==0&&strcmp(skipped.error,"connector memory unavailable")==0);++freeBytes;
  launchOK=false;skipped.startConnection(false);assert(!skipped.connecting_&&launched==1);launchOK=true;
  OtaService::Conditions c;
- // All five actual entry modes share the same connector and guarded reserve.
- for(unsigned mode=0;mode<5;mode++){
-  OtaService s;s.soundMode_=mode==1||mode==4;s.catalogMode_=mode==2;
-  s.startConnection(mode>=3);assert(s.connecting_&&!s.connectionDone_);
+ // All seven actual entry modes share the same connector and guarded reserve.
+ for(unsigned mode=0;mode<7;mode++){
+  OtaService s;s.soundMode_=mode==1||mode==4;s.catalogMode_=mode==2;s.automatic_=mode>=5;s.autoApproval_=mode==5;
+  s.startConnection(mode==3||mode==4||mode==6);assert(s.connecting_&&!s.connectionDone_);
   OtaService::connectTask(&s);assert(s.connectionDone_&&s.closed==0);s.finishConnection(c);
-  const char* names[]={"fw-meta","audio-meta","catalog","fw","audio"};
-  assert(strcmp(s.opened,names[mode])==0&&s.body==(mode==3?2:mode==4?1:3)&&!s.connecting_);
+  const char* names[]={"fw-meta","audio-meta","catalog","fw","audio","exact-tag-auto","exact-tag-auto"};
+  assert(strcmp(s.opened,names[mode])==0&&s.body==(mode==3||mode==6?2:mode==4?1:3)&&!s.connecting_);
  }
  OtaService interrupted;interrupted.startConnection(false);c.alarmActive=true;interrupted.finishConnection(c);
  assert(interrupted.cancelConnection_&&interrupted.connecting_&&interrupted.body==0);c.alarmActive=false;
@@ -112,7 +112,9 @@ int main(){using namespace otaadmission;
  assert(!interrupted.connecting_&&interrupted.body==0&&strcmp(interrupted.error,"alarm started")==0);
  OtaService refused;refused.result="TLS memory unavailable";refused.startConnection(false);OtaService::connectTask(&refused);refused.finishConnection(c);
  assert(refused.closed==1&&refused.body==0&&strcmp(refused.error,"TLS memory unavailable")==0);
- assert(deleted==7);
+ OtaService missing;missing.automatic_=missing.autoApproval_=true;missing.result="automatic approval absent";missing.startConnection(false);OtaService::connectTask(&missing);missing.finishConnection(c);assert(missing.closed==1&&missing.body==0&&missing.state_==otalogic::OtaState::kIdle&&!missing.autoApproval_);
+ OtaService low;low.automatic_=true;--largest;const unsigned old=launched;low.startConnection(false);assert(!low.connecting_&&launched==old);++largest;
+ assert(deleted==10);
 }
 ''')
     exe=tmp_path/'connector';subprocess.run(['g++','-std=c++11','-I',str(ROOT/'include'),str(unit),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)

@@ -15,7 +15,7 @@ const isOwnSound=(id,version)=>version==='1.0.0'&&/^own_[a-z0-9_]{1,18}_[0-9a-f]
 let savedPreviewController=null,savedPreviewUrl="",savedPreviewLoading=false;
 let mediaFile=null,mediaKind='',photoAllowed=false,wavAllowed=false,alarmAllowed=false,soundAllowed=false,brightnessAllowed=false,previewUrl='',audioConverting=false,preparedAlarm=null;
 let mediaTracking=false,mediaBlock='',photoBlock='',progressFetching=false,extensionInFlight=false,stateEpoch=0;
-let localRetryAllowed=false;
+let localRetryAllowed=false,otaAuto=false;
 let localAllowed=false,anniversaryPreviewAllowed=false,anniversaryPreviewQueued=false;
 let remaining=0,sessionEnd=0,canExtend=false,lastProgress=0,sessionFinishing=false;
 const serviceButtons=['albums','prev','next','probe','photos','ntfy','ntfyTest'];
@@ -29,6 +29,7 @@ function updateControls(){
   el('otaCheck').disabled=el('otaInstall').disabled=locked||!otaAllowed||!!otaStaged;
   el('saveRepo').disabled=locked||!otaPresent||!!otaStaged;
   el('otaCancel').disabled=locked||!otaStaged;
+  el('otaAutoToggle').disabled=locked||!otaAllowed||!!otaStaged;
   el('anniversaryPreview').disabled=locked||!initialized||(!anniversaryPreviewAllowed&&!anniversaryPreviewQueued);
   el('anniversaryPreview').textContent=anniversaryPreviewQueued?'Prekliči predogled':'Predogled mesečnice';
   el('localRetry').disabled=locked||!localRetryAllowed;
@@ -300,6 +301,8 @@ async function settings(values){
       (d.available?' · Preverjena različica: '+d.available:'')+
       (d.otaError?' · '+(otaError[d.otaError]||d.otaError):'');
     otaAllowed=!!d.otaAllowed;otaStaged=d.otaStaged||'';otaPresent=!!d.ota;
+    otaAuto=!!d.otaAuto;el('otaAutoStatus').textContent='Samodejne posodobitve: '+(otaAuto?'vklopljene':'izklopljene');
+    el('otaAutoToggle').textContent=otaAuto?'Izklopi samodejne posodobitve':'Vklopi samodejne posodobitve';
     el('otaCancel').hidden=!otaStaged;
     el('otaIntent').textContent=d.otaStaged?
       (d.otaStaged==='install'?'Namestitev je pripravljena.':'Preverjanje je pripravljeno.')+
@@ -716,6 +719,7 @@ for(const [id,verb] of [['otaCheck','Preverim'],['otaInstall','Namestim najnovej
       settings({op:id,repo:savedRepo,confirm:'yes'});
   };
 }
+el('otaAutoToggle').onclick=()=>{if(confirm(otaAuto?'Izklopim samodejne posodobitve?':'Dovolim samodejno namestitev posebej odobrenih izdaj podnevi?'))settings({op:'otaAuto',enabled:otaAuto?'0':'1',confirm:'yes'});};
 el('otaCancel').onclick=()=>settings({op:'otaCancel'});
 el('auth').onchange=()=>el('tokenLabel').hidden=el('auth').value!=='replace';
 el('ca').onchange=()=>el('pemLabel').hidden=el('ca').value!=='custom';

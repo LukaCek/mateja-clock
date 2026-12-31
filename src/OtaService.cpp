@@ -1,4 +1,5 @@
 #include "OtaService.h"
+#include "AutoOtaPolicy.h"
 #include "OtaAdmission.h"
 #include "OtaHttpLifecycle.h"
 #include <esp_heap_caps.h>
@@ -177,11 +178,17 @@ void OtaService::tickPortalRequest(const Conditions& c, bool stationRestored) {
 
 bool OtaService::requestCheck() {
   if (!canQueuePortalRequest()) return false;
+  automatic_=autoApproval_=false;
   availableVersion_[0] = lastError_[0] = 0;
   soundMode_ = catalogMode_ = false; soundResult_="";
   installRequested_ = false;
   requestPending_ = true;
   return true;
+}
+
+bool OtaService::requestAutoCheck(uint32_t epoch){
+  if(!canQueuePortalRequest()||!storage::reserveAutoOtaCheck(epoch)||!requestCheck())return false;
+  automatic_=true;autoApproval_=false;return true;
 }
 
 bool OtaService::setRepository(const char* value) {
@@ -193,6 +200,7 @@ bool OtaService::setRepository(const char* value) {
   char json[128];
   int n = snprintf(json,sizeof(json),"{\"repository\":\"%s\"}",value);
   if (n <= 0 || size_t(n) >= sizeof(json) ||
+      (storage::autoOtaEnabled()&&!storage::setAutoOtaEnabled(false)) ||
       !storage::upload("/clock/config/ota.json",json,n)) return false;
   configured_ = loadRepository(false);
   catalog_.reset(); catalogCacheCurrentValid_=false; catalogFreshness_=soundlogic::CatalogFreshness::None;
@@ -205,6 +213,7 @@ bool OtaService::setRepository(const char* value) {
 
 bool OtaService::requestUpdate() {
   if (!canQueuePortalRequest()) return false;
+  automatic_=autoApproval_=false;
   availableVersion_[0] = lastError_[0] = 0;
   soundMode_ = catalogMode_ = false; soundResult_="";
   installRequested_ = true;
@@ -237,6 +246,7 @@ bool OtaService::cancelTransfer(){
 bool OtaService::requestSound(const char* id) {
   auto entry=catalog_?catalog_->find(id):nullptr;
   if (!canQueuePortalRequest() || !entry || catalogFreshness_!=soundlogic::CatalogFreshness::Live) return false;
+  automatic_=autoApproval_=false;
   soundResult_=""; received_=0;
   pinnedSound_=*entry; catalogMode_=false;
   snprintf(soundId_, sizeof(soundId_), "%s", id);
@@ -252,6 +262,7 @@ bool OtaService::requestSound(const char* id) {
 
 bool OtaService::requestCatalog() {
   if(!canQueuePortalRequest()) return false;
+  automatic_=autoApproval_=false;
   snprintf(catalogUrl_,sizeof(catalogUrl_),
       "https://github.com/%s/releases/download/alarm-sounds/sound-index.json",repository_);
   catalogMode_=true; soundMode_=false; soundResult_=""; installRequested_=false;
@@ -386,6 +397,11 @@ void OtaService::update(const Conditions& conditions) {
   updateFirstBootHealth();
   if(!conditions.wifiConnected && catalogFreshness_==soundlogic::CatalogFreshness::Live) staleCatalog();
 
+  if(automatic_&&!conditions.autoSafe){
+    if(connecting_){cancelReason_="automatic safety window ended";cancelConnection_=true;}
+    else if(requestPending_||busy()){requestPending_=false;abortDownload("automatic safety window ended",true);return;}
+    else if(rebootPending()){state_=otalogic::OtaState::kRebootDeferred;return;}
+  }
   if (connecting_) {
     finishConnection(conditions);
     return;
@@ -450,8 +466,8 @@ void OtaService::startConnection(bool firmware) {
 void OtaService::connectTask(void* context) {
   auto& self = *static_cast<OtaService*>(context);
   self.connectionError_ = self.firmwareConnection_
-      ? self.openUrl(self.soundMode_ ? self.soundUrl_ : self.firmwareUrl_, self.manifest_.size, true)
-      : self.openUrl(self.catalogMode_ ? self.catalogUrl_ : (self.soundMode_ ? self.soundManifestUrl_ : self.manifestUrl_), 0, false);
+      ? self.openUrl(self.soundMode_ ? self.soundUrl_ : self.automatic_ ? self.autoUrl_ : self.firmwareUrl_, self.manifest_.size, true)
+      : self.openUrl(self.catalogMode_ ? self.catalogUrl_ : (self.soundMode_ ? self.soundManifestUrl_ : self.automatic_&&self.autoApproval_ ? self.autoUrl_ : self.manifestUrl_), 0, false);
   if (self.connectionError_ || self.cancelConnection_) self.closeHttp();
   self.connectionDone_.store(true, std::memory_order_release);
   vTaskDelete(nullptr);
@@ -469,6 +485,9 @@ void OtaService::finishConnection(const Conditions& c) {
   if (!connectionDone_.load(std::memory_order_acquire)) return;
   connecting_ = false;
   if (cancelReason_) abortDownload(cancelReason_, true);
+  else if(connectionError_&&automatic_&&autoApproval_&&!strcmp(connectionError_,"automatic approval absent")){
+    autoApproval_=false;state_=otalogic::OtaState::kIdle;
+  }
   else if (connectionError_) fail(connectionError_);
   else if (firmwareConnection_) { if (soundMode_) beginSound(); else beginFirmwareDownload(); }
   else beginManifest();
@@ -519,6 +538,13 @@ void OtaService::processManifest() {
   closeHttp();
   if(catalogMode_){processCatalog();return;}
   manifestJson_[manifestReceived_] = '\0';
+  if(automatic_&&autoApproval_){
+    otalogic::Manifest approval{};otalogic::SemVer version{};
+    if(!otalogic::parseAutoManifest(manifestJson_,approval)||!otalogic::sameManifest(manifest_,approval)||!otalogic::parseSemVer(manifest_.version,version)) {fail("automatic approval absent or mismatch");return;}
+    const int n=snprintf(autoUrl_,sizeof(autoUrl_),"https://github.com/%s/releases/download/v%s/mateja-clock.bin",repository_,manifest_.version);
+    if(n<=0||size_t(n)>=sizeof(autoUrl_)||!storage::reserveAutoOtaVersion(autoota::versionKey(version))){fail("automatic version already attempted or storage unavailable");return;}
+    autoApproval_=false;startConnection(true);return;
+  }
   if (!otalogic::parseManifest(manifestJson_, manifest_)) {
     fail("manifest malformed"); return;
   }
@@ -546,7 +572,11 @@ void OtaService::processManifest() {
   DIAG_PRINTF("[OTA] update available version=%s bytes=%u\n",
                 manifest_.version, static_cast<unsigned>(manifest_.size));
   state_ = otalogic::OtaState::kIdle;
-  if (installRequested_) startConnection(true);
+  if(automatic_){
+    const int n=snprintf(autoUrl_,sizeof(autoUrl_),"https://github.com/%s/releases/download/v%s/auto-manifest.json",repository_,manifest_.version);
+    if(n<=0||size_t(n)>=sizeof(autoUrl_)){fail("automatic approval URL invalid");return;}
+    autoApproval_=true;startConnection(false);
+  }else if (installRequested_) startConnection(true);
 }
 
 void OtaService::processSoundManifest() {
@@ -802,7 +832,7 @@ const char* OtaService::openUrl(const char* initialUrl, std::uint32_t expectedSi
       Serial.printf("[OTA_HTTP] redirect host=%s\n", host);
       continue;
     }
-    if (status != HTTP_CODE_OK) return "HTTPS status failed";
+    if (status != HTTP_CODE_OK) return automatic_&&autoApproval_&&status==HTTP_CODE_NOT_FOUND ? "automatic approval absent" : "HTTPS status failed";
     const int length = http_.getSize();
     if (requireLength && (length < 0 || static_cast<std::uint32_t>(length) != expectedSize)) {
       return "content length mismatch";

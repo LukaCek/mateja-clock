@@ -1,0 +1,48 @@
+name: Approve automatic firmware update
+# Intentionally separate from ordinary release. No tag trigger and no upload
+# unless an operator explicitly selects true for one already published tag.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Exact existing published firmware tag (vX.Y.Z)
+        required: true
+        type: string
+      auto_update:
+        description: Explicitly approve automatic installation on opted-in clocks
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  actions: read
+jobs:
+  approve:
+    if: inputs.auto_update == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Validate release and create separate approval asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          rev="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$APPROVED_TAG" --jq '.object | select(.type=="commit") | .sha')"
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow firmware-release.yml --commit "$rev" --event push --json headBranch,conclusion --limit 30 | jq -e --arg tag "$APPROVED_TAG" 'any(.[]; .headBranch==$tag and .conclusion=="success")'
+          gh release view "$APPROVED_TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease | jq -e --arg tag "$APPROVED_TAG" '.tagName==$tag and (.isDraft|not) and (.isPrerelease|not)'
+          d=$(mktemp -d)
+          gh release download "$APPROVED_TAG" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --pattern mateja-clock.bin --dir "$d"
+          python tools/generate_release_manifest.py --version "${APPROVED_TAG#v}" --firmware "$d/mateja-clock.bin" --output "$d/auto-manifest.json" --auto-update
+          python - "$d" <<'PY'
+          import json, pathlib, sys
+          p=pathlib.Path(sys.argv[1]); manual=json.loads((p/'manifest.json').read_text()); approval=json.loads((p/'auto-manifest.json').read_text())
+          assert approval.pop('auto_update') is True and manual==approval and 65536 <= manual['size'] <= 2031616
+          PY
+          grep -aFq "$rev" "$d/mateja-clock.bin"
+          grep -aFq 'mateja2' "$d/mateja-clock.bin"
+          # No clobber: never silently replace a previously approved asset.
+          gh release upload "$APPROVED_TAG" "$d/auto-manifest.json" --repo "$GITHUB_REPOSITORY"
