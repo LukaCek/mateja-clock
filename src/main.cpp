@@ -811,6 +811,9 @@ void showRinging() {
 
 void showSnoozedHome(const char* inputLog) {
   alarmAudio.stop();
+  // Snooze is bedtime: use the existing manual night-mode blank, not
+  // a saved brightness setting or a battery blank that can auto-wake.
+  brightness.blankScreen();
   showHome();
   Serial.println("[SNOOZE_UI] active");
   if (inputLog != nullptr) {
