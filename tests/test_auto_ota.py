@@ -49,6 +49,7 @@ int main(){using namespace autoota;
 }
 ''');exe=tmp_path/'auto';subprocess.run(['g++','-std=c++17','-I',str(ROOT/'include'),str(unit),str(ROOT/'src/OtaLogic.cpp'),'-o',str(exe)],check=True);subprocess.run([str(exe)],check=True)
     m=(ROOT/'src/main.cpp').read_text();assert 'rtcLink.rtcValid()' in m and 'batterySaver.idle(powerNow)' in m and 'autoPollAt=powerNow+60000' in m
+    assert 'autoPollDue||otaService->automaticTransferActive()' in m
     assert 'PortalServices::backgroundDemand(true)' in m and 'setupPortal.stationRestored()' in m
     assert 'ntfyClient.canParkForOptionalMaintenance()' in m and '!ntfyClient.ackBusy()' in m and 'messageService.firstPendingAckIndex()<0' in m
     assert 'otaExclusive || setupPortal.active() || localSyncDemand' in m and 'ntfyClient.quiescent()' in m

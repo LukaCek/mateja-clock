@@ -38,6 +38,7 @@ class OtaService {
 
   bool requestCheck();
   bool requestAutoCheck(uint32_t epoch);
+  bool automaticTransferActive() const { return automatic_&&(requestPending_||busy()||rebootPending()); }
   bool setRepository(const char* repository);
   const char* repository() const { return configured_ ? repository_ : ""; }
   const char* status() const { return portalRequest_.active() ? "waiting_wifi" : stateName(state_); }
