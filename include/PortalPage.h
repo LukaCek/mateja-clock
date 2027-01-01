@@ -18,6 +18,14 @@ let mediaTracking=false,mediaBlock='',photoBlock='',progressFetching=false,exten
 let localRetryAllowed=false,otaAuto=false;
 let localAllowed=false,anniversaryPreviewAllowed=false,anniversaryPreviewQueued=false;
 let remaining=0,sessionEnd=0,canExtend=false,lastProgress=0,sessionFinishing=false;
+let batteryReadAt=0;
+function displayBattery(d){
+  const mv=d?.batteryMv,p=d?.batteryPercent;
+  const valid=Number.isInteger(mv)&&mv>=2500&&mv<=4300&&Number.isInteger(p)&&p>=0&&p<=100;
+  batteryReadAt=valid?Date.now():0;
+  const status=valid?'Baterija: ~'+p+' % · '+(mv/1000).toFixed(3).replace('.',',')+' V (meritev C3)':'Baterija: meritev ni na voljo';
+  if(el('batteryStatus').textContent!==status)el('batteryStatus').textContent=status;
+}
 const serviceButtons=['albums','prev','next','probe','photos','ntfy','ntfyTest'];
 function updateControls(){
   const expired=sessionEnd&&!remaining&&!sessionFinishing;
@@ -239,6 +247,7 @@ async function settings(values){
   try{
     const d=await fetchJSON('/settings',opts);
     if(!d||typeof d.token!=='string'||!d.token||typeof d.busy!=='boolean'||typeof d.result!=='string')throw Error();
+    displayBattery(d);
     const recovering=serviceUncertain;
     retries=0;
     token=d.token;
@@ -355,6 +364,7 @@ async function settings(values){
       operation='';
     }
   }catch{
+    displayBattery(null);
     mediaFile=null;
     serviceUncertain=true;
     el('feedback').textContent='Preveri povezavo in osveži stanje. Zahteva ne bo ponovljena.';
@@ -729,6 +739,7 @@ for(const op of ['ntfy','ntfyTest'])el(op).onclick=()=>settings({
   ca:el('ca').value,pem:el('ca').value==='custom'?el('pem').value.replace(/\r?\n/g,'|'):''
 });
 function sessionDisplay(){
+  if(batteryReadAt&&Date.now()-batteryReadAt>20000)displayBattery(null);
   remaining=sessionEnd?Math.max(0,Math.ceil((sessionEnd-Date.now())/1000)):0;
   if(sessionEnd&&!remaining){el('melodyPreview').pause();if(savedPreviewController||savedPreviewUrl)stopSavedPreview();}
   if(sessionEnd){
@@ -745,6 +756,7 @@ function applyProgress(d){
   if(!d||typeof d.token!=='string'||!d.token||typeof d.busy!=='boolean'||typeof d.result!=='string'||!Number.isInteger(d.remaining))throw Error();
   token=d.token;sessionEnd=Date.now()+d.remaining*1000;canExtend=!!d.canExtend;sessionFinishing=!!d.finishing;
   lastProgress=Date.now();
+  displayBattery(d);
   // A page reopened after radio migration can reconcile a transfer already
   // admitted by the clock. Never re-send its bytes or the album mutation.
   if(d.busy&&(d.kind==='photo'||d.kind==='wav')){mediaTracking=true;mediaKind=d.kind;serviceBusy=serverServiceBusy=true;}
@@ -778,6 +790,7 @@ async function progress(extend=false){
     const d=await fetchJSON(extend?'/extend':'/progress',opts);
     if(epoch===stateEpoch&&!fetching&&!wifiFetching)applyProgress(d);
   }catch{
+    displayBattery(null);
     if(mediaTracking){el(mediaKind==='photo'?'memoryResult':'melodyResult').textContent='Ura nalaga spomin. Če je treba, se znova poveži z omrežjem ure. Prenosa ne ponavljaj.';}
     if(extend)el('sessionTime').textContent='Podaljšanje ni potrjeno. Preverjam …';
   }finally{progressFetching=extensionInFlight=false;updateControls();}

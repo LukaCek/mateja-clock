@@ -3,6 +3,7 @@
 #include "AnniversaryState.h"
 #include "OtaService.h"
 #include "RtcLinkService.h"
+#include "HomeLogic.h"
 #include <SD.h>
 #include "SdArbiter.h"
 #include "AlarmService.h"
@@ -40,6 +41,13 @@ AnniversaryState* anniversaryData;
 TimeService* timeService;
 OtaService* ota;
 RtcLinkService* rtc;
+// Existing C3 observation only: batteryMv() returns zero when stale/disconnected.
+void describeBattery(JsonDocument& doc) {
+  const uint16_t mv=rtc?rtc->batteryMv():0;
+  const int percent=home::batteryPercentFromMv(mv);
+  doc["batteryPercent"]=percent;
+  doc["batteryMv"]=percent>=0?mv:0;
+}
 AlarmService* alarmSettingsService;
 AlarmAudio* audio;
 BrightnessService* brightness;
@@ -1387,6 +1395,7 @@ bool PortalServices::soundPreviewPath(char* body,char* path,size_t capacity){
 }
 const char* PortalServices::describeProgress(const PortalWifi& wifi,unsigned seconds,bool extend,bool finishing){
   StaticJsonDocument<512> doc;
+  describeBattery(doc);
   doc["token"]=wifi.token;doc["remaining"]=seconds;doc["canExtend"]=extend;doc["finishing"]=finishing;
   doc["busy"]=mediaActive();doc["kind"]=mediaKind_;doc["result"]=mediaResult_;doc["online"]=wifi.online();if(localSlot_>=0){doc["localSlot"]=localSlot_;doc["localNeedsFrame"]=localNeedsFrame_;}
   if(mediaActive()){
@@ -1404,6 +1413,7 @@ const char* PortalServices::describeProgress(const PortalWifi& wifi,unsigned sec
 const char* PortalServices::describe(const PortalWifi& wifi) {
   auto photos = storedPhotos();
   DynamicJsonDocument doc(4096);
+  describeBattery(doc);
   doc["token"] = wifi.token;
   doc["busy"] = busy();
   doc["mediaReady"] = pending&&pending->media&&!pending->receiving&&!pending->received&&!pending->cancel;

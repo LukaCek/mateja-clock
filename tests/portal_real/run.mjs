@@ -60,7 +60,7 @@ function check(v,label,context={}){
 }
 class Fixture{
  constructor(){
-  this.token='fixture-session';this.items=[['Testno omrežje (lokalno)',false],['WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',true]];
+  this.batteryMv=3800;this.batteryPercent=60;this.token='fixture-session';this.items=[['Testno omrežje (lokalno)',false],['WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',true]];
   this.result=0;this.connected=0;this.before=0;
   this.savedRepo='fixture/clock';this.date='2024-01-11';this.server='https://ntfy.example.invalid';
   this.url='https://photos.example.invalid';this.album='fixture-album-0';this.photoKey='';
@@ -72,11 +72,11 @@ class Fixture{
  progressPayload(){
   let processing=this.mediaTicks>0;
   if(processing&&!--this.mediaTicks){this.busy=false;this.mediaResult=this.mediaKind==='wav'?'Melodija je shranjena.':'Vsi spomini so dodani v album.';this.queue=this.queue.map(r=>[r[0],'V albumu',r[2],1,false]);processing=false;}
-  return {token:this.token,remaining:this.remaining,canExtend:this.remaining>0&&this.remaining<1800&&!this.busy,finishing:false,busy:this.mediaReady||processing,
+  return {batteryMv:this.batteryMv,batteryPercent:this.batteryPercent,token:this.token,remaining:this.remaining,canExtend:this.remaining>0&&this.remaining<1800&&!this.busy,finishing:false,busy:this.mediaReady||processing,
    kind:this.mediaKind,result:this.mediaResult,localSlot:this.localSlot,localNeedsFrame:this.localNeedsFrame,online:true,stage:this.mediaReady?'ready':processing?'upload':'',bytes:64,received:64,sent:processing?32:64};
  }
  settingsPayload(){
-  return {token:this.token,busy:this.busy,result:this.resultSettings,version:'1.1.9',
+  return {batteryMv:this.batteryMv,batteryPercent:this.batteryPercent,token:this.token,busy:this.busy,result:this.resultSettings,version:'1.1.9',
    revision:'fixture-abcdef1234567890',repo:this.savedRepo,ota:'idle',otaAllowed:true,otaAuto:this.otaAuto,otaStaged:this.otaStaged,
    available:'1.1.10',otaError:'',online:true,sd:true,capacity:8000,free:4000,ram:50,resetReason:6,
    time:'Veljaven · RTC',rtc:'Veljaven',name:'Zelo dolg naslov testnega albuma · '+('Spomini leta 2026 '.repeat(5)),
@@ -242,6 +242,18 @@ function lastPost(){return fixture.requests.filter(r=>r.method==='POST').at(-1);
 async function specific(width,height){
  const target=await load(width,height);
  await geometry(width,'initial');await shot(`width-${width}-initial`);
+ check(await until("document.getElementById('batteryStatus').textContent.includes('~60 % · 3,800 V')"),'battery_live_initial',{width});
+ if(width===390){
+  for(const [mv,p,label] of [[3300,0,'~0 % · 3,300 V'],[4200,100,'~100 % · 4,200 V'],[0,-1,'meritev ni na voljo'],[undefined,undefined,'meritev ni na voljo'],[4350,100,'meritev ni na voljo'],[3800,60,'~60 % · 3,800 V']]){
+   fixture.batteryMv=mv;fixture.batteryPercent=p;
+   await evalPage('progress()');
+   check(await until(`document.getElementById('batteryStatus').textContent.includes(${JSON.stringify(label)})`),'battery_progress_validity',{mv,p,label});
+  }
+  await evalPage('batteryReadAt=Date.now()-21000;sessionDisplay()');
+  check(await until("document.getElementById('batteryStatus').textContent.includes('meritev ni na voljo')"),'battery_stale_browser');
+  await evalPage('progress()');check(await until("document.getElementById('batteryStatus').textContent.includes('~60 %')"),'battery_progress_recovered');
+ }
+
  if(width===390){
   await evalPage("document.getElementById('alarmEnabled').closest('section').scrollIntoView()");
   await geometry(width,'alarm');await shot('width-390-alarm-settings');
